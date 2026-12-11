@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  analyzePoolText,
+  checkIndexMetadata,
+  formatReport,
+  hasStrictFailure,
+} from '../scripts/validate-pool';
+
+const VALID_POOL = JSON.stringify([
+  {
+    id: 'git-1a',
+    conceptId: 'git-tree',
+    topic: 'Git',
+    elo: 1000,
+    isMultiSelect: false,
+    question: 'Which object stores filenames and modes in Git?',
+    codeSnippet: null,
+    options: ['blob', 'tree', 'commit', 'tag'],
+    correctIndices: [1],
+    explanation: 'Tree objects map filenames and permissions to blob/tree hashes.',
+    hint: 'Think about directory structure vs raw file bytes.',
+    optionExplanations: [
+      'Blobs store file content only.',
+      'Correct: trees store directory entries.',
+      'Commits point to a root tree.',
+      'Tags point to commits or objects.',
+    ],
+  },
+  {
+    id: 'git-1b',
+    conceptId: 'git-tree',
+    topic: 'Git',
+    elo: 1350,
+    isMultiSelect: true,
+    question: 'Which statements about Git objects are true?',
+    codeSnippet: 'git cat-file -t HEAD^{tree}',
+    options: [
+      'A tree maps names to hashes',
+      'A blob omits filenames',
+      'Commits duplicate unchanged blobs',
+      'Two identical files share one blob',
+    ],
+    correctIndices: [0, 1, 3],
+    explanation: 'Git deduplicates identical blobs and stores filenames in tree objects.',
+  },
+]);
+
+test('analyzePoolText computes concept twins, ELO distribution, and field coverage', () => {
+  const report = analyzePoolText(VALID_POOL, 'sample.json');
+  assert.equal(report.validCount, 2);
+  assert.equal(report.errors.length, 0);
+  assert.equal(report.duplicateIds.length, 0);
+  assert.equal(report.conceptCount, 1);
+  assert.equal(report.pairedConceptCount, 1);
+  assert.equal(report.twinCoveragePct, 100);
+  assert.equal(report.multiSelectCount, 1);
+  assert.equal(report.elo.min, 1000);
+  assert.equal(report.elo.max, 1350);
+  assert.equal(report.elo.easyCount, 1);
+  assert.equal(report.elo.hardCount, 1);
+  assert.equal(report.richness.withHint, 1);
+  assert.equal(report.richness.withOptionExplanations, 1);
+  assert.equal(report.richness.withCodeSnippet, 1);
+  assert.equal(hasStrictFailure(report), false);
+  assert.match(formatReport(report), /Status\s+:\s+PASS/);
+});
+
+test('analyzePoolText flags duplicate IDs under strict mode', () => {
+  const dup = JSON.stringify([
+    {
+      id: 'dup-1',
+      conceptId: 'c1',
+      topic: 'C',
+      elo: 1100,
+      question: 'Q1?',
+      options: ['a', 'b', 'c', 'd'],
+      correctIndices: [0],
+      explanation: 'E1',
+    },
+    {
+      id: 'dup-1',
+      conceptId: 'c1',
+      topic: 'C',
+      elo: 1150,
+      question: 'Q2?',
+      options: ['a', 'b', 'c', 'd'],
+      correctIndices: [1],
+      explanation: 'E2',
+    },
+  ]);
+
+  const report = analyzePoolText(dup, 'dup.json');
+  assert.deepEqual(report.duplicateIds, ['dup-1']);
+  assert.equal(hasStrictFailure(report), true);
+  assert.ok(report.warnings.some((w) => w.includes('Duplicate IDs')));
+});
+
+test('analyzePoolText detects and repairs invalid LLM backslash escapes', () => {
+  const messyLlmJson = `[
+    {
+      "id": "regex-1",
+      "conceptId": "regex-digits",
+      "topic": "Shell",
+      "elo": 1200,
+      "question": "What does grep -E '\\d+' match?",
+      "options": ["Digits", "Spaces", "Tabs", "Newlines"],
+      "correctIndices": [0],
+      "explanation": "In PCRE, \\d matches digits."
+    }
+  ]`;
+
+  const report = analyzePoolText(messyLlmJson, 'messy.json');
+  assert.equal(report.validCount, 1);
+  assert.equal(report.repairedEscapes, true);
+  assert.equal(report.errors.length, 0);
+  assert.ok(report.warnings.some((w) => w.includes('--fix')));
+});
+
+test('checkIndexMetadata catches mismatched counts and leading slashes', () => {
+  const report = analyzePoolText(VALID_POOL, 'sample.json');
+  assert.deepEqual(
+    checkIndexMetadata(
+      { id: 'ok', name: 'Sample', file: 'community/sample.json', questionCount: 2, eloMin: 1000, eloMax: 1350 },
+      report
+    ),
+    []
+  );
+
+  const badIssues = checkIndexMetadata(
+    { id: 'bad', name: 'Bad', file: '/community/sample.json', questionCount: 99, eloMin: 800, eloMax: 1350 },
+    report
+  );
+  assert.equal(badIssues.length, 3);
+});

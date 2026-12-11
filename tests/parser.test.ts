@@ -1,0 +1,312 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  mergeQuestionPools,
+  parseQuestionsJson,
+  repairInvalidEscapes,
+  SAMPLE_SCHEMA_JSON,
+} from '../src/engine/poolParser';
+import type { PoolQuestion } from '../src/types/quiz';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Minimal valid question object; override any field per test. */
+function questionJson(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'q-base',
+    conceptId: 'c-base',
+    topic: 'Tools',
+    elo: 1150,
+    question: 'Which statement is correct?',
+    options: ['A', 'B', 'C', 'D'],
+    correctIndices: [0],
+    ...overrides,
+  };
+}
+
+/** Serializes one (or more) question objects as a JSON array root. */
+function jsonOf(...questions: Array<Record<string, unknown>>): string {
+  return JSON.stringify(questions);
+}
+
+function parseOne(raw: string): { question?: PoolQuestion; errors: string[] } {
+  const result = parseQuestionsJson(raw);
+  return { question: result.questions[0], errors: result.errors };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Escape recovery (LLM-generated regex / LaTeX / Windows-path JSON)
+// ---------------------------------------------------------------------------
+
+test('repairInvalidEscapes doubles illegal backslashes but keeps legal JSON escapes', () => {
+  // Illegal escapes commonly emitted by LLMs: regex classes, Windows paths.
+  assert.equal(repairInvalidEscapes('"\\d+"'), '"\\\\d+"');
+  assert.equal(repairInvalidEscapes('"\\s*"'), '"\\\\s*"');
+  assert.equal(repairInvalidEscapes('"C:\\Users\\anas"'), '"C:\\\\Users\\\\anas"');
+  assert.equal(repairInvalidEscapes('"\\("'), '"\\\\("');
+
+  // Legal escapes must survive untouched (including \uXXXX).
+  assert.equal(
+    repairInvalidEscapes('"\\" \\\\ \\/ \\n \\t \\b \\f \\r"'),
+    '"\\" \\\\ \\/ \\n \\t \\b \\f \\r"'
+  );
+  assert.equal(repairInvalidEscapes('"\\u00e9"'), '"\\u00e9"');
+
+  // An unterminated string still gets its illegal escape neutralized (no crash).
+  assert.equal(repairInvalidEscapes('"regex \\d'), '"regex \\\\d');
+});
+
+test('parseQuestionsJson recovers pools whose only defect is an illegal escape', () => {
+  // Hand-written invalid JSON (single backslash before `d`) that JSON.parse rejects.
+  const raw = `[
+    {
+      "id": "regex-1",
+      "conceptId": "c-regex",
+      "topic": "Regex",
+      "elo": 1200,
+      "question": "What does \\d+ match?",
+      "options": ["digits", "words", "spaces", "lines"],
+      "correctIndices": [0]
+    }
+  ]`;
+
+  const { questions, errors, skippedCount } = parseQuestionsJson(raw);
+  assert.equal(errors.length, 0);
+  assert.equal(skippedCount, 0);
+  assert.equal(questions.length, 1);
+  assert.equal(questions[0].question, 'What does \\d+ match?');
+});
+
+test('parseQuestionsJson still reports real syntax errors (no silent recovery)', () => {
+  const result = parseQuestionsJson('[{"id": "x", "question": ');
+  assert.equal(result.questions.length, 0);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /JSON syntax error/);
+});
+
+test('parseQuestionsJson strips markdown fences and trailing commas', () => {
+  const raw = ['```json', '[', jsonOf(questionJson({ id: 'fence-1' })).slice(1, -1), ',', ']', '```'].join(
+    '\n'
+  );
+
+  const { questions, errors } = parseQuestionsJson(raw);
+  assert.equal(errors.length, 0);
+  assert.equal(questions.length, 1);
+  assert.equal(questions[0].id, 'fence-1');
+});
+
+// ---------------------------------------------------------------------------
+// 2. Optional `hint` parsing
+// ---------------------------------------------------------------------------
+
+test('hint is parsed, trimmed, and normalized to null when absent/blank/invalid', () => {
+  const raw = jsonOf(
+    questionJson({ id: 'h-1', hint: '  Think about the include path.  ' }),
+    questionJson({ id: 'h-2' }),
+    questionJson({ id: 'h-3', hint: '    ' }),
+    questionJson({ id: 'h-4', hint: null }),
+    questionJson({ id: 'h-5', hint: 42 })
+  );
+
+  const { questions, errors } = parseQuestionsJson(raw);
+  assert.equal(errors.length, 0);
+  assert.equal(questions.length, 5);
+
+  assert.equal(questions[0].hint, 'Think about the include path.');
+  assert.equal(questions[1].hint, null);
+  assert.equal(questions[2].hint, null);
+  assert.equal(questions[3].hint, null);
+  assert.equal(questions[4].hint, null);
+
+  // A missing hint never breaks the question: the base schema still round-trips.
+  assert.equal(questions[1].explanation, 'No explanation provided in question JSON.');
+});
+
+// ---------------------------------------------------------------------------
+// 3. Optional `optionExplanations` parsing & validation
+// ---------------------------------------------------------------------------
+
+test('optionExplanations accepts exactly 4 strings and trims each entry', () => {
+  const raw = jsonOf(
+    questionJson({
+      id: 'oe-ok',
+      optionExplanations: ['  right one  ', 'trap b', 'trap c', '  trap d  '],
+    })
+  );
+  const { question, errors } = parseOne(raw);
+  assert.equal(errors.length, 0);
+  assert.deepEqual(question?.optionExplanations, [
+    'right one',
+    'trap b',
+    'trap c',
+    'trap d',
+  ]);
+});
+
+test('optionExplanations degrades to null on wrong length, non-strings, or non-arrays', () => {
+  const cases: Array<{ id: string; value: unknown }> = [
+    { id: 'oe-3', value: ['a', 'b', 'c'] },
+    { id: 'oe-5', value: ['a', 'b', 'c', 'd', 'e'] },
+    { id: 'oe-mixed', value: ['a', 'b', 3, 'd'] },
+    { id: 'oe-null', value: null },
+    { id: 'oe-string', value: 'not an array' },
+    { id: 'oe-object', value: { a: 'b' } },
+  ];
+
+  for (const c of cases) {
+    const { question, errors } = parseOne(
+      jsonOf(questionJson({ id: c.id, optionExplanations: c.value }))
+    );
+    // Malformed optional metadata must never reject the whole question.
+    assert.equal(errors.length, 0, `${c.id} should import cleanly`);
+    assert.equal(question?.optionExplanations, null, `${c.id} should degrade to null`);
+  }
+});
+
+test('hint + optionExplanations coexist with a fully populated pool question', () => {
+  const raw = jsonOf(
+    questionJson({
+      id: 'full-1',
+      isMultiSelect: true,
+      correctIndices: [1, 3],
+      codeSnippet: 'int main(void) { return 0; }',
+      explanation: 'Two options are correct.',
+      hint: 'One option adds a search path, the other links a library.',
+      optionExplanations: ['correct', 'correct', 'trap', 'correct'],
+    })
+  );
+
+  const { question, errors } = parseOne(raw);
+  assert.equal(errors.length, 0);
+  const q = question;
+  assert.ok(q);
+  assert.equal(q.isMultiSelect, true);
+  assert.deepEqual(q.correctIndices, [1, 3]);
+  assert.equal(q.hint, 'One option adds a search path, the other links a library.');
+  assert.deepEqual(q.optionExplanations, ['correct', 'correct', 'trap', 'correct']);
+  assert.equal(q.explanation, 'Two options are correct.');
+});
+
+// ---------------------------------------------------------------------------
+// 4. `elo` range validation
+// ---------------------------------------------------------------------------
+
+test('elo is accepted across the documented 200-3000 range and rounded', () => {
+  for (const elo of [200, 850, 1150, 1550, 3000]) {
+    const { question, errors } = parseOne(jsonOf(questionJson({ elo })));
+    assert.equal(errors.length, 0, `elo ${elo} must import`);
+    assert.equal(question?.elo, elo);
+  }
+
+  // Fractional elos are rounded to the nearest integer.
+  const { question: rounded } = parseOne(jsonOf(questionJson({ elo: 1149.6 })));
+  assert.equal(rounded?.elo, 1150);
+});
+
+test('elo outside 200-3000 or non-numeric rejects only that question', () => {
+  const invalid: unknown[] = [199, 3001, -5, 'not-a-number', {}];
+  for (const elo of invalid) {
+    const result = parseQuestionsJson(jsonOf(questionJson({ elo })));
+    assert.equal(result.questions.length, 0, `elo ${String(elo)} must be rejected`);
+    assert.equal(result.errors.length, 1);
+    assert.match(result.errors[0], /"elo" must be a valid number \(expected 200-3000\)/);
+  }
+
+  // A missing/null elo falls back to the 1000 baseline instead of failing.
+  // (`JSON.stringify(Number.NaN)` emits `null`, so NaN lands on this path too.)
+  for (const useNull of [false, true]) {
+    const base = questionJson();
+    if (useNull) base.elo = null;
+    else delete base.elo;
+    const { question, errors } = parseOne(jsonOf(base));
+    assert.equal(errors.length, 0);
+    assert.equal(question?.elo, 1000);
+  }
+
+  const { question: nanQuestion, errors: nanErrors } = parseOne(
+    jsonOf(questionJson({ elo: Number.NaN }))
+  );
+  assert.equal(nanErrors.length, 0);
+  assert.equal(nanQuestion?.elo, 1000);
+});
+
+test('a bad item is skipped without dropping its valid neighbours', () => {
+  const raw = jsonOf(
+    questionJson({ id: 'good-1' }),
+    questionJson({ id: 'bad-elo', elo: 9999 }),
+    questionJson({ id: 'good-2' })
+  );
+
+  const result = parseQuestionsJson(raw);
+  assert.equal(result.questions.length, 2);
+  assert.equal(result.skippedCount, 1);
+  assert.deepEqual(
+    result.questions.map((q) => q.id),
+    ['good-1', 'good-2']
+  );
+  assert.match(result.errors[0], /bad-elo/);
+});
+
+// ---------------------------------------------------------------------------
+// 5. Shipped sample schema stays a valid, self-consistent example
+// ---------------------------------------------------------------------------
+
+test('SAMPLE_SCHEMA_JSON stays importable and documents hint + optionExplanations', () => {
+  const { questions, errors } = parseQuestionsJson(SAMPLE_SCHEMA_JSON);
+  assert.equal(errors.length, 0);
+  assert.equal(questions.length, 1);
+
+  const q = questions[0];
+  assert.ok(q.hint && q.hint.trim().length > 0, 'sample schema must ship a hint');
+  assert.ok(
+    Array.isArray(q.optionExplanations) && q.optionExplanations.length === 4,
+    'sample schema must ship exactly 4 optionExplanations'
+  );
+  // Explanations must line up 1:1 with the documented options.
+  assert.equal(q.options.length, q.optionExplanations!.length);
+});
+
+// ---------------------------------------------------------------------------
+// 6. Merge semantics keep optional fields intact
+// ---------------------------------------------------------------------------
+
+test('mergeQuestionPools keeps the incoming definition and its hint fields', () => {
+  const existing: PoolQuestion[] = [
+    {
+      id: 'm-1',
+      conceptId: 'c-m',
+      topic: 'Merge',
+      elo: 1000,
+      isMultiSelect: false,
+      question: 'Old?',
+      codeSnippet: null,
+      options: ['a', 'b', 'c', 'd'],
+      correctIndices: [0],
+      explanation: 'old',
+      hint: null,
+      optionExplanations: null,
+    },
+  ];
+
+  const { questions: incoming } = parseQuestionsJson(
+    jsonOf(
+      questionJson({
+        id: 'm-1',
+        conceptId: 'c-m',
+        topic: 'Merge',
+        hint: 'New hint',
+        optionExplanations: ['1', '2', '3', '4'],
+      })
+    )
+  );
+
+  const { merged, added, updated } = mergeQuestionPools(existing, incoming);
+  assert.equal(added, 0);
+  assert.equal(updated, 1);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].hint, 'New hint');
+  assert.deepEqual(merged[0].optionExplanations, ['1', '2', '3', '4']);
+});

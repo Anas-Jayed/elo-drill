@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ELO Drill — JSON Pool Guide</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #111827;
+      --border: #1e293b;
+      --text: #e6ecf5;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #7dd3fc;
+      --code-bg: #080c14;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 2rem 1rem 4rem;
+    }
+    .wrap {
+      max-width: 820px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.25rem;
+      margin-bottom: 2rem;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+    h1 { margin: 0; font-size: 1.6rem; color: #f8fafc; }
+    h2 { margin-top: 2rem; font-size: 1.15rem; color: #f8fafc; }
+    p, li { color: var(--muted); font-size: 0.95rem; }
+    strong { color: var(--text); }
+    a.btn, button.btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      background: var(--accent);
+      color: #071019;
+      font-weight: 600;
+      font-size: 0.85rem;
+      padding: 0.5rem 0.9rem;
+      border-radius: 0.45rem;
+      text-decoration: none;
+      border: none;
+      cursor: pointer;
+    }
+    a.btn:hover, button.btn:hover { background: var(--accent-hover); }
+    button.lang-btn {
+      display: inline-flex;
+      align-items: center;
+      background: #111827;
+      color: #94a3b8;
+      border: 1px solid #1e293b;
+      border-radius: 0.45rem;
+      padding: 0.45rem 0.65rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.lang-btn:hover { border-color: #334155; color: #f8fafc; }
+    button.lang-btn .active { color: var(--accent); }
+    button.lang-btn .sep { margin: 0 0.25rem; color: #334155; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 1.25rem 1.4rem;
+      margin-top: 1rem;
+    }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.6rem;
+    }
+    .code-head span {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    pre {
+      margin: 0;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1rem;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #7dd3fc;
+      font-size: 0.88em;
+    }
+    ul { padding-left: 1.25rem; }
+    li { margin-bottom: 0.4rem; }
+    .slider-box {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 0.85rem 1rem;
+      margin-bottom: 0.85rem;
+    }
+    .slider-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.84rem;
+    }
+    .slider-badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--accent);
+      font-weight: 600;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .slider-ticks {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-top: 0.25rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1 id="pageTitle">ELO Drill — JSON Pool Guide</h1>
+        <p id="pageSub" style="margin: 0.25rem 0 0;"></p>
+      </div>
+      <div class="header-actions">
+        <button class="lang-btn" id="langToggle" type="button" onclick="toggleLang()">
+          <span id="lblEn">EN</span><span class="sep">/</span><span id="lblFr">FR</span>
+        </button>
+        <a class="btn" id="backBtn" href="/">← Back to App</a>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2 id="rulesTitle" style="margin-top:0;"></h2>
+      <ul id="rulesList"></ul>
+    </section>
+
+    <section class="card">
+      <div class="code-head">
+        <span id="promptHeading"></span>
+        <button class="btn" id="copyPromptBtn" onclick="copyText('promptBox', this)"></button>
+      </div>
+      <p id="promptDesc" style="margin-top:0;"></p>
+      <div class="slider-box">
+        <div class="slider-top">
+          <strong id="diffLabel"></strong>
+          <span class="slider-badge" id="diffBadge"></span>
+        </div>
+        <input id="diffSlider" type="range" min="0" max="2" step="1" value="1" oninput="onDifficultyChange(this.value)" />
+        <div class="slider-ticks">
+          <span id="tickEasy"></span>
+          <span id="tickMed"></span>
+          <span id="tickHard"></span>
+        </div>
+      </div>
+      <pre id="promptBox"></pre>
+    </section>
+
+    <section class="card">
+      <div class="code-head">
+        <span id="exampleHeading"></span>
+        <button class="btn" id="copyExampleBtn" onclick="copyText('schemaBox', this)"></button>
+      </div>
+      <pre id="schemaBox">[
+  {
+    "id": "git-idx-1a",
+    "conceptId": "git-unstage-cached",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which command removes a file from Git's staging index without deleting it from disk?",
+    "codeSnippet": null,
+    "options": [
+      "git rm --cached &lt;filename&gt;",
+      "git remove --cached &lt;filename&gt;",
+      "git rm --index &lt;filename&gt;",
+      "git reset --hard &lt;filename&gt;"
+    ],
+    "correctIndices": [0],
+    "explanation": "git rm --cached stops tracking the file in the index while keeping it in your working directory. Plain git rm deletes it from disk as well.",
+    "hint": "Optional. A Socratic nudge shown by the &quot;Show Hint&quot; button before answering.",
+    "optionExplanations": [
+      "Correct: the file leaves the index but stays on disk.",
+      "Trap: `git remove` does not exist.",
+      "Trap: there is no `--index` flag for `git rm`.",
+      "Trap: `git reset --hard` rewrites the working tree and destroys local changes."
+    ]
+  }
+]</pre>
+    </section>
+  </div>
+  <script>
+    const LANG_KEY = 'elo_drill_lang_v1';
+
+    const COPY = {
+      en: {
+        docTitle: 'ELO Drill — JSON Pool Guide',
+        title: 'ELO Drill — JSON Pool Guide',
+        sub: 'How to generate a compatible <code>.json</code> question pool for <a href="/" style="color:#38bdf8;text-decoration:none;">jayed.tech</a>',
+        back: '← Back to App',
+        rulesTitle: '1. Required JSON Rules',
+        rules: [
+          'Root must be a <strong>JSON array</strong> of question objects (each with <strong>exactly 4 options</strong> — never 5).',
+          '<code>id</code>: unique string per question (multiple uploads merge and deduplicate by <code>id</code>).',
+          '<code>conceptId</code>: shared slug for twin questions testing the same concept (missed concepts automatically schedule an unseen twin 3–5 questions later).',
+          '<code>topic</code>: keep to <strong>5–8 broad topics</strong> (e.g., <code>Git</code>, <code>Makefiles</code>, <code>Unit Testing</code>) so the top ELO bar stays clean. Questions sharing a <code>conceptId</code> must share the same <code>topic</code>.',
+          '<code>elo</code>: integer from <code>850</code> (basic) to <code>1550</code> (code/command tracing).',
+          '<code>correctIndices</code>: 0-based indices (<code>0</code>–<code>3</code>). Set <code>isMultiSelect: true</code> when there are 2+ correct answers.',
+          '<code>codeSnippet</code>: optional monospace snippet string, or <code>null</code>.',
+          '<code>hint</code>: <strong>optional</strong> Socratic nudge revealed by the &quot;Show Hint&quot; button before answering. It never gives away the answer, and it travels inside the JSON — zero API keys.',
+          '<code>optionExplanations</code>: <strong>optional</strong> array of exactly 4 strings in the SAME order as <code>options</code>. Each note explains why that option is right or names the trap it sets, and appears under the option after submitting.'
+        ],
+        promptHeading: '2. Ready-to-Use AI Prompt (ChatGPT / Claude / Gemini / Qwen)',
+        promptDesc: 'Attach your lecture PDFs/notes (and optionally a past exam for style) to any AI, paste this prompt, then upload or paste the JSON output into <strong>jayed.tech</strong>:',
+        copyPrompt: 'Copy Prompt',
+        exampleHeading: '3. Example Question Object',
+        copyExample: 'Copy Example',
+        copied: 'Copied!',
+        diffLabel: 'Prompt difficulty profile',
+        ticks: ['Easy', 'Medium (Exam)', 'Hard'],
+        diffBadges: [
+          'Easy · ~70% 850–1000 / 25% 1200 / 5% 1400–1550',
+          'Medium (Exam) · ~55% 850–1000 / 30% 1200 / 15% 1400–1550',
+          'Hard · ~25% 850–1000 / 35% 1200 / 40% 1400–1550'
+        ],
+        eloLines: [
+          '- Follow this difficulty ratio (Easy warmup): ~70% at 850–1000 (core concepts & standard syntax), ~25% at 1200 (look-alike traps), and ~5% at 1400–1550 (1–2 extra-hard edge cases or tracing questions).',
+          '- Follow this difficulty ratio (real university MCQ proportions): ~55% at 850–1000 (core recall, standard flags/syntax), ~30% at 1200 (look-alike traps & subtle distinctions), and ~15% at 1400–1550 (occasional extra-hard multi-selects, obscure edge cases, or short code/command tracing with `codeSnippet`).',
+          '- Follow this difficulty ratio (Hard over-training): ~25% at 850–1000 (essentials), ~35% at 1200 (tight look-alike traps), and ~40% at 1400–1550 (heavy multi-selects, late-slide edge cases, and code/command tracing with `codeSnippet`).'
+        ],
+        promptTemplate: (eloLine) => `Using ONLY my attached lecture notes as the knowledge source, generate a valid raw JSON array of 30 high-quality MCQs (15 distinct concepts, with 2 differently worded twin questions sharing the same \`conceptId\` for each concept).
+
+### Rules
+- Cover the ENTIRE material, especially middle/late slides, edge cases, and subtle flags/syntax.
+- Use at most 5–7 broad, consistent \`topic\` names across the whole pool (all questions sharing a \`conceptId\` must share the same \`topic\`).
+- Every question MUST have EXACTLY 4 options in \`options\` (never 5).
+- No joke or obviously false distractors: every wrong option must be a plausible near-miss (wrong flag from the same tool, swapped syntax, closely related command).
+- Keep all 4 options roughly equal in length and technical specificity.
+${eloLine}
+- Audit every question for zero ambiguity and verify \`correctIndices\` (0–3) matches \`isMultiSelect\` (true iff >1 correct index).
+
+### Optional but strongly recommended fields (fill them for every question)
+- \`hint\`: one short Socratic sentence that NEVER reveals the answer. Name the concept, the rule or the pitfall; the student still does the reasoning.
+- \`optionExplanations\`: EXACTLY 4 strings, in the SAME order as \`options\`. Each one explains why that option is correct or names the exact trap it sets (shown after submitting).
+
+### Output Format (Return ONLY valid raw JSON, no markdown commentary)
+[
+  {
+    "id": "unique-id-1a",
+    "conceptId": "same-concept-slug",
+    "topic": "Broad Topic Name",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "...",
+    "codeSnippet": null,
+    "options": ["...", "...", "...", "..."],
+    "correctIndices": [0],
+    "explanation": "Concise 2-sentence explanation.",
+    "hint": "Socratic nudge that points at the concept without revealing the answer.",
+    "optionExplanations": [
+      "Why option 1 is correct (or the exact trap it sets).",
+      "Why option 2 is a trap.",
+      "Why option 3 is a trap.",
+      "Why option 4 is a trap."
+    ]
+  }
+]`
+      },
+      fr: {
+        docTitle: 'ELO Drill — Guide du format JSON',
+        title: 'ELO Drill — Guide du format JSON',
+        sub: 'Comment générer une banque de questions <code>.json</code> compatible pour <a href="/" style="color:#38bdf8;text-decoration:none;">jayed.tech</a>',
+        back: '← Retour à l’app',
+        rulesTitle: '1. Règles du format JSON',
+        rules: [
+          'La racine doit être un <strong>tableau JSON</strong> d’objets question (chacun avec <strong>exactement 4 options</strong> — jamais 5).',
+          '<code>id</code> : identifiant unique par question (plusieurs imports fusionnent et dédupliquent par <code>id</code>).',
+          '<code>conceptId</code> : identifiant partagé entre deux questions variantes sur le même concept (en cas d’erreur, une variante non vue revient 3 à 5 questions plus tard).',
+          '<code>topic</code> : gardez <strong>5 à 8 grands thèmes</strong> (ex. <code>Git</code>, <code>Makefiles</code>, <code>Tests unitaires</code>) pour garder la barre Elo lisible. Deux questions avec le même <code>conceptId</code> doivent avoir le même <code>topic</code>.',
+          '<code>elo</code> : entier de <code>850</code> (bases) à <code>1550</code> (analyse de code/commandes).',
+          '<code>correctIndices</code> : indices de <code>0</code> à <code>3</code>. Mettez <code>isMultiSelect: true</code> dès qu’il y a 2 bonnes réponses ou plus.',
+          '<code>codeSnippet</code> : extrait de code optionnel (affiché en monospace), ou <code>null</code>.',
+          '<code>hint</code> : <strong>facultatif</strong> indice socratique révélé par le bouton « Voir l’indice » avant de répondre. Il ne donne jamais la réponse et voyage dans le JSON — aucune clé API.',
+          '<code>optionExplanations</code> : <strong>facultatif</strong> tableau de exactement 4 chaînes dans le MÊME ordre que <code>options</code>. Chaque note explique la bonne réponse ou nomme le piège, et s’affiche sous l’option après validation.'
+        ],
+        promptHeading: '2. Prompt IA prêt à copier (ChatGPT / Claude / Gemini / Qwen)',
+        promptDesc: 'Joignez vos PDF de cours (et éventuellement une annale pour le style) à une IA, collez ce prompt, puis importez ou collez le JSON généré sur <strong>jayed.tech</strong> :',
+        copyPrompt: 'Copier le prompt',
+        exampleHeading: '3. Exemple d’objet question',
+        copyExample: 'Copier l’exemple',
+        copied: 'Copié !',
+        diffLabel: 'Niveau de difficulté du prompt',
+        ticks: ['Facile', 'Moyen (Examen)', 'Difficile'],
+        diffBadges: [
+          'Facile · ~70% 850–1000 / 25% 1200 / 5% 1400–1550',
+          'Moyen (Examen) · ~55% 850–1000 / 30% 1200 / 15% 1400–1550',
+          'Difficile · ~25% 850–1000 / 35% 1200 / 40% 1400–1550'
+        ],
+        eloLines: [
+          '- Respecte cette répartition (Facile / échauffement) : ~70% à 850–1000 (notions de base et syntaxe courante), ~25% à 1200 (pièges proches), et ~5% à 1400–1550 (1 à 2 cas limites ou traces de code).',
+          '- Respecte cette répartition (proportions réelles d’un QCM universitaire) : ~55% à 850–1000 (bases, options et syntaxes courantes), ~30% à 1200 (pièges proches et distinctions subtiles), et ~15% à 1400–1550 (quelques questions très difficiles : choix multiples, cas limites ou analyse de code avec `codeSnippet`).',
+          '- Respecte cette répartition (Difficile / sur-entraînement) : ~25% à 850–1000 (essentiels), ~35% à 1200 (pièges serrés), et ~40% à 1400–1550 (nombreux choix multiples, cas limites de fin de cours et traces de code avec `codeSnippet`).'
+        ],
+        promptTemplate: (eloLine) => `En utilisant UNIQUEMENT mes notes/PDF de cours joints comme source de connaissances, génère un tableau JSON brut et valide de 30 QCM de haute qualité (15 concepts distincts, avec 2 questions variantes formulées différemment partageant le même \`conceptId\` pour chaque concept).
+
+### Règles
+- Couvre l'ENSEMBLE du cours, en particulier les slides du milieu/fin, les cas limites et les options/syntaxes subtiles.
+- Utilise au maximum 5 à 7 noms de \`topic\` larges et cohérents (toutes les questions partageant un \`conceptId\` doivent avoir le même \`topic\`).
+- Chaque question DOIT avoir EXACTEMENT 4 choix dans \`options\` (jamais 5).
+- Aucun piège absurde ou évidemment faux : chaque mauvaise réponse doit être plausible (mauvaise option du même outil, syntaxe inversée, commande proche).
+- Garde les 4 options d'une longueur et d'une technicité similaires.
+${eloLine}
+- Vérifie l'absence totale d'ambiguïté et que \`correctIndices\` (0–3) correspond à \`isMultiSelect\` (true s'il y a plus d'un indice).
+
+### Champs facultatifs mais fortement recommandés (remplis pour chaque question)
+- \`hint\` : une courte phrase socratique qui ne révèle JAMAIS la réponse. Nomme le concept, la règle ou le piège ; l'étudiant fait encore le raisonnement.
+- \`optionExplanations\` : EXACTEMENT 4 chaînes, dans le MÊME ordre que \`options\`. Chacune explique la bonne réponse ou nomme le piège (affichées après validation).
+
+### Format de sortie (Renvoie UNIQUEMENT le tableau JSON brut valide, sans texte autour)
+[
+  {
+    "id": "unique-id-1a",
+    "conceptId": "same-concept-slug",
+    "topic": "Nom du thème",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "...",
+    "codeSnippet": null,
+    "options": ["...", "...", "...", "..."],
+    "correctIndices": [0],
+    "explanation": "Explication concise en 2 phrases.",
+    "hint": "Indice socratique qui pointe le concept sans révéler la réponse.",
+    "optionExplanations": [
+      "Pourquoi l'option 1 est correcte (ou le piège exact qu'elle tend).",
+      "Pourquoi l'option 2 est un piège.",
+      "Pourquoi l'option 3 est un piège.",
+      "Pourquoi l'option 4 est un piège."
+    ]
+  }
+]`
+      }
+    };
+
+    let currentLang = 'en';
+    let currentDiff = 1;
+    try {
+      const saved = window.localStorage.getItem(LANG_KEY);
+      if (saved === 'fr' || saved === 'en') currentLang = saved;
+    } catch {}
+
+    function onDifficultyChange(val) {
+      currentDiff = Number(val);
+      render();
+    }
+
+    function render() {
+      const c = COPY[currentLang];
+      document.documentElement.lang = currentLang;
+      document.title = c.docTitle;
+      document.getElementById('pageTitle').textContent = c.title;
+      document.getElementById('pageSub').innerHTML = c.sub;
+      document.getElementById('backBtn').textContent = c.back;
+      document.getElementById('rulesTitle').textContent = c.rulesTitle;
+      document.getElementById('rulesList').innerHTML = c.rules.map(r => '<li>' + r + '</li>').join('');
+      document.getElementById('promptHeading').textContent = c.promptHeading;
+      document.getElementById('promptDesc').innerHTML = c.promptDesc;
+      document.getElementById('diffLabel').textContent = c.diffLabel;
+      document.getElementById('diffBadge').textContent = c.diffBadges[currentDiff];
+      document.getElementById('tickEasy').textContent = c.ticks[0];
+      document.getElementById('tickMed').textContent = c.ticks[1];
+      document.getElementById('tickHard').textContent = c.ticks[2];
+      document.getElementById('copyPromptBtn').textContent = c.copyPrompt;
+      document.getElementById('promptBox').textContent = c.promptTemplate(c.eloLines[currentDiff]);
+      document.getElementById('exampleHeading').textContent = c.exampleHeading;
+      document.getElementById('copyExampleBtn').textContent = c.copyExample;
+      document.getElementById('lblEn').className = currentLang === 'en' ? 'active' : '';
+      document.getElementById('lblFr').className = currentLang === 'fr' ? 'active' : '';
+    }
+
+    function toggleLang() {
+      currentLang = currentLang === 'en' ? 'fr' : 'en';
+      try { window.localStorage.setItem(LANG_KEY, currentLang); } catch {}
+      render();
+    }
+
+    async function copyText(id, btn) {
+      const text = document.getElementById(id).innerText;
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = COPY[currentLang].copied;
+        setTimeout(() => (btn.textContent = orig), 1600);
+      } catch {}
+    }
+
+    render();
+  </script>
+</body>
+</html>

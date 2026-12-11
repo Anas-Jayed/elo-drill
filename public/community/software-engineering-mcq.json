@@ -1,0 +1,3497 @@
+[
+  {
+    "id": "git-obj-1a",
+    "conceptId": "git-object-model",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which Git object stores directory listings, filenames, permissions, and mappings to file content?",
+    "codeSnippet": null,
+    "options": [
+      "A blob object created for each modified file",
+      "A tree object representing a directory snapshot",
+      "A commit object containing the parent pointer",
+      "A packfile index linking identical byte streams"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "A Git tree object lists directory contents, stores file metadata, and attaches each filename to its corresponding blob. Blobs store only raw byte content without metadata, while commits point to the root tree."
+  },
+  {
+    "id": "git-obj-1b",
+    "conceptId": "git-object-model",
+    "topic": "Git",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which statements accurately describe the objects Git creates during a commit?",
+    "codeSnippet": null,
+    "options": [
+      "A blob stores raw file bytes without filenames or permissions",
+      "Two distinct files with identical content share a single blob",
+      "A tree maps filenames and metadata to their corresponding blobs",
+      "A commit embeds full duplicate copies of every unchanged file"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      2
+    ],
+    "explanation": "Git stores file bytes in metadata-free blobs, deduplicating identical files into one blob and linking unchanged files rather than copying them. Tree objects record directory structure and metadata, and commits point to the root tree and parent commit."
+  },
+  {
+    "id": "git-conf-2a",
+    "conceptId": "git-conflict-resolution",
+    "topic": "Git",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "After editing a conflicted file and removing the merge conflict markers, which command marks the file as resolved?",
+    "codeSnippet": null,
+    "options": [
+      "git resolve <filename>",
+      "git merge --continue <filename>",
+      "git add <filename>",
+      "git checkout <filename>"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "In Git, staging a conflicted file with git add <filename> marks the conflict as resolved. Afterward, the merge can be finalized with a commit."
+  },
+  {
+    "id": "git-conf-2b",
+    "conceptId": "git-conflict-resolution",
+    "topic": "Git",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "In the merge conflict snippet below, which statement is true about the two conflicting printf lines?",
+    "codeSnippet": "<<<<<<< HEAD\n    printf(\"Version A\\n\");\n=======\n    printf(\"Version B\\n\");\n>>>>>>> feature-branch",
+    "options": [
+      "Version A comes from the current branch and Version B from feature-branch",
+      "Version A comes from feature-branch and Version B from the current branch",
+      "Version A is automatically deleted if you run git add without editing",
+      "Version B was staged locally while Version A was fetched from origin"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Lines between <<<<<<< HEAD and ======= belong to the currently checked-out branch (HEAD). Lines between ======= and >>>>>>> feature-branch come from the branch being merged."
+  },
+  {
+    "id": "git-rem-3a",
+    "conceptId": "git-remote-and-storage",
+    "topic": "Git",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "Which command lists all configured remote repository bookmarks along with their URLs?",
+    "codeSnippet": null,
+    "options": [
+      "git remote",
+      "git remote -v",
+      "git remote show",
+      "git status -v"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "git remote lists only the names of remote bookmarks, whereas git remote -v also displays the associated repository URLs. git remote show requires a specific remote name to inspect it."
+  },
+  {
+    "id": "git-rem-3b",
+    "conceptId": "git-remote-and-storage",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "How does Git store an unchanged file across successive commits compared to classic delta-based CVCS?",
+    "codeSnippet": null,
+    "options": [
+      "It saves a full uncompressed copy of the file in each new commit",
+      "It stores a link referencing the previous identical file snapshot",
+      "It queries the central server to compute a line-by-line patch",
+      "It omits the file from the repository tree until it is modified"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Git saves snapshots of a miniature filesystem and stores only a link to the previous identical file when a file has not changed. Over time, Git also applies delta compression with zlib when packing objects."
+  },
+  {
+    "id": "gcc-stg-4a",
+    "conceptId": "gcc-stages-and-symbols",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "When inspecting an object file with nm main.o, what does the symbol type letter U represent?",
+    "codeSnippet": null,
+    "options": [
+      "A global function symbol defined in the object file",
+      "A local static symbol defined in the object file",
+      "An undefined symbol to be resolved during linking",
+      "A local section symbol generated by the assembler"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "In the symbol table shown by nm, U denotes an undefined symbol that the linker must resolve from another object file or library. T is a defined global symbol, t is a defined local symbol, and s is a local section symbol."
+  },
+  {
+    "id": "gcc-stg-4b",
+    "conceptId": "gcc-stages-and-symbols",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which GCC option optimizes the compiled executable specifically to reduce binary size?",
+    "codeSnippet": null,
+    "options": [
+      "-O3",
+      "-Ofast",
+      "-Os",
+      "-march=native"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "GCC provides -Os to optimize executable size during the compilation stage. Options -O1, -O2, -O3, and -Ofast optimize for execution speed, while -march=native targets the host CPU instruction set."
+  },
+  {
+    "id": "mk-vpath-5a",
+    "conceptId": "makefile-vpath-and-subst",
+    "topic": "Makefiles",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "Given src/main.c and src/util.c in the src/ directory, what does OBJS expand to in the Makefile below?",
+    "codeSnippet": "SRCS = $(wildcard src/*.c)\nOBJS = $(SRCS:%.c=obj/%.o)",
+    "options": [
+      "obj/main.o obj/util.o",
+      "obj/src/main.o obj/src/util.o",
+      "src/main.o src/util.o",
+      "main.o util.o"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Because SRCS contains src/main.c and src/util.c, the pattern %.c matches the stem src/main and src/util, producing obj/src/main.o and obj/src/util.o. To strip src/ and target obj/main.o, you must write $(SRCS:src/%.c=obj/%.o)."
+  },
+  {
+    "id": "mk-vpath-5b",
+    "conceptId": "makefile-vpath-and-subst",
+    "topic": "Makefiles",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Why does SRCS = $(wildcard *.c) remain empty even when vpath %.c src is declared in the same Makefile?",
+    "codeSnippet": null,
+    "options": [
+      "vpath only applies to dependency lines, whereas wildcard searches only the current directory",
+      "vpath must be written in uppercase as VPATH before wildcard can scan subdirectories",
+      "wildcard ignores .c files unless they are declared as .PHONY targets first",
+      "vpath searches only header directories specified with the gcc -I option"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "In Make, vpath affects only dependency lines and does not change where $(wildcard *.c) searches. Consequently, wildcard inspects only the current directory unless you explicitly pass src/*.c."
+  },
+  {
+    "id": "lib-link-6a",
+    "conceptId": "libraries-creation-and-linking",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which pair of commands correctly compiles and builds a dynamic library named libgeom.so from point.c and circle.c?",
+    "codeSnippet": null,
+    "options": [
+      "gcc -c -fPIC point.c circle.c && gcc -shared point.o circle.o -o libgeom.so",
+      "gcc -c point.c circle.c && ar crvs libgeom.so point.o circle.o",
+      "gcc -S -fPIC point.c circle.c && gcc -dynamic point.s circle.s -o libgeom.so",
+      "gcc -c -shared point.c circle.c && ranlib libgeom.so"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Building a shared (.so) library requires compiling object files with position-independent code (-fPIC) and then linking them with gcc -shared. ar crvs and ranlib are used for static (.a) libraries."
+  },
+  {
+    "id": "lib-link-6b",
+    "conceptId": "libraries-creation-and-linking",
+    "topic": "Compilation & Libraries",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "Suppose main.o calls functions in libgeom (stored in lib/), and libgeom calls functions in libm. Which linking command respects left-to-right symbol resolution?",
+    "codeSnippet": "Dependency order: main.o -> libgeom -> libm",
+    "options": [
+      "gcc -lm -lgeom main.o -L lib/ -o main",
+      "gcc main.o -lm -lgeom -L lib/ -o main",
+      "gcc main.o -lgeom -lm -L lib/ -o main",
+      "gcc -lgeom main.o -lm -I lib/ -o main"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "The linker processes object files and libraries from left to right, so each dependent file or library must appear before the library that resolves its undefined symbols. Placing main.o before -lgeom and -lgeom before -lm prevents undefined reference errors."
+  },
+  {
+    "id": "gdb-ctrl-7a",
+    "conceptId": "gdb-commands",
+    "topic": "GDB & Valgrind",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "While paused inside a function in GDB, which command runs until the current function returns?",
+    "codeSnippet": null,
+    "options": [
+      "next",
+      "continue",
+      "finish",
+      "clear"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "In GDB, finish completes execution of the current function call and stops in the caller. next executes a single line stepping over calls, while continue runs until the next breakpoint."
+  },
+  {
+    "id": "gdb-ctrl-7b",
+    "conceptId": "gdb-commands",
+    "topic": "GDB & Valgrind",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which GDB commands are used to inspect the call stack, variables, or memory addresses?",
+    "codeSnippet": null,
+    "options": [
+      "backtrace displays the current sequence of function calls",
+      "display evaluates and prints an expression at each break",
+      "finish steps into the next function call on the current line",
+      "x displays the memory address associated with a variable"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      3
+    ],
+    "explanation": "backtrace (bt/where) shows the call stack, display prints an expression automatically on every break, and x displays a variable's address. finish ends the current function call rather than stepping into a new one."
+  },
+  {
+    "id": "val-dox-8a",
+    "conceptId": "valgrind-and-doxygen",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "Which command generates a default Doxyfile configuration file for Doxygen?",
+    "codeSnippet": null,
+    "options": [
+      "doxygen -i",
+      "doxygen -g",
+      "doxygen -c",
+      "doxygen init"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Running doxygen -g creates a default Doxyfile that you can customize before running doxygen Doxyfile to generate HTML and LaTeX documentation."
+  },
+  {
+    "id": "val-dox-8b",
+    "conceptId": "valgrind-and-doxygen",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In memory analysis, what is a dangling pointer?",
+    "codeSnippet": null,
+    "options": [
+      "A pointer allocated on the heap that is never freed before exit",
+      "A pointer that still references a memory location after it was freed",
+      "A pointer initialized to NULL before being passed to a function",
+      "A pointer declared inside a header file without an #ifndef guard"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "A dangling pointer continues to point to a memory address after that memory block has been freed. By contrast, allocated memory that is never freed constitutes a memory leak."
+  },
+  {
+    "id": "lic-tar-9a",
+    "conceptId": "licensing-and-archiving",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "How does the LGPL license differ from the GPL license when linking a library into proprietary software?",
+    "codeSnippet": null,
+    "options": [
+      "LGPL requires the entire proprietary program to be released under LGPL",
+      "LGPL permits linking with proprietary software without making that software LGPL",
+      "LGPL forbids redistributing modified versions of the library source code",
+      "LGPL removes the requirement to provide source code for the library itself"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Under the GPL, using a GPL library requires the entire program to be licensed under the GPL. The LGPL (Lesser General Public License) allows linking with proprietary software without forcing the proprietary program to become LGPL."
+  },
+  {
+    "id": "lic-tar-9b",
+    "conceptId": "licensing-and-archiving",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which licenses are cited in the lecture as open-source software examples rather than copyleft free-software licenses?",
+    "codeSnippet": null,
+    "options": [
+      "MIT",
+      "Apache",
+      "GPL",
+      "BSD"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      3
+    ],
+    "explanation": "The lecture lists MIT, Apache, and BSD as examples of open-source licenses whose definition is primarily technical and does not enforce copyleft freedoms. GPL and LGPL are presented as free-software (copyleft) examples."
+  },
+  {
+    "id": "tst-type-10a",
+    "conceptId": "test-types-and-aaa",
+    "topic": "Unit Testing",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "After updating a codebase, re-running previously passing tests to confirm no existing features were broken is called:",
+    "codeSnippet": null,
+    "options": [
+      "Acceptance testing",
+      "Regression testing",
+      "Exploratory testing",
+      "Usability testing"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Regression testing re-runs previously passed tests on modified software to ensure recent changes have not introduced new bugs into working features. Acceptance, usability, and exploratory tests serve distinct user-facing or unstructured fault-finding roles."
+  },
+  {
+    "id": "tst-type-10b",
+    "conceptId": "test-types-and-aaa",
+    "topic": "Unit Testing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "In the Arrange-Act-Assert (AAA) unit test structure, what occurs during the Act phase?",
+    "codeSnippet": null,
+    "options": [
+      "Preparing input variables and initializing the test environment",
+      "Calling the target function or method with the prepared inputs",
+      "Comparing the actual return value against the expected output",
+      "Cleaning up temporary memory or files allocated by the test"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "In the AAA pattern (derived from Given-When-Then), Arrange sets up inputs and targets, Act executes the function under test, and Assert checks the expected outcome. Cleanup afterward is an optional Teardown step."
+  },
+  {
+    "id": "tst-chk-11a",
+    "conceptId": "assertions-and-check-framework",
+    "topic": "Unit Testing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "In C, what happens when the condition passed to assert() from <assert.h> evaluates to false?",
+    "codeSnippet": null,
+    "options": [
+      "The program logs a warning to stdout and continues execution",
+      "The program prints the failed condition, filename, and line number, then aborts",
+      "The compiler halts with a syntax error during the preprocessing stage",
+      "The function immediately returns 1 to its caller without printing anything"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "When an assert() expression is false at runtime, the program prints an error message containing the failed condition, file name, and line number, then terminates (aborts). If true, execution continues normally."
+  },
+  {
+    "id": "tst-chk-11b",
+    "conceptId": "assertions-and-check-framework",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In the C Check unit-testing framework, how are tests executed and what exit status indicates a test failure?",
+    "codeSnippet": null,
+    "options": [
+      "Test cases are grouped into a test suite run by a runner, exiting with status 1 on failure",
+      "Test cases are compiled as independent binaries, exiting with status -1 on failure",
+      "Test cases are registered inside a Doxyfile, exiting with status 0 on failure",
+      "Test cases are discovered automatically by gcc, exiting with status 2 on failure"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "The Check framework organizes test cases into a test suite that is instantiated and executed by a runner in main(). If all tests pass it exits with status 0; otherwise, it exits with status 1."
+  },
+  {
+    "id": "cov-lcov-12a",
+    "conceptId": "code-coverage-and-lcov",
+    "topic": "Unit Testing",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Which set of GCC flags compiles a C program with coverage instrumentation to generate .gcno and .gcda data for lcov?",
+    "codeSnippet": null,
+    "options": [
+      "-g -Wall -Werror",
+      "-g -fprofile-arcs -ftest-coverage",
+      "-g -fPIC -shared",
+      "-O2 -fcoverage-lcov -ftest-info"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "To collect coverage data with lcov, the program must be compiled with -g -fprofile-arcs -ftest-coverage. Running the compiled binary then produces .gcno and .gcda files captured by lcov and rendered by genhtml."
+  },
+  {
+    "id": "cov-lcov-12b",
+    "conceptId": "code-coverage-and-lcov",
+    "topic": "Unit Testing",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "What is the branch coverage of clamp() given the unit tests below?",
+    "codeSnippet": "int clamp(int x) {\n    if (x < 0) {\n        return 0;\n    }\n    if (x > 10) {\n        return 10;\n    }\n    return x;\n}\n\nvoid test_clamp(void) {\n    assert(clamp(-5) == 0);\n    assert(clamp(4) == 4);\n}",
+    "options": [
+      "50%",
+      "66%",
+      "75%",
+      "100%"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "clamp() has 4 conditional branches (true/false for x < 0 and true/false for x > 10). clamp(-5) takes x < 0 true, while clamp(4) takes x < 0 false and x > 10 false, leaving only x > 10 true uncovered (3/4 = 75%)."
+  },
+  {
+    "id": "ci-stg-13a",
+    "conceptId": "gitlab-ci-structure-and-keywords",
+    "topic": "GitLab CI",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "In a standard GitLab CI/CD pipeline, how are stages and jobs within the same stage executed by default?",
+    "codeSnippet": null,
+    "options": [
+      "Stages run in parallel, and jobs within a stage run sequentially",
+      "Stages run sequentially, and jobs within the same stage run in parallel",
+      "Both stages and jobs within a stage run strictly sequentially",
+      "Both stages and jobs within a stage run concurrently without ordering"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "By default in GitLab CI/CD, stages execute sequentially in the order listed, while multiple jobs belonging to the same stage execute in parallel unless dependencies dictate otherwise."
+  },
+  {
+    "id": "ci-stg-13b",
+    "conceptId": "gitlab-ci-structure-and-keywords",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which identifiers are reserved keywords in .gitlab-ci.yml and cannot be used as job names?",
+    "codeSnippet": null,
+    "options": [
+      "before_script",
+      "services",
+      "build_app",
+      "cache"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      3
+    ],
+    "explanation": "GitLab CI reserves image, services, stages, types, before_script, after_script, variables, cache, and include, so they cannot be used as job names. build_app is a valid custom job name."
+  },
+  {
+    "id": "ci-run-14a",
+    "conceptId": "gitlab-ci-runners-and-artifacts",
+    "topic": "GitLab CI",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Why are artifacts required to pass compiled binaries from a build job to a test job in GitLab CI?",
+    "codeSnippet": null,
+    "options": [
+      "Jobs are usually assigned to separate runners whose generated files are not shared automatically",
+      "GitLab deletes all source files from the repository immediately after the first stage finishes",
+      "Runners can only execute shell scripts unless binaries are compressed into a tar archive",
+      "Artifacts are required to unlock parallel execution for jobs placed in different stages"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Because GitLab CI typically dispatches jobs to separate runners, files created by job-1 are not automatically accessible to job-2. Declaring artifacts stores and transfers those files across stages."
+  },
+  {
+    "id": "ci-run-14b",
+    "conceptId": "gitlab-ci-runners-and-artifacts",
+    "topic": "GitLab CI",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which GitLab CI executor provides reproducible container-based isolation that is lighter than a VirtualBox VM?",
+    "codeSnippet": null,
+    "options": [
+      "Shell",
+      "Docker",
+      "VirtualBox",
+      "GitLab Runner Tag"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The Docker executor runs jobs inside isolated containers that are lighter than VirtualBox virtual machines while packaging required dependencies into reproducible images. Shell lacks isolation, whereas VirtualBox is heavier and slower."
+  },
+  {
+    "id": "ci-dag-15a",
+    "conceptId": "gitlab-ci-rules-and-dag",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Under the rules keyword in .gitlab-ci.yml, which clause ensures a job runs only when a specific file such as Doxyfile is present in the repository?",
+    "codeSnippet": null,
+    "options": [
+      "changes",
+      "exists",
+      "when",
+      "workflow"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The exists keyword runs a job only if the specified files exist in the repository. changes triggers only when specified files are modified, when controls execution timing, and workflow applies rules to the entire pipeline."
+  },
+  {
+    "id": "ci-dag-15b",
+    "conceptId": "gitlab-ci-rules-and-dag",
+    "topic": "GitLab CI",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "In the pipeline below, build_a takes 10 minutes and build_b takes 30 seconds. When does test_b start?",
+    "codeSnippet": "stages: [build, test]\nbuild_a:\n  stage: build\n  script: [\"./build_a.sh\"] # 10 min\nbuild_b:\n  stage: build\n  script: [\"./build_b.sh\"] # 30 sec\ntest_b:\n  stage: test\n  needs: [build_b]\n  script: [\"./test_b.sh\"]",
+    "options": [
+      "After 10 minutes, once every job in the build stage has completed",
+      "After 30 seconds, as soon as build_b finishes without waiting for build_a",
+      "Immediately at pipeline start, running in parallel with build_a and build_b",
+      "Only after a manual trigger, because needs overrides the default stage order"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Using the needs keyword defines a Directed Acyclic Graph (DAG) dependency so test_b starts as soon as build_b finishes (after 30 seconds). Without needs, a stageful pipeline would wait 10 minutes for build_a to finish."
+  },
+  {
+    "id": "git-vcs-16a",
+    "conceptId": "git-vcs-types",
+    "topic": "Git",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "What is a major disadvantage of a Centralized Version Control System (CVCS) such as Subversion?",
+    "codeSnippet": null,
+    "options": [
+      "Every developer clone duplicates the entire repository history locally",
+      "The central server is a single point of failure and adds network latency",
+      "Developers can only track plain text files without directory structures",
+      "Merging branches requires manually emailing diff patches to teammates"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "In a CVCS (such as CVS or SVN), all operations communicate with a central server, creating both latency and a single point of failure if the server or network goes down. Distributed systems like Git avoid this by giving each developer a full local repository."
+  },
+  {
+    "id": "git-vcs-16b",
+    "conceptId": "git-vcs-types",
+    "topic": "Git",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which pair consists exclusively of Distributed Version Control Systems (DVCS)?",
+    "codeSnippet": null,
+    "options": [
+      "Git and Mercurial",
+      "Subversion (SVN) and CVS",
+      "RCS and SCCS",
+      "Git and Subversion (SVN)"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Git and Mercurial are Distributed Version Control Systems where each clone is a complete backup of the project. SCCS and RCS are local VCS tools, while CVS and Subversion are centralized."
+  },
+  {
+    "id": "git-idx-17a",
+    "conceptId": "git-file-states-and-index",
+    "topic": "Git",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "In Git, which local state describes a tracked file whose edits are marked to be included in the next commit snapshot?",
+    "codeSnippet": null,
+    "options": [
+      "Untracked",
+      "Modified",
+      "Staged",
+      "Committed"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "A staged file has been marked with git add so its changes will be recorded in the next commit snapshot. A modified file has edits not yet staged, and a committed file is already stored in the local repository."
+  },
+  {
+    "id": "git-idx-17b",
+    "conceptId": "git-file-states-and-index",
+    "topic": "Git",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Which command removes a file from Git's staging index while keeping the file intact in your working directory?",
+    "codeSnippet": null,
+    "options": [
+      "git rm --cached <filename>",
+      "git remove --cached <filename>",
+      "git rm --index <filename>",
+      "git delete --staged <filename>"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "git rm --cached <filename> stops tracking the file in the Git index without deleting it from the working directory on disk. Plain git rm deletes the file from both the index and the filesystem."
+  },
+  {
+    "id": "git-br-18a",
+    "conceptId": "git-branches-and-merge-types",
+    "topic": "Git",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which command creates a new branch named bugfix and immediately switches HEAD to it?",
+    "codeSnippet": null,
+    "options": [
+      "git branch bugfix",
+      "git switch -c bugfix",
+      "git checkout bugfix",
+      "git branch -d bugfix"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "git switch -c bugfix (or git checkout -b bugfix) creates the branch and immediately moves HEAD to it. git branch bugfix creates the branch without switching, while git checkout bugfix only switches to an existing branch."
+  },
+  {
+    "id": "git-br-18b",
+    "conceptId": "git-branches-and-merge-types",
+    "topic": "Git",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "Both main and test have new non-conflicting commits since diverging from f30ab. What happens after running the commands below?",
+    "codeSnippet": "git checkout main\ngit merge test",
+    "options": [
+      "Git performs a fast-forward by moving main's pointer to test without a new commit",
+      "Git creates a new merge commit on main combining both histories with two parents",
+      "Git deletes the test branch automatically and rewrites main's commit hashes",
+      "Git aborts the merge because main has advanced since test was branched"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "When both branches have evolved since their common ancestor, Git cannot fast-forward and instead creates a new merge commit pointing to both parent commits. Fast-forward only occurs when the target branch has not moved."
+  },
+  {
+    "id": "git-sync-19a",
+    "conceptId": "git-collaboration-and-sync",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "An external contributor without push access discovers a bug in a public GitLab repository. What is the standard way to propose their fix?",
+    "codeSnippet": null,
+    "options": [
+      "Run git push --force directly to origin/main with an atomic commit message",
+      "Fork the repository, commit the fix in their copy, and submit a merge/pull request",
+      "Use git remote rename to overwrite the official repository URL locally",
+      "Delete the .git folder, reinitialize with git init, and email the blob objects"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "A fork creates an independent replica owned by the contributor, allowing them to commit fixes without write permissions on the upstream repo. They then open a merge/pull request so the project owner can review and integrate the change."
+  },
+  {
+    "id": "git-sync-19b",
+    "conceptId": "git-collaboration-and-sync",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "How does git fetch differ from git pull when synchronizing with a remote repository?",
+    "codeSnippet": null,
+    "options": [
+      "git fetch downloads remote commits without merging them into your working copy, whereas git pull fetches and merges",
+      "git fetch sends local commits to the remote server, whereas git pull downloads remote commits without merging",
+      "git fetch clones a brand-new repository from scratch, whereas git pull only updates the staging area",
+      "git fetch automatically resolves merge conflicts, whereas git pull aborts whenever remote commits exist"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "git fetch retrieves new commits from the remote repository into your local repository without altering your working copy, letting you inspect changes first. git pull combines git fetch and git merge directly, which may trigger conflicts."
+  },
+  {
+    "id": "c-hdr-20a",
+    "conceptId": "c-headers-and-include-guards",
+    "topic": "Compilation & Libraries",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "How does the C preprocessor search for #include \"point.h\" compared to #include <stdio.h>?",
+    "codeSnippet": null,
+    "options": [
+      "Quotes search only the current directory, while angle brackets search only /usr/lib",
+      "Quotes search the current directory first before system and -I directories, while angle brackets search system and -I directories",
+      "Quotes include compiled object code directly, while angle brackets include only function prototypes",
+      "Quotes automatically add #ifndef include guards, while angle brackets require manual guards"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "#include \"file.h\" is used for local project headers and searches the current directory first before falling back to standard system and -I directories. #include <file.h> is used for system headers and searches standard system and -I directories."
+  },
+  {
+    "id": "c-hdr-20b",
+    "conceptId": "c-headers-and-include-guards",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "What problem does the preprocessor pattern below prevent in a multi-file C project?",
+    "codeSnippet": "#ifndef __VECTEUR_H__\n#define __VECTEUR_H__\ntypedef struct { double x, y; } Vecteur;\n#endif",
+    "options": [
+      "Undefined symbol errors during the final linking stage",
+      "Multiple declarations and type redefinitions when a header is included more than once",
+      "Memory leaks caused by dynamically allocating structs inside header files",
+      "Circular dependencies between .o object files in a Makefile"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Include guards (#ifndef / #define / #endif) ensure a header's contents are expanded only once per translation unit. This prevents multiple declaration and redefinition errors when headers include one another."
+  },
+  {
+    "id": "gcc-pipe-21a",
+    "conceptId": "c-compilation-pipeline",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "When you execute gcc -c x.c to produce x.o, which compilation stages are performed?",
+    "codeSnippet": null,
+    "options": [
+      "Preprocessing and linking only",
+      "Preprocessing, compiling to assembly, and assembling",
+      "Compiling to assembly and linking, skipping preprocessing",
+      "Assembling and linking only"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The four C build stages are preprocessing (-E), compiling to assembly (-S), assembling to object code (-c), and linking. Running gcc -c executes the first three stages and stops before linking."
+  },
+  {
+    "id": "gcc-pipe-21b",
+    "conceptId": "c-compilation-pipeline",
+    "topic": "Compilation & Libraries",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which operations are performed during the C preprocessing stage (gcc -E)?",
+    "codeSnippet": null,
+    "options": [
+      "Inserting the contents of #include header files",
+      "Expanding #define macros and predefined symbols such as __LINE__",
+      "Removing source code comments",
+      "Resolving undefined external function references from libm"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      2
+    ],
+    "explanation": "Preprocessing is a purely textual transformation that inserts headers, expands macros (including predefined ones like __LINE__ and __FILE__), evaluates #if conditionals, and strips comments. Resolving external library symbols happens later during linking."
+  },
+  {
+    "id": "gcc-flg-22a",
+    "conceptId": "gcc-flags-and-debug-stage",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which GCC flag converts every compiler warning into a compilation error?",
+    "codeSnippet": null,
+    "options": [
+      "-Wall",
+      "-Werror",
+      "-w",
+      "-pedantic"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "-Werror treats all warnings as errors so compilation fails until every warning is fixed. -Wall enables exhaustive warnings, -w suppresses all warnings, and -pedantic enforces strict ISO C standard compliance."
+  },
+  {
+    "id": "gcc-flg-22b",
+    "conceptId": "gcc-flags-and-debug-stage",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "During which build stage must the -g option be supplied so GDB and Valgrind can report exact source file line numbers?",
+    "codeSnippet": null,
+    "options": [
+      "Preprocessing, because -g expands __LINE__ macros inside comments",
+      "Compilation, because debugging metadata is embedded when generating object code",
+      "Linking only, because ld reconstructs line numbers from stripped .o files",
+      "Archiving only, because ar crvs attaches source code to static libraries"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The -g flag operates at the compilation stage, embedding debugging symbols and source-line mappings into the compiled object code. Without -g during compilation, the linker cannot invent missing debug info."
+  },
+  {
+    "id": "mk-auto-23a",
+    "conceptId": "makefile-autovars-and-phony",
+    "topic": "Makefiles",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In a Makefile rule, how do the automatic variables $^ and $? differ?",
+    "codeSnippet": null,
+    "options": [
+      "$^ expands to the target name, while $? expands to the first dependency",
+      "$^ expands to all dependencies, while $? expands only to dependencies newer than the target",
+      "$^ expands to the first dependency, while $? expands to all dependencies",
+      "$^ expands only to modified headers, while $? expands to all .c source files"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "In Make, $^ represents the full list of dependencies for the rule, whereas $? represents only the dependencies that have been modified more recently than the target. $@ is the target name and $< is the first dependency."
+  },
+  {
+    "id": "mk-auto-23b",
+    "conceptId": "makefile-autovars-and-phony",
+    "topic": "Makefiles",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Why are utility targets such as clean, all, and test declared under .PHONY in a Makefile?",
+    "codeSnippet": null,
+    "options": [
+      "To execute their shell commands in parallel across multiple CPU cores",
+      "To ensure Make always runs their commands even if a file with the same name exists",
+      "To allow spaces instead of tab characters before their shell commands",
+      "To automatically pass -Wall and -g to any gcc command inside those rules"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": ".PHONY marks logical targets that do not correspond to real files on disk. Without .PHONY, if a file named clean exists and has no newer dependencies, Make would consider clean up to date and skip its commands."
+  },
+  {
+    "id": "lib-cmp-24a",
+    "conceptId": "libraries-static-vs-dynamic",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which Linux command lists the shared libraries on which a compiled executable depends?",
+    "codeSnippet": null,
+    "options": [
+      "nm <executable>",
+      "ldd <executable>",
+      "od -x <executable>",
+      "ranlib <executable>"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "ldd displays the dynamic libraries required by a program at runtime. nm lists symbols referenced or defined in an object/library file, od -x dumps hexadecimal content, and ranlib indexes static libraries."
+  },
+  {
+    "id": "lib-cmp-24b",
+    "conceptId": "libraries-static-vs-dynamic",
+    "topic": "Compilation & Libraries",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which characteristics are advantages of dynamic (.so) libraries compared to static (.a) libraries?",
+    "codeSnippet": null,
+    "options": [
+      "The resulting executable file is smaller",
+      "Updating the library with compatible prototypes does not require recompiling the program",
+      "The library is loaded into memory only once even when shared by multiple processes",
+      "The executable continues to work even if the library file is deleted from the system"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      2
+    ],
+    "explanation": "Dynamic libraries produce smaller executables, are loaded into memory only once, and allow compatible updates without recompiling the executable. However, the executable fails if the shared library cannot be found at runtime."
+  },
+  {
+    "id": "ide-feat-25a",
+    "conceptId": "ide-features",
+    "topic": "GDB & Valgrind",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "Which IDE capability inspects source code for potential bugs, errors, and style violations without running the program?",
+    "codeSnippet": null,
+    "options": [
+      "Code folding",
+      "Static code analysis",
+      "Bracket matching",
+      "Integrated terminal"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "IDE code analysis inspects source files statically (without executing them) to detect errors, style violations, and potential bugs. Code folding and bracket matching are editor readability aids."
+  },
+  {
+    "id": "ide-feat-25b",
+    "conceptId": "ide-features",
+    "topic": "GDB & Valgrind",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "In an IDE code editor, what is the purpose of code folding?",
+    "codeSnippet": null,
+    "options": [
+      "Jumping directly to the declaration of a function or variable",
+      "Collapsing and expanding blocks of code to improve readability",
+      "Automatically renaming a symbol across every file in the project",
+      "Locating all lines where a specific function is invoked"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Code folding lets developers collapse and expand code blocks so large files are easier to read. Jumping to declarations is Go to definition, locating usages is Find all references, and renaming across files is refactoring."
+  },
+  {
+    "id": "gdb-step-26a",
+    "conceptId": "gdb-stepping-and-modify",
+    "topic": "GDB & Valgrind",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "When GDB is paused on a line calling foo(), how does step behave differently from next?",
+    "codeSnippet": null,
+    "options": [
+      "step executes foo() without entering it, whereas next enters foo() line by line",
+      "step enters foo() to debug inside it, whereas next executes foo() and stops at the following line",
+      "step resumes execution until the next breakpoint, whereas next exits the current function",
+      "step sets a watchpoint on foo()'s arguments, whereas next prints the call stack"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "In GDB, step (s) steps into function calls encountered on the current line, while next (n) steps over function calls and pauses on the next line in the current function."
+  },
+  {
+    "id": "gdb-step-26b",
+    "conceptId": "gdb-stepping-and-modify",
+    "topic": "GDB & Valgrind",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Which GDB command can both evaluate an expression in the current context and modify the value stored in a variable during execution?",
+    "codeSnippet": null,
+    "options": [
+      "watch",
+      "print",
+      "display",
+      "list"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "In GDB, print (p) evaluates and displays a variable or expression, and syntax like print x=42 can also change the value assigned to a variable at runtime. watch pauses on access, display prints on each break, and list shows 10 source lines."
+  },
+  {
+    "id": "dox-tar-27a",
+    "conceptId": "doxygen-and-tar",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which command extracts a gzip-compressed tar archive named backup.tar.gz while listing each extracted file?",
+    "codeSnippet": null,
+    "options": [
+      "tar -cvzf backup.tar.gz",
+      "tar -xvzf backup.tar.gz",
+      "tar -xf backup.tar.gz",
+      "tar -czf backup.tar.gz"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "In tar, -x extracts, -v enables verbose listing, -z filters through gzip, and -f specifies the archive filename. Options with -c create a new archive instead of extracting."
+  },
+  {
+    "id": "dox-tar-27b",
+    "conceptId": "doxygen-and-tar",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which Doxyfile setting enables Doxygen to scan subdirectories automatically for documented source files?",
+    "codeSnippet": null,
+    "options": [
+      "OPTIMIZE_OUTPUT_FOR_C",
+      "RECURSIVE",
+      "GENERATE_LATEX",
+      "OUTPUT_LANGUAGE"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Setting RECURSIVE in Doxyfile instructs Doxygen to traverse subdirectories when searching for source files. OPTIMIZE_OUTPUT_FOR_C tunes output formatting for C, GENERATE_LATEX enables LaTeX output, and OUTPUT_LANGUAGE sets the human language."
+  },
+  {
+    "id": "tst-pyr-28a",
+    "conceptId": "testing-pyramid-and-myths",
+    "topic": "Unit Testing",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "According to the testing pyramid (Unit, Integration, End-to-End/UI), which test type should be most numerous and fastest to run?",
+    "codeSnippet": null,
+    "options": [
+      "Unit tests",
+      "Integration tests",
+      "End-to-End / UI tests",
+      "Manual acceptance tests"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Unit tests form the wide base of the testing pyramid because they are fast to execute, inexpensive to write, and test small units in isolation. Integration and End-to-End/UI tests are slower and more expensive, so fewer are written."
+  },
+  {
+    "id": "tst-pyr-28b",
+    "conceptId": "testing-pyramid-and-myths",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": true,
+    "question": "Which statements about unit testing are true according to the lecture?",
+    "codeSnippet": null,
+    "options": [
+      "Unit tests should test both expected happy paths and erroneous edge cases",
+      "Unit tests must be maintained and updated as the corresponding source code evolves",
+      "Unit tests cannot replace integration or system-level tests for global bugs",
+      "If a C program compiles cleanly without warnings, unit tests are unnecessary"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      2
+    ],
+    "explanation": "Effective unit testing covers both happy paths and edge cases, evolves alongside source code, and complements (rather than replaces) integration tests. Clean compilation only checks syntax/types and does not guarantee bug-free runtime behavior."
+  },
+  {
+    "id": "tst-iso-29a",
+    "conceptId": "test-case-design-and-isolation",
+    "topic": "Unit Testing",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "What unit-testing best practice is violated by the test suite below?",
+    "codeSnippet": "static int count = 0;\nvoid test_add(void) { count++; assert(count == 1); }\nvoid test_remove(void) { count--; assert(count == 0); }",
+    "options": [
+      "Tests are not independent because test_remove relies on state left by test_add",
+      "Tests use relational assertions instead of null/non-null assertions",
+      "Tests fail to compile because assert() cannot inspect static integers",
+      "Tests violate TDD because both assertions pass on the first execution"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Unit tests must be independent so each test can run in any order without depending on another test's side effects. Here, running test_remove before test_add makes count become -1 and fail."
+  },
+  {
+    "id": "tst-iso-29b",
+    "conceptId": "test-case-design-and-isolation",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "A year is a leap year if divisible by 4 and not 100, unless divisible by 400. Which 4-year test set covers typical positive, typical negative, edge positive, and edge negative cases?",
+    "codeSnippet": null,
+    "options": [
+      "2024, 2025, 2000, 1900",
+      "2020, 2024, 2028, 2032",
+      "1900, 2100, 2200, 2300",
+      "2021, 2022, 2023, 2025"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "2024 tests a typical leap year (divisible by 4, not 100), 2025 a typical non-leap year, 2000 an edge leap year (divisible by 400), and 1900 an edge non-leap year (divisible by 100 but not 400)."
+  },
+  {
+    "id": "tst-fw-30a",
+    "conceptId": "testing-frameworks-and-assertions",
+    "topic": "Unit Testing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which of the following is a C unit-testing framework discussed in the lecture?",
+    "codeSnippet": null,
+    "options": [
+      "Unity",
+      "Jest",
+      "JUnit",
+      "Cypress"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Unity (not the game engine), Check, CUnit, Cmoka, GoogleTest, and CppUTest are listed as C testing frameworks. Jest is for JavaScript, JUnit for Java, and Cypress for browser E2E testing."
+  },
+  {
+    "id": "tst-fw-30b",
+    "conceptId": "testing-frameworks-and-assertions",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which assertion category checks whether a pointer returned by a C allocation function is NULL or non-NULL?",
+    "codeSnippet": null,
+    "options": [
+      "Equality assertion",
+      "Relational assertion",
+      "Null/Non-Null assertion",
+      "Array/Collection assertion"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "The lecture classifies assertions into Equality, Relational, Boolean, Null/Non-Null, and Array/Collection assertions. Null/Non-Null assertions specifically verify whether a pointer is NULL."
+  },
+  {
+    "id": "tst-tdd-31a",
+    "conceptId": "tdd-and-condition-coverage",
+    "topic": "Unit Testing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "In strict Test-Driven Development (TDD), what is the correct order of steps for a new feature?",
+    "codeSnippet": null,
+    "options": [
+      "Write the code, write the test, run the test to verify it passes",
+      "Write the test, run the test and observe it fail, write the code, run the test to verify it passes",
+      "Write the code, run the test and observe it fail, write the test, refactor the code",
+      "Write the test, deploy to production, write the code, run regression tests"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Strict TDD starts by writing unit tests before the implementation, running them to confirm failure, then writing just enough code to make the tests pass before refactoring."
+  },
+  {
+    "id": "tst-tdd-31b",
+    "conceptId": "tdd-and-condition-coverage",
+    "topic": "Unit Testing",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "How does Condition coverage differ from Branch coverage?",
+    "codeSnippet": null,
+    "options": [
+      "Condition coverage checks whether every individual Boolean sub-expression evaluates to both true and false",
+      "Condition coverage checks only whether each function has been invoked at least once",
+      "Condition coverage counts executed source lines while ignoring if/else statements",
+      "Condition coverage is strictly less detailed than branch coverage for compound conditions"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Condition coverage verifies that every individual Boolean expression evaluates to both true and false, making it more detailed than branch coverage (which only checks overall conditional paths)."
+  },
+  {
+    "id": "ci-dev-32a",
+    "conceptId": "ci-cd-concepts-and-devops",
+    "topic": "GitLab CI",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "In software engineering, what causes 'Integration Hell' in traditional development workflows?",
+    "codeSnippet": null,
+    "options": [
+      "Running automated unit tests on every single commit",
+      "Developers working in isolation and merging large changes infrequently, causing intertwined conflicts and late bugs",
+      "Using Docker containers instead of bare-metal shell executors",
+      "Storing .gitlab-ci.yml at the root of the Git repository"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Integration Hell occurs when developers work in isolation for long periods and merge only at the end, accumulating intertwined merge conflicts, late bug discovery, and deployment delays. Continuous Integration solves this via frequent small merges with automated builds and tests."
+  },
+  {
+    "id": "ci-dev-32b",
+    "conceptId": "ci-cd-concepts-and-devops",
+    "topic": "GitLab CI",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In the CI/CD pipeline stages (Plan -> Code -> Merge -> Build -> Test -> Release -> Deploy), how does Continuous Deployment extend Continuous Delivery?",
+    "codeSnippet": null,
+    "options": [
+      "Continuous Deployment skips automated testing to speed up releases",
+      "Continuous Deployment automates the final Deploy step to production, whereas Continuous Delivery stops at Release",
+      "Continuous Deployment runs only unit tests, whereas Continuous Delivery runs only integration tests",
+      "Continuous Deployment replaces Git version control with tar archives"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Continuous Integration automates Build and Test, Continuous Delivery extends through Release so the software is always ready to deploy, and Continuous Deployment automates the Deploy stage all the way into production."
+  },
+  {
+    "id": "ci-trg-33a",
+    "conceptId": "gitlab-ci-triggers-and-status",
+    "topic": "GitLab CI",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "By default, what action automatically triggers a GitLab CI/CD pipeline?",
+    "codeSnippet": null,
+    "options": [
+      "Running git commit locally on a developer's machine",
+      "Pushing or merging commits to the GitLab repository",
+      "Editing a file inside an IDE before staging it",
+      "Executing make clean in the local working directory"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "By default, GitLab CI triggers a pipeline automatically on each push or merge to the remote repository. Pipelines can also be configured to trigger on schedules (timers), manual actions, file changes, or commit messages."
+  },
+  {
+    "id": "ci-trg-33b",
+    "conceptId": "gitlab-ci-triggers-and-status",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which of the following are valid GitLab CI/CD pipeline or job statuses listed in the lecture?",
+    "codeSnippet": null,
+    "options": [
+      "pending",
+      "skipped",
+      "compiled",
+      "manual"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      3
+    ],
+    "explanation": "GitLab CI pipelines and jobs use statuses including passed, failed, running, canceled, pending, warning, manual, scheduled, skipped, and created. 'compiled' is not a GitLab CI status."
+  },
+  {
+    "id": "ci-tag-34a",
+    "conceptId": "gitlab-ci-before-script-and-tags",
+    "topic": "GitLab CI",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In a GitLab CI job that runs doxygen Doxyfile inside a minimal Docker image, why is before_script used?",
+    "codeSnippet": null,
+    "options": [
+      "To install missing tools such as doxygen and make in the container before script runs",
+      "To specify which files are uploaded as downloadable job artifacts after script finishes",
+      "To declare the sequential order of all stages in the pipeline",
+      "To restrict the job to run only when Doxyfile is modified"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "before_script executes setup commands (such as installing doxygen or doxygen-latex in the Docker image) right before the job's main script commands run. Artifacts are declared under artifacts:, and file conditions under rules:."
+  },
+  {
+    "id": "ci-tag-34b",
+    "conceptId": "gitlab-ci-before-script-and-tags",
+    "topic": "GitLab CI",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "A GitLab Runner is configured with the tags [\"python\", \"python3.10\"]. Which job tag requirement below CANNOT be executed by this runner?",
+    "codeSnippet": "Runner tags: [\"python\", \"python3.10\"]",
+    "options": [
+      "tags: [\"python\"]",
+      "tags: [\"python\", \"python3.10\"]",
+      "No tags specified on the job",
+      "tags: [\"python\", \"js\"]"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "A runner can execute a job only if the runner possesses all tags required by that job. Because the runner lacks the \"js\" tag, it cannot execute a job tagged [\"python\", \"js\"]."
+  },
+  {
+    "id": "ci-rul-35a",
+    "conceptId": "gitlab-ci-rules-order-and-regex",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "In a GitLab CI rule testing $CI_COMMIT_MESSAGE =~ /deploy/i, what is the effect of the /i flag?",
+    "codeSnippet": null,
+    "options": [
+      "It inverts the match so the job runs only when 'deploy' is absent",
+      "It makes the regular expression case-insensitive, matching 'deploy', 'Deploy', or 'DEPLOY'",
+      "It restricts the match to interactive manual pipelines only",
+      "It checks whether a file named deploy exists in the root directory"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The /i regex flag performs a case-insensitive match, so /deploy/i matches 'deploy', 'Deploy', or 'DEPLOY' anywhere in the commit message."
+  },
+  {
+    "id": "ci-rul-35b",
+    "conceptId": "gitlab-ci-rules-order-and-regex",
+    "topic": "GitLab CI",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "In the GitLab CI job below, a merge request targets main and a previous build job failed. Which when attribute is assigned to deploy_preview?",
+    "codeSnippet": "deploy_preview:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"\n      when: always\n    - if: $CI_COMMIT_BRANCH == \"main\"\n      when: manual\n    - when: on_success",
+    "options": [
+      "when: always, because rules are evaluated in order and the first matching rule wins",
+      "when: manual, because main branch rules override merge request rules",
+      "when: on_success, because the last rule in the list always takes precedence",
+      "when: never, because a previous job failure disables all rules blocks"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "GitLab CI evaluates rules top to bottom and applies the first matching rule. Because the pipeline source is a merge_request_event, the first rule matches and assigns when: always, running the job even if earlier jobs failed."
+  },
+  {
+    "id": "git-blob-1a",
+    "conceptId": "git-blob-content-only",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Two different files in a commit, a.txt and b.txt, have exactly the same content. How many blobs does Git store for them?",
+    "codeSnippet": null,
+    "options": [
+      "Two blobs, one per filename",
+      "One blob, since blobs store only raw content",
+      "Zero blobs, the tree stores the content",
+      "One blob per file plus one shared delta"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "A blob stores only the raw byte content, with no filename or path. Identical content therefore produces a single blob, and the tree maps both filenames to it."
+  },
+  {
+    "id": "git-blob-1b",
+    "conceptId": "git-blob-content-only",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "What does a Git blob object store?",
+    "codeSnippet": null,
+    "options": [
+      "File content plus its filename and permissions",
+      "The diff between a file and its previous version",
+      "The raw byte content of a file, without metadata",
+      "Filenames of a directory mapped to their hashes"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Blobs hold only raw content. Metadata and the filename-to-blob mapping are stored in tree objects, and Git uses snapshots rather than per-commit diffs."
+  },
+  {
+    "id": "git-conflict-2a",
+    "conceptId": "git-conflict-resolution",
+    "topic": "Git",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "After editing a file to remove the conflict markers, which command marks the conflict as resolved?",
+    "codeSnippet": null,
+    "options": [
+      "git checkout <file>",
+      "git resolve <file>",
+      "git status <file>",
+      "git add <file>"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Staging the edited file with git add tells Git the conflict is resolved. You then commit to finish the merge."
+  },
+  {
+    "id": "git-conflict-2b",
+    "conceptId": "git-conflict-resolution",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In a conflicted file, what does the block between <<<<<<< HEAD and ======= contain?",
+    "codeSnippet": null,
+    "options": [
+      "The version from the current branch",
+      "The version from the branch being merged in",
+      "The common ancestor version of both branches",
+      "The lines Git merged automatically"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "HEAD points to the current branch, so the first block is its version. The block between ======= and >>>>>>> holds the merged branch's version."
+  },
+  {
+    "id": "git-rmcached-3a",
+    "conceptId": "git-rm-cached",
+    "topic": "Git",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which command removes secret.env from the Git index while keeping it on disk?",
+    "codeSnippet": null,
+    "options": [
+      "git rm secret.env",
+      "git rm --index secret.env",
+      "git rm --cached secret.env",
+      "git remove --cached secret.env"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "git rm --cached removes the file from the index only. Plain git rm also deletes it from the working directory, and the other two commands do not exist."
+  },
+  {
+    "id": "git-rmcached-3b",
+    "conceptId": "git-rm-cached",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "You accidentally staged build/main.o. Git must stop tracking it, but the file must stay in your working directory. What do you run?",
+    "codeSnippet": null,
+    "options": [
+      "git rm --cached build/main.o",
+      "git rm build/main.o",
+      "git clean build/main.o",
+      "git reset --hard build/main.o"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "--cached limits the removal to the index, so the file stays on disk. git rm and git clean delete the file, and git reset --hard does not take a path."
+  },
+  {
+    "id": "git-branchswitch-4a",
+    "conceptId": "git-create-and-switch",
+    "topic": "Git",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "Which command creates a branch named feature AND immediately switches to it?",
+    "codeSnippet": null,
+    "options": [
+      "git branch feature",
+      "git checkout -b feature",
+      "git switch feature",
+      "git branch -c feature"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "checkout -b creates the branch and moves HEAD onto it. git branch only creates it, git switch needs an existing branch, and branch -c copies a branch."
+  },
+  {
+    "id": "git-branchswitch-4b",
+    "conceptId": "git-create-and-switch",
+    "topic": "Git",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which commands create a new branch fix and move HEAD onto it?",
+    "codeSnippet": null,
+    "options": [
+      "git switch -c fix",
+      "git branch fix",
+      "git checkout -b fix",
+      "git checkout fix"
+    ],
+    "correctIndices": [
+      0,
+      2
+    ],
+    "explanation": "switch -c and checkout -b both create the branch and switch to it. git branch fix stays on the current branch, and git checkout fix needs the branch to already exist."
+  },
+  {
+    "id": "git-mergetypes-5a",
+    "conceptId": "git-merge-cases",
+    "topic": "Git",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "main and feature have both received new commits since they diverged, with no overlapping edits. What does git merge feature (run on main) produce?",
+    "codeSnippet": null,
+    "options": [
+      "A fast-forward of main, with no new commit",
+      "A rebase of feature's commits onto main",
+      "A new merge commit with two parents",
+      "Conflict markers in every modified file"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "When both branches have moved, Git does a 3-way merge and creates a merge commit with two parents. A fast-forward is only possible when one side has not moved."
+  },
+  {
+    "id": "git-mergetypes-5b",
+    "conceptId": "git-merge-cases",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "When does git merge do a fast-forward instead of creating a merge commit?",
+    "codeSnippet": null,
+    "options": [
+      "When the current branch has not moved since the other diverged",
+      "When the two branches modified different files",
+      "When the merged branch contains only one commit",
+      "When both branches have the same number of new commits"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "If only the other branch has advanced, Git just moves the current pointer forward. Editing different files on both branches still requires a 3-way merge commit."
+  },
+  {
+    "id": "git-vcstypes-6a",
+    "conceptId": "git-vcs-types",
+    "topic": "Git",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "What is the main disadvantage of a centralized VCS such as SVN?",
+    "codeSnippet": null,
+    "options": [
+      "Each clone duplicates the full history on disk",
+      "It stores full snapshots instead of deltas",
+      "It cannot manage roles for different users",
+      "A server outage blocks all collaboration"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "A CVCS has a single point of failure: if the server or network is down, nobody can collaborate. It uses deltas and makes role management easy."
+  },
+  {
+    "id": "git-vcstypes-6b",
+    "conceptId": "git-vcs-types",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which of these is a centralized version control system?",
+    "codeSnippet": null,
+    "options": [
+      "Mercurial",
+      "RCS",
+      "Subversion",
+      "Git"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Subversion (SVN) and CVS are centralized. RCS and SCCS are local VCSs, and Git and Mercurial are distributed."
+  },
+  {
+    "id": "comp-gccc-1a",
+    "conceptId": "comp-gcc-c-stages",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which stages does gcc -c x.c run?",
+    "codeSnippet": null,
+    "options": [
+      "Preprocessing only",
+      "Preprocessing, compiling and assembling",
+      "Compiling and assembling, but no preprocessing",
+      "All four stages, including linking"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "-c stops after assembling and produces x.o. Linking is the only stage skipped."
+  },
+  {
+    "id": "comp-gccc-1b",
+    "conceptId": "comp-gcc-c-stages",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "You run gcc -c main.c. Which file is produced?",
+    "codeSnippet": null,
+    "options": [
+      "main.s, an assembly text file",
+      "main.i, a preprocessed text file",
+      "main.o, a binary object file",
+      "a.out, a linked executable"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "-c stops after the assembly stage, which outputs a .o object file. -E gives .i output, -S gives .s, and running gcc with no stop flag links an executable."
+  },
+  {
+    "id": "comp-debug-2a",
+    "conceptId": "comp-debug-flag-g",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "According to the course, during which compilation stage does gcc -g add debug information?",
+    "codeSnippet": null,
+    "options": [
+      "Preprocessing",
+      "Compilation",
+      "Assembling",
+      "Linking"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Debug information that maps machine instructions to source files and lines is generated at the compilation stage. Optimization flags such as -O2 and -Os also act at this stage."
+  },
+  {
+    "id": "comp-debug-2b",
+    "conceptId": "comp-debug-flag-g",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "gdb on a production binary shows no source file names or line numbers. Which flag was missing at compile time?",
+    "codeSnippet": null,
+    "options": [
+      "-Wall",
+      "-v",
+      "-pedantic",
+      "-g"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "-g embeds the debug symbols that gdb and valgrind need to show files and line numbers. -Wall enables warnings, -v is verbose mode, and -pedantic enforces ISO C."
+  },
+  {
+    "id": "comp-nm-3a",
+    "conceptId": "comp-nm-symbols",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In nm main.o output, what does the letter U next to printf mean?",
+    "codeSnippet": null,
+    "options": [
+      "printf is a local symbol defined in main.o",
+      "printf is a global symbol defined in main.o",
+      "printf is a local section symbol of main.o",
+      "printf is used but not defined in main.o"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "U means undefined: the linker must resolve the symbol from another object or library. T means global defined, t means local defined, and s means local section symbol."
+  },
+  {
+    "id": "comp-nm-3b",
+    "conceptId": "comp-nm-symbols",
+    "topic": "Compilation & Libraries",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Given this nm main.o output, which statement is correct?",
+    "codeSnippet": "0000000000000000 T main\n          U compute\n0000000000000020 t helper",
+    "options": [
+      "compute must come from another object or library at link time",
+      "helper is visible to other object files at link time",
+      "main is undefined and will be resolved by the linker",
+      "compute is a local function defined inside main.o"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "compute is marked U, so it is undefined and must be resolved during linking. helper is t, a local symbol not visible outside main.o, and main is T, a global defined symbol."
+  },
+  {
+    "id": "comp-shared-4a",
+    "conceptId": "comp-shared-library-creation",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which pair of commands builds the shared library libgeom.so from point.c?",
+    "codeSnippet": null,
+    "options": [
+      "gcc -c point.c ; ar crv libgeom.so point.o",
+      "gcc -c -shared point.c ; gcc -fPIC point.o -o libgeom.so",
+      "gcc -c -fPIC point.c ; gcc -shared point.o -o libgeom.so",
+      "gcc -c point.c ; ranlib libgeom.so point.o"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Objects are first compiled with -fPIC (position-independent code), then linked with -shared. ar and ranlib are used for static .a libraries."
+  },
+  {
+    "id": "comp-shared-4b",
+    "conceptId": "comp-shared-library-creation",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Why is -fPIC used when compiling objects for a dynamic library?",
+    "codeSnippet": null,
+    "options": [
+      "It generates position-independent code with relative addressing",
+      "It embeds the library code directly into the executable",
+      "It indexes the library symbols so the linker finds them faster",
+      "It adds the library directory to LD_LIBRARY_PATH"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "A shared library can be loaded at any address, so its code must use relative addressing. Indexing symbols is what ranlib does for static libraries."
+  },
+  {
+    "id": "comp-linkorder-5a",
+    "conceptId": "comp-link-order",
+    "topic": "Compilation & Libraries",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "main.o calls functions from libgeom.a, which itself uses sqrt from the math library. Which command links correctly?",
+    "codeSnippet": null,
+    "options": [
+      "gcc -lm -lgeom main.o -o main -L lib/",
+      "gcc main.o -lm -lgeom -o main -L lib/",
+      "gcc -lgeom main.o -lm -o main -L lib/",
+      "gcc main.o -lgeom -lm -o main -L lib/"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Linking reads left to right, so anything that needs a symbol must come before the library that provides it. The order is main.o, then libgeom (which needs sqrt), then libm."
+  },
+  {
+    "id": "comp-linkorder-5b",
+    "conceptId": "comp-link-order",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "gcc -lgeom main.o -o main -L lib/ fails with 'undefined reference', even though lib/libgeom.a exists. Why?",
+    "codeSnippet": null,
+    "options": [
+      "-L must appear before -lgeom on the command line",
+      "Libraries must come after the objects that use them",
+      "Static libraries cannot be linked using -l",
+      "The library must be named geom.a, not libgeom.a"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "When libgeom is read, nothing needs its symbols yet, so nothing is taken from it, and main.o's references stay unresolved. -L applies to all -l options wherever it appears, and libraries must be named lib<name>."
+  },
+  {
+    "id": "comp-ldpath-6a",
+    "conceptId": "comp-runtime-vs-linktime-search",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "A program linked against libgeom.so builds fine but fails at launch with 'cannot open shared object file'. What fixes it?",
+    "codeSnippet": null,
+    "options": [
+      "Recompile with -L pointing to the library directory",
+      "Add the library's directory to LD_LIBRARY_PATH",
+      "Run ranlib on libgeom.so to index its symbols",
+      "Recompile the library objects with -fPIC"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The error happens at run time, when the dynamic loader cannot find the .so. The loader searches LD_LIBRARY_PATH (or the paths set up by ldconfig), while -L only matters at link time."
+  },
+  {
+    "id": "comp-ldpath-6b",
+    "conceptId": "comp-runtime-vs-linktime-search",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "What is the difference between -L and LD_LIBRARY_PATH?",
+    "codeSnippet": null,
+    "options": [
+      "-L is used at run time; LD_LIBRARY_PATH at link time",
+      "-L is for headers; LD_LIBRARY_PATH is for libraries",
+      "Both act at link time, for static vs dynamic libraries",
+      "-L is used at link time; LD_LIBRARY_PATH at run time"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "-L adds a library search directory for the linker. LD_LIBRARY_PATH tells the dynamic loader where to find .so files when the program starts, and headers are handled by -I."
+  },
+  {
+    "id": "comp-include-7a",
+    "conceptId": "comp-include-search",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Where does #include \"geom.h\" search first?",
+    "codeSnippet": null,
+    "options": [
+      "In the standard system directories",
+      "In the directories given with -L",
+      "In the current directory",
+      "In /usr/local/include only"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Quoted includes search the current directory first, then the -I and system directories. -L is for libraries, not headers."
+  },
+  {
+    "id": "comp-include-7b",
+    "conceptId": "comp-include-search",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which statement about #include <file.h> versus #include \"file.h\" is correct?",
+    "codeSnippet": null,
+    "options": [
+      "<> searches system and -I dirs; \"\" checks the current dir first",
+      "\"\" searches system dirs only; <> checks the current dir first",
+      "<> is for project headers; \"\" is for standard headers only",
+      "Both forms search exactly the same directories in the same order"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Angle brackets are for system headers and search the standard and -I directories. Quotes are for local headers and check the current directory first."
+  },
+  {
+    "id": "mk-autovars-1a",
+    "conceptId": "mk-automatic-variables",
+    "topic": "Makefiles",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "In a Makefile rule, what does $^ expand to?",
+    "codeSnippet": null,
+    "options": [
+      "The target name",
+      "The first dependency",
+      "All dependencies",
+      "Dependencies newer than the target"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "$^ lists all dependencies. $@ is the target, $< is the first dependency, and $? is the dependencies newer than the target."
+  },
+  {
+    "id": "mk-autovars-1b",
+    "conceptId": "mk-automatic-variables",
+    "topic": "Makefiles",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Only geom.o is newer than app. What command does make run for this rule?",
+    "codeSnippet": "app: main.o geom.o util.o\n\tgcc -o $@ $?",
+    "options": [
+      "gcc -o app main.o geom.o util.o",
+      "gcc -o app geom.o",
+      "gcc -o app main.o",
+      "gcc -o geom.o app"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "$? expands only to the dependencies newer than the target, here geom.o. This rule is buggy because the link misses main.o and util.o; $^ should be used instead."
+  },
+  {
+    "id": "mk-vpath-2a",
+    "conceptId": "mk-vpath-wildcard-trap",
+    "topic": "Makefiles",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "All .c files are in src/ and none are in the current directory. What is the value of SRCS?",
+    "codeSnippet": "vpath %.c src\nSRCS = $(wildcard *.c)\nOBJS = $(SRCS:.c=.o)",
+    "options": [
+      "src/main.c src/geom.c",
+      "main.c geom.c",
+      "Empty",
+      "*.c"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "vpath only affects how dependency lines are searched, not $(wildcard). wildcard scans the current directory only, where there are no .c files."
+  },
+  {
+    "id": "mk-vpath-2b",
+    "conceptId": "mk-vpath-wildcard-trap",
+    "topic": "Makefiles",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "What does vpath %.h include affect?",
+    "codeSnippet": null,
+    "options": [
+      "Only the search for files in rule dependency lines",
+      "Both dependency lines and $(wildcard ...) calls",
+      "The -I flags that make passes to gcc",
+      "The directory where make writes generated headers"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "vpath tells make where to find files listed as dependencies. It does not change $(wildcard), and it does not pass -I to the compiler."
+  },
+  {
+    "id": "mk-subst-3a",
+    "conceptId": "mk-substitution-directories",
+    "topic": "Makefiles",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "SRCS = $(wildcard src/*.c) expands to src/geom.c. What does $(SRCS:%.c=obj/%.o) give?",
+    "codeSnippet": null,
+    "options": [
+      "obj/geom.o",
+      "src/obj/geom.o",
+      "obj/src/geom.o",
+      "src/geom.o"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Here % matches src/geom, including the directory, so the result is obj/src/geom.o. To get obj/geom.o, src/ must be part of the pattern: $(SRCS:src/%.c=obj/%.o)."
+  },
+  {
+    "id": "mk-subst-3b",
+    "conceptId": "mk-substitution-directories",
+    "topic": "Makefiles",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "With SRCS = src/geom.c, which expression gives obj/geom.o?",
+    "codeSnippet": null,
+    "options": [
+      "$(SRCS:%.c=obj/%.o)",
+      "$(SRCS:src/%.c=obj/%.o)",
+      "$(SRCS:.c=.o)",
+      "$(SRCS:src/%.c=%.o)"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Putting src/ in the pattern removes it from %, so % = geom and the result is obj/geom.o. The other options give obj/src/geom.o, src/geom.o, and geom.o."
+  },
+  {
+    "id": "mk-phony-4a",
+    "conceptId": "mk-phony",
+    "topic": "Makefiles",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "What is the purpose of .PHONY: clean all?",
+    "codeSnippet": null,
+    "options": [
+      "Makes clean and all run before any other target",
+      "Hides the commands of clean and all from the output",
+      "Marks clean and all as optional, failure-tolerant targets",
+      "Tells make that clean and all are not files"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": ".PHONY declares targets as logical names rather than files. Make then never treats them as up to date just because a file with that name exists."
+  },
+  {
+    "id": "mk-phony-4b",
+    "conceptId": "mk-phony",
+    "topic": "Makefiles",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "A file named clean was accidentally created in the project. Now make clean prints \"'clean' is up to date.\" and deletes nothing. What fixes it?",
+    "codeSnippet": null,
+    "options": [
+      "Declare clean in .PHONY",
+      "Rename the rule to %clean",
+      "Prefix the rm command with @",
+      "Move clean to be the first target"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "Because clean has no dependencies and a file called clean exists, make thinks the target is up to date. Declaring it .PHONY forces its commands to always run."
+  },
+  {
+    "id": "mk-rebuild-5a",
+    "conceptId": "mk-rebuild-tracing",
+    "topic": "Makefiles",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "Everything is up to date. You then modify only main.c and run make. Which commands are executed?",
+    "codeSnippet": "prog: main.o geom.o\n\tgcc main.o geom.o -o prog\nmain.o: main.c geom.h\n\tgcc -c main.c\ngeom.o: geom.c geom.h\n\tgcc -c geom.c",
+    "options": [
+      "gcc -c main.c only",
+      "gcc -c main.c, then the link command",
+      "All three commands",
+      "Nothing, since prog already exists"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "main.o is now older than main.c, so it is rebuilt, which makes main.o newer than prog and triggers the link. geom.o does not depend on main.c, so it is not rebuilt."
+  },
+  {
+    "id": "mk-rebuild-5b",
+    "conceptId": "mk-rebuild-tracing",
+    "topic": "Makefiles",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "Everything is up to date. You then modify only geom.h and run make. Which commands are executed?",
+    "codeSnippet": "prog: main.o geom.o\n\tgcc main.o geom.o -o prog\nmain.o: main.c geom.h\n\tgcc -c main.c\ngeom.o: geom.c geom.h\n\tgcc -c geom.c",
+    "options": [
+      "gcc -c geom.c, then the link command",
+      "Nothing, because headers are never compiled",
+      "gcc -c main.c and gcc -c geom.c only",
+      "Both gcc -c commands, then the link command"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Both object files list geom.h as a dependency, so both are rebuilt. Their new timestamps are then newer than prog, so the link runs too."
+  },
+  {
+    "id": "mk-objects-6a",
+    "conceptId": "mk-generic-object-list",
+    "topic": "Makefiles",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Why is OBJECTS = $(wildcard *.o) a bad way to list object files?",
+    "codeSnippet": null,
+    "options": [
+      "wildcard is not a valid make function",
+      "It misses .o files that have not been built yet",
+      "It also matches the .c source files",
+      "It only works inside a rule's command"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "wildcard lists only files that exist now, so on a clean build it returns nothing. You should derive the object list from the .c files instead."
+  },
+  {
+    "id": "mk-objects-6b",
+    "conceptId": "mk-generic-object-list",
+    "topic": "Makefiles",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which definition lists one .o per .c file in the current directory, even before anything is compiled?",
+    "codeSnippet": null,
+    "options": [
+      "OBJECTS = *.o",
+      "OBJECTS = $(wildcard *.o)",
+      "OBJECTS = $(patsubst %.c, %.o, $(wildcard *.c))",
+      "OBJECTS = $(wildcard %.o)"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "patsubst turns each existing .c filename into its .o name. $(SOURCES:.c=.o) is an equivalent alternative."
+  },
+  {
+    "id": "dbg-stepping-1a",
+    "conceptId": "dbg-step-next-finish",
+    "topic": "GDB & Valgrind",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "In gdb, which command runs until the current function returns?",
+    "codeSnippet": null,
+    "options": [
+      "next",
+      "continue",
+      "step",
+      "finish"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "finish runs to the end of the current function call. continue runs to the next breakpoint, and step/next advance one line."
+  },
+  {
+    "id": "dbg-stepping-1b",
+    "conceptId": "dbg-step-next-finish",
+    "topic": "GDB & Valgrind",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "gdb is stopped on the line x = compute(a);. You want to enter compute and stop on its first line. Which command do you use?",
+    "codeSnippet": null,
+    "options": [
+      "next",
+      "step",
+      "finish",
+      "continue"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "step goes into called functions (F11 in VS Code). next would run compute completely and stop on the following line."
+  },
+  {
+    "id": "dbg-print-2a",
+    "conceptId": "dbg-print-modify",
+    "topic": "GDB & Valgrind",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which gdb command, as presented in the course, sets the variable i to 5 during a session?",
+    "codeSnippet": null,
+    "options": [
+      "print i=5",
+      "watch i=5",
+      "break i=5",
+      "list i=5"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "print evaluates an expression, and an assignment expression changes the variable's value. watch, break and list do not assign values."
+  },
+  {
+    "id": "dbg-print-2b",
+    "conceptId": "dbg-print-modify",
+    "topic": "GDB & Valgrind",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "What can gdb's print command do?",
+    "codeSnippet": null,
+    "options": [
+      "Display a variable's value",
+      "Evaluate an expression like a*b+1",
+      "Modify a variable's value",
+      "Stop execution when a variable changes"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      2
+    ],
+    "explanation": "print shows variables, evaluates expressions, and can assign values (print var=val). Stopping on variable access is what watch does."
+  },
+  {
+    "id": "dbg-backtrace-3a",
+    "conceptId": "dbg-backtrace",
+    "topic": "GDB & Valgrind",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which gdb command shows the call stack after a segfault?",
+    "codeSnippet": null,
+    "options": [
+      "frame",
+      "list",
+      "backtrace",
+      "info breakpoints"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "backtrace prints the chain of function calls that led to the current point. frame selects or shows a single frame of that stack."
+  },
+  {
+    "id": "dbg-backtrace-3b",
+    "conceptId": "dbg-backtrace",
+    "topic": "GDB & Valgrind",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which gdb commands display the call stack?",
+    "codeSnippet": null,
+    "options": [
+      "bt",
+      "where",
+      "stack",
+      "backtrace"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      3
+    ],
+    "explanation": "bt and where are aliases of backtrace. stack is not a gdb command on its own."
+  },
+  {
+    "id": "dbg-display-4a",
+    "conceptId": "dbg-display-vs-print",
+    "topic": "GDB & Valgrind",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which gdb command makes i print automatically every time execution stops?",
+    "codeSnippet": null,
+    "options": [
+      "display i",
+      "watch i",
+      "print i",
+      "x i"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "display re-evaluates the expression at every stop until you run undisplay. print shows it only once, and watch stops execution on access."
+  },
+  {
+    "id": "dbg-display-4b",
+    "conceptId": "dbg-display-vs-print",
+    "topic": "GDB & Valgrind",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "What is the difference between print n and display n?",
+    "codeSnippet": null,
+    "options": [
+      "print shows the value; display shows the address",
+      "print shows n once; display shows it at every stop",
+      "display stops when n changes; print does not",
+      "print accepts any expression; display only pointers"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "display is a print that repeats automatically at each stop. Stopping on changes is what watch does, and showing an address is what x does in the course."
+  },
+  {
+    "id": "dbg-membug-5a",
+    "conceptId": "dbg-dangling-pointer",
+    "topic": "GDB & Valgrind",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which memory bug does this code contain?",
+    "codeSnippet": "int *p = malloc(sizeof(int));\n*p = 42;\nfree(p);\nprintf(\"%d\\n\", *p);",
+    "options": [
+      "Memory leak",
+      "Double free",
+      "Uninitialized read",
+      "Use of a dangling pointer"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "After free(p), p still points to released memory, and dereferencing it is an invalid read through a dangling pointer. There is no leak because the memory was freed."
+  },
+  {
+    "id": "dbg-membug-5b",
+    "conceptId": "dbg-dangling-pointer",
+    "topic": "GDB & Valgrind",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "What is a dangling pointer?",
+    "codeSnippet": null,
+    "options": [
+      "A pointer that was never initialized",
+      "A pointer to memory that was already freed",
+      "Memory that was allocated and never freed",
+      "A pointer whose value is equal to NULL"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "A dangling pointer still refers to freed memory. Memory that is allocated and never freed is a leak, which is a different bug."
+  },
+  {
+    "id": "doc-doxyg-1a",
+    "conceptId": "doc-doxygen-config",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which command creates a default Doxygen configuration file?",
+    "codeSnippet": null,
+    "options": [
+      "doxygen -g",
+      "doxygen Doxyfile",
+      "doxygen -init",
+      "doxygen -c"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "doxygen -g generates a default Doxyfile. doxygen Doxyfile then builds the documentation from that file."
+  },
+  {
+    "id": "doc-doxyg-1b",
+    "conceptId": "doc-doxygen-config",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In what order do you set up and generate documentation for a new project with Doxygen?",
+    "codeSnippet": null,
+    "options": [
+      "doxygen Doxyfile, then doxygen -g",
+      "doxygen -html, then doxygen -latex",
+      "doxygen -g, edit Doxyfile, then doxygen Doxyfile",
+      "doxygen -g, then make doc inside latex/"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "First create the configuration, adjust settings such as RECURSIVE or OPTIMIZE_OUTPUT_FOR_C, then run doxygen on it. The -html and -latex flags do not exist."
+  },
+  {
+    "id": "doc-pdf-2a",
+    "conceptId": "doc-doxygen-pdf",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "How do you get a PDF of Doxygen documentation?",
+    "codeSnippet": null,
+    "options": [
+      "Set GENERATE_PDF = YES in the Doxyfile",
+      "Run doxygen -pdf Doxyfile",
+      "Run cd latex && make to build refman.pdf",
+      "Run doxygen, then open html/index.pdf"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Doxygen directly generates HTML and LaTeX only. The PDF is built from the LaTeX output by running make in latex/."
+  },
+  {
+    "id": "doc-pdf-2b",
+    "conceptId": "doc-doxygen-pdf",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "After doxygen Doxyfile, which file is produced by running make in the latex/ directory?",
+    "codeSnippet": null,
+    "options": [
+      "doxygen.pdf",
+      "index.pdf",
+      "Doxyfile.pdf",
+      "refman.pdf"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "The LaTeX Makefile builds refman.pdf. In CI, this file is often saved as an artifact."
+  },
+  {
+    "id": "doc-tar-3a",
+    "conceptId": "doc-tar-options",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which command extracts backup.tar.gz?",
+    "codeSnippet": null,
+    "options": [
+      "tar -czf backup.tar.gz",
+      "tar -xvzf backup.tar.gz",
+      "tar -cvf backup.tar.gz",
+      "tar -rzf backup.tar.gz"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "-x extracts, -z handles gzip, -v is verbose, and -f names the archive. -c would create an archive instead."
+  },
+  {
+    "id": "doc-tar-3b",
+    "conceptId": "doc-tar-options",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "In tar -czf backup.tar.gz src/, what does -z do?",
+    "codeSnippet": null,
+    "options": [
+      "Compresses the archive with gzip",
+      "Lists the processed files verbosely",
+      "Gives the name of the archive file",
+      "Extracts the files from the archive"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "-z applies gzip compression. -v is verbose, -f gives the archive name, and -x extracts."
+  },
+  {
+    "id": "doc-lgpl-4a",
+    "conceptId": "doc-gpl-vs-lgpl",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "A proprietary program links to a free library. Which library license does NOT force the program itself to adopt that license?",
+    "codeSnippet": null,
+    "options": [
+      "GPL",
+      "LGPL",
+      "Both GPL and LGPL force it",
+      "GPL v3 only"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Using a GPL library makes the whole program GPL. The LGPL (Lesser GPL) allows linking from proprietary software."
+  },
+  {
+    "id": "doc-lgpl-4b",
+    "conceptId": "doc-gpl-vs-lgpl",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "According to the course, which way of linking an LGPL library lets a proprietary program avoid becoming LGPL?",
+    "codeSnippet": null,
+    "options": [
+      "Static linking only",
+      "Dynamic linking",
+      "Either static or dynamic linking",
+      "Neither; it always becomes LGPL"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "In the course material, copyleft applies when the LGPL library is linked statically into the program. Dynamic linking keeps the library separate, so the program can stay proprietary."
+  },
+  {
+    "id": "doc-copyleft-5a",
+    "conceptId": "doc-copyleft-vs-opensource",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which of these licenses are copyleft?",
+    "codeSnippet": null,
+    "options": [
+      "GPL",
+      "MIT",
+      "LGPL",
+      "BSD"
+    ],
+    "correctIndices": [
+      0,
+      2
+    ],
+    "explanation": "GPL and LGPL are free software licenses based on copyleft. The course presents MIT, BSD and Apache as open-source licenses without that requirement."
+  },
+  {
+    "id": "doc-copyleft-5b",
+    "conceptId": "doc-copyleft-vs-opensource",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which of these does the course present as an open-source license rather than a copyleft free software license?",
+    "codeSnippet": null,
+    "options": [
+      "GPL",
+      "LGPL",
+      "GPL v3",
+      "MIT"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "MIT, Apache and BSD are the course's open-source examples. The GPL family relies on copyleft to protect the four freedoms."
+  },
+  {
+    "id": "test-pyramid-1a",
+    "conceptId": "test-pyramid",
+    "topic": "Unit Testing",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "In the testing pyramid, which tests should be the most numerous?",
+    "codeSnippet": null,
+    "options": [
+      "End-to-end tests",
+      "Integration tests",
+      "Unit tests",
+      "Acceptance tests"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Unit tests form the base of the pyramid because they are the cheapest and fastest. There are fewer integration tests and even fewer E2E/UI tests."
+  },
+  {
+    "id": "test-pyramid-1b",
+    "conceptId": "test-pyramid",
+    "topic": "Unit Testing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which tests sit at the top of the testing pyramid, being the fewest, slowest and most expensive?",
+    "codeSnippet": null,
+    "options": [
+      "End-to-end / UI tests",
+      "Unit tests",
+      "Integration tests",
+      "Regression tests"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "E2E/UI tests automate a user's behavior on the whole application, which is slow and costly. Regression tests are not a pyramid level; they are re-run after updates."
+  },
+  {
+    "id": "test-condcov-2a",
+    "conceptId": "test-condition-vs-branch-coverage",
+    "topic": "Unit Testing",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "Given the code and tests, which statement is correct?",
+    "codeSnippet": "int both_positive(int a, int b) {\n    if (a > 0 && b > 0)\n        return 1;\n    return 0;\n}\n\n// Tests\nassert(both_positive(1, 1) == 1);\nassert(both_positive(-1, 1) == 0);",
+    "options": [
+      "Branch and condition coverage are both 100%",
+      "Branch coverage is 50%, since b > 0 is never false",
+      "Branch coverage is 100%, but condition coverage is not",
+      "Line coverage is below 100%, since return 0 is skipped"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Both outcomes of the if are taken and every line runs, so branch and line coverage are 100%. However, b > 0 is never false (and in the second test it is not evaluated at all because of short-circuit), so condition coverage is incomplete."
+  },
+  {
+    "id": "test-condcov-2b",
+    "conceptId": "test-condition-vs-branch-coverage",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which coverage metric requires each individual Boolean sub-expression to evaluate to both true and false?",
+    "codeSnippet": null,
+    "options": [
+      "Line coverage",
+      "Branch coverage",
+      "Function coverage",
+      "Condition coverage"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Condition coverage checks each Boolean operand separately, so it is more detailed than branch coverage. Branch coverage only checks that each path of a decision is taken."
+  },
+  {
+    "id": "test-lcov-3a",
+    "conceptId": "test-lcov-workflow",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which gcc flags does the course use to instrument a program for lcov coverage?",
+    "codeSnippet": null,
+    "options": [
+      "-fprofile-use -fcoverage-info",
+      "-fprofile-arcs -ftest-coverage",
+      "-pg -ftest-profile",
+      "-g -fprofile-generate-lcov"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The course compiles with gcc -fprofile-arcs -ftest-coverage -g, then runs the program and captures the data with lcov --capture. genhtml then builds the HTML report."
+  },
+  {
+    "id": "test-lcov-3b",
+    "conceptId": "test-lcov-workflow",
+    "topic": "Unit Testing",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Which files from gcc's coverage instrumentation does lcov read to capture coverage data?",
+    "codeSnippet": null,
+    "options": [
+      ".gcov and .info",
+      ".gcda and .lcov",
+      ".gcno and .gcda",
+      ".cov and .html"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "The instrumented build and run produce .gcno and .gcda files. lcov --capture turns them into a .info file, which genhtml converts to HTML."
+  },
+  {
+    "id": "test-check-4a",
+    "conceptId": "test-check-framework",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "How are tests organized and run in the C framework Check?",
+    "codeSnippet": null,
+    "options": [
+      "Each test is a separate executable launched by make",
+      "Functions named test_* are discovered and run automatically",
+      "All tests are assert() calls inside a single function",
+      "Test cases are grouped in a suite run by a runner in main()"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Check groups test cases into a test suite, which a runner created in main() executes. Automatic discovery of test_* functions is how pytest works."
+  },
+  {
+    "id": "test-check-4b",
+    "conceptId": "test-check-framework",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "A Check test executable exits with status 1. What does this mean?",
+    "codeSnippet": null,
+    "options": [
+      "All tests passed",
+      "At least one test failed",
+      "Exactly one test was run",
+      "The runner could not be created"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Check returns 0 when all tests pass and 1 when any test fails. This lets make or a CI job detect failures automatically."
+  },
+  {
+    "id": "test-tdd-5a",
+    "conceptId": "test-tdd-order",
+    "topic": "Unit Testing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "In TDD, what is done right after writing a new test?",
+    "codeSnippet": null,
+    "options": [
+      "Write the functional code",
+      "Run the test and check that it fails",
+      "Refactor the existing code",
+      "Run the test and check that it passes"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The TDD order is: write test, run it (it fails), write code, run it (it passes), refactor. Seeing the test fail first shows that it actually tests something."
+  },
+  {
+    "id": "test-tdd-5b",
+    "conceptId": "test-tdd-order",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "What is the last step of a TDD cycle?",
+    "codeSnippet": null,
+    "options": [
+      "Write the test",
+      "Run the test, expecting failure",
+      "Write the functional code",
+      "Refactor"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Once the test passes, the code is refactored while the tests guarantee its behavior does not change. Then the cycle starts again with a new test."
+  },
+  {
+    "id": "test-edge-6a",
+    "conceptId": "test-edge-cases-leap-year",
+    "topic": "Unit Testing",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "For is_leap(year), which input is the positive edge case (a leap year because it is divisible by 400)?",
+    "codeSnippet": null,
+    "options": [
+      "1900",
+      "2000",
+      "2024",
+      "2100"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "2000 is divisible by 100 but also by 400, so it is a leap year. 2024 is the typical positive case, and 1900/2100 are negative edge cases."
+  },
+  {
+    "id": "test-edge-6b",
+    "conceptId": "test-edge-cases-leap-year",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "For is_leap(year), which input tests the edge case 'divisible by 100 but not by 400'?",
+    "codeSnippet": null,
+    "options": [
+      "2000",
+      "2024",
+      "1900",
+      "2025"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "1900 is divisible by 4 and 100 but not by 400, so it is not a leap year. The four course cases are 2024 (typical +), 2025 (typical -), 2000 (edge +) and 1900 (edge -)."
+  },
+  {
+    "id": "ci-stages-1a",
+    "conceptId": "ci-stage-job-execution",
+    "topic": "GitLab CI",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "By default in GitLab CI, how do jobs in the same stage run?",
+    "codeSnippet": null,
+    "options": [
+      "Sequentially, in file order",
+      "Sequentially, in alphabetical order",
+      "In parallel",
+      "Only the first job of the stage runs"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Stages run one after another, but the jobs inside a stage run in parallel. A job in the next stage waits for the whole previous stage by default."
+  },
+  {
+    "id": "ci-stages-1b",
+    "conceptId": "ci-stage-job-execution",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "Assuming no job fails, which statement about this pipeline is correct?",
+    "codeSnippet": "stages: [build, test, deploy]\ncompile: {stage: build,  script: [make]}\nunit:    {stage: test,   script: [make test]}\nlint:    {stage: test,   script: [make lint]}\npublish: {stage: deploy, script: [make install]}",
+    "options": [
+      "lint only starts once unit has finished",
+      "All four jobs start at the same time",
+      "publish may start before lint finishes",
+      "unit and lint run in parallel after compile"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "unit and lint share the test stage, so they run in parallel once the build stage is done. publish waits for the entire test stage because no needs: is declared."
+  },
+  {
+    "id": "ci-reserved-2a",
+    "conceptId": "ci-reserved-keywords",
+    "topic": "GitLab CI",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which of these CANNOT be used as a GitLab CI job name?",
+    "codeSnippet": null,
+    "options": [
+      "pages",
+      "deploy",
+      "variables",
+      "build_doc"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "variables is a reserved global keyword. pages is a valid job name with a special meaning, since it publishes GitLab Pages."
+  },
+  {
+    "id": "ci-reserved-2b",
+    "conceptId": "ci-reserved-keywords",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which of these are reserved keywords that cannot be used as job names?",
+    "codeSnippet": null,
+    "options": [
+      "before_script",
+      "pages",
+      "cache",
+      "test"
+    ],
+    "correctIndices": [
+      0,
+      2
+    ],
+    "explanation": "before_script and cache are among the reserved keywords, along with image, services, stages, types, after_script, variables and include. pages and test are ordinary job names, and pages publishes a website."
+  },
+  {
+    "id": "ci-tags-3a",
+    "conceptId": "ci-runner-tags",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": false,
+    "question": "A runner has the tags [python, python3.10]. Which job can it NOT run?",
+    "codeSnippet": null,
+    "options": [
+      "A job tagged [python]",
+      "A job with no tags",
+      "A job tagged [python, python3.10]",
+      "A job tagged [python, js]"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "A runner must have all the tags a job requires. It lacks js, so it cannot take that job."
+  },
+  {
+    "id": "ci-tags-3b",
+    "conceptId": "ci-runner-tags",
+    "topic": "GitLab CI",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "When can a runner execute a tagged job?",
+    "codeSnippet": null,
+    "options": [
+      "When it has at least one of the job's tags",
+      "When it has all of the job's tags",
+      "When the job has all of the runner's tags",
+      "When its tags exactly match the job's tags"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "The job's tags must be a subset of the runner's tags. The runner may have extra tags, so an exact match is not required."
+  },
+  {
+    "id": "ci-rules-4a",
+    "conceptId": "ci-rules-first-match",
+    "topic": "GitLab CI",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "The commit message is \"WIP: Deploy docs\". What happens to the deploy job?",
+    "codeSnippet": "deploy:\n  script: [make install]\n  rules:\n    - if: '$CI_COMMIT_MESSAGE =~ /wip/i'\n      when: never\n    - if: '$CI_COMMIT_MESSAGE =~ /deploy/i'\n      when: manual\n    - when: on_success",
+    "options": [
+      "It is added as a manual job",
+      "It runs automatically on success",
+      "It is not added to the pipeline",
+      "It is added but marked as failed"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Rules are checked top to bottom, and the first match wins. Because /i is case-insensitive, /wip/i matches \"WIP\", so when: never applies and the deploy rule is never reached."
+  },
+  {
+    "id": "ci-rules-4b",
+    "conceptId": "ci-rules-first-match",
+    "topic": "GitLab CI",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "How does GitLab evaluate a job's rules: list?",
+    "codeSnippet": null,
+    "options": [
+      "All rules are evaluated and combined with AND",
+      "Top to bottom; the first matching rule applies",
+      "Bottom to top; the last matching rule applies",
+      "All rules are evaluated and combined with OR"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "GitLab stops at the first rule whose conditions match and uses its when value. To apply rules to the entire pipeline instead of one job, use workflow:."
+  },
+  {
+    "id": "ci-needs-5a",
+    "conceptId": "ci-dag-needs",
+    "topic": "GitLab CI",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which keyword lets a job start as soon as specific jobs finish, without waiting for the whole previous stage?",
+    "codeSnippet": null,
+    "options": [
+      "needs",
+      "dependencies",
+      "rules",
+      "workflow"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "needs: turns the pipeline into a DAG: a job starts as soon as the jobs it lists are done. Stageful pipelines wait for every job of the previous stage."
+  },
+  {
+    "id": "ci-needs-5b",
+    "conceptId": "ci-dag-needs",
+    "topic": "GitLab CI",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "build_a takes 1 minute and build_b takes 10 minutes. When does test_a start?",
+    "codeSnippet": "stages: [build, test]\nbuild_a: {stage: build, script: [make a]}\nbuild_b: {stage: build, script: [make b]}\ntest_a:  {stage: test, needs: [build_a], script: [./test_a]}",
+    "options": [
+      "Only after build_b has succeeded",
+      "As soon as build_a finishes, after about 1 minute",
+      "Immediately, at the same time as build_a",
+      "After the whole build stage, since test is later"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "needs: [build_a] makes test_a depend only on build_a, so it does not wait for the slow build_b. It still waits for build_a to finish, so it cannot start immediately."
+  },
+  {
+    "id": "ci-artifacts-6a",
+    "conceptId": "ci-artifacts",
+    "topic": "GitLab CI",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Why are artifacts needed to pass refman.pdf from a build job to a deploy job?",
+    "codeSnippet": null,
+    "options": [
+      "GitLab deletes the repository after each stage",
+      "Artifacts compress files to save runner disk space",
+      "Deploy jobs can only read files from the Git index",
+      "Jobs usually run on separate runners, sharing no files"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Each job runs in its own environment, often on a different runner. Artifacts store files so later stages can use them or users can download them."
+  },
+  {
+    "id": "ci-artifacts-6b",
+    "conceptId": "ci-artifacts",
+    "topic": "GitLab CI",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Jobs run on separate runners. Job build compiles prog but declares no artifacts. Job test, in the next stage, runs ./prog. What happens?",
+    "codeSnippet": null,
+    "options": [
+      "test runs prog successfully",
+      "test fails because prog does not exist in its environment",
+      "GitLab automatically copies prog to the test job",
+      "test waits until build uploads prog"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Without artifacts:, files built in one job are lost when it ends. build must declare prog under artifacts: paths so the test job can use it."
+  },
+  {
+    "id": "git-fetch-vs-pull-1a",
+    "conceptId": "git-fetch-vs-pull",
+    "topic": "Git",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "Which command downloads the latest commits from the remote repository WITHOUT merging them into your current local branch?",
+    "codeSnippet": null,
+    "options": [
+      "git fetch",
+      "git pull",
+      "git clone",
+      "git push"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "git fetch only downloads remote commits and leaves your working branch untouched. git pull would fetch and then automatically merge into the current branch."
+  },
+  {
+    "id": "git-fetch-vs-pull-1b",
+    "conceptId": "git-fetch-vs-pull",
+    "topic": "Git",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "Compared with git fetch, what does git pull additionally do?",
+    "codeSnippet": null,
+    "options": [
+      "It pushes your local commits to the remote before downloading",
+      "It re-clones the full remote repository into a new folder",
+      "It merges the fetched remote changes into the current branch",
+      "It only refreshes the remote bookmarks shown by git remote -v"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "git pull = fetch + automatic merge of the remote changes into the current branch. Pushing, cloning and managing remotes are handled by git push, git clone and git remote."
+  },
+  {
+    "id": "git-merge-types-2a",
+    "conceptId": "git-merge-types",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Branch main has received NO new commits since feature was created from it. What happens when you run git merge feature while on main?",
+    "codeSnippet": null,
+    "options": [
+      "A 3-way merge creates a new commit with two parents",
+      "A fast-forward moves the main pointer forward with no new commit",
+      "A conflict appears and the markers must be removed manually",
+      "Git deletes feature automatically after copying its commits"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "When the target branch has no new commits, Git just moves the branch pointer forward (fast-forward). A 3-way merge commit is only created when both branches diverged."
+  },
+  {
+    "id": "git-merge-types-2b",
+    "conceptId": "git-merge-types",
+    "topic": "Git",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Both main and feature have new commits since they diverged. Without conflicts, what does git merge feature (run on main) produce?",
+    "codeSnippet": null,
+    "options": [
+      "A fast-forward of main to the tip of feature",
+      "A rewrite of main's commits on top of feature",
+      "A new commit on feature pointing back to main",
+      "A new merge commit on main with multiple parents"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Diverged branches cannot be fast-forwarded, so Git performs a 3-way merge. This creates a new merge commit on the current branch with multiple parents."
+  },
+  {
+    "id": "git-object-model-3a",
+    "conceptId": "git-object-model",
+    "topic": "Git",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which statements about Git's internal objects are correct? (Select all that apply)",
+    "codeSnippet": null,
+    "options": [
+      "A commit points directly to every blob in the project",
+      "A blob stores file content as bytes, with no filename metadata",
+      "Two identical files with different names are stored as two blobs",
+      "A tree maps filenames and metadata to blobs or subtrees"
+    ],
+    "correctIndices": [
+      1,
+      3
+    ],
+    "explanation": "Blobs hold raw content only (identical files share one blob), and trees map names/metadata to blobs or subtrees. A commit points to the root tree, not directly to each blob."
+  },
+  {
+    "id": "git-object-model-3b",
+    "conceptId": "git-object-model",
+    "topic": "Git",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which statements correctly describe how Git stores project history? (Select all that apply)",
+    "codeSnippet": null,
+    "options": [
+      "Git stores snapshots of a miniature filesystem for each commit",
+      "Git records each commit purely as a diff, like CVCS delta storage",
+      "Unchanged files are stored as links to previous identical files",
+      "A commit stores metadata and points to its parent commit(s)"
+    ],
+    "correctIndices": [
+      0,
+      2,
+      3
+    ],
+    "explanation": "Git is snapshot-based: unchanged files are linked rather than duplicated, and commits reference metadata and parent commit(s). Pure delta-based storage is what LVCS/CVCS use."
+  },
+  {
+    "id": "gcc-stage-flags-4a",
+    "conceptId": "gcc-stage-flags",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which GCC flag stops right after preprocessing, outputting source with headers inserted and macros expanded?",
+    "codeSnippet": null,
+    "options": [
+      "-S",
+      "-c",
+      "-E",
+      "-g"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "gcc -E runs only the preprocessor (cpp), producing the .i stage. -S stops after compiling to assembly and -c after assembling to an object file."
+  },
+  {
+    "id": "gcc-stage-flags-4b",
+    "conceptId": "gcc-stage-flags",
+    "topic": "Compilation & Libraries",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "Which GCC flag produces an object file (.o) from main.c without running the linker?",
+    "codeSnippet": null,
+    "options": [
+      "-c",
+      "-S",
+      "-E",
+      "-o"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "gcc -c stops after the assembling stage, producing a .o object file. -S stops earlier at assembly (.s), and -o only sets the output file name."
+  },
+  {
+    "id": "linker-library-order-5a",
+    "conceptId": "linker-library-order",
+    "topic": "Compilation & Libraries",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "main.c calls functions from libgeom, which itself uses the math library. Given the layout below, which command correctly links the executable main?",
+    "codeSnippet": "$ ls\ninclude/geom.h  lib/libgeom.so  main.c\n$ gcc -c -Iinclude main.c",
+    "options": [
+      "gcc -lm -lgeom -Llib main.o -o main",
+      "gcc main.o -Ilib -lgeom -lm -o main",
+      "gcc main.o -Llib -llibgeom.so -lm -o main",
+      "gcc main.o -Llib -lgeom -lm -o main"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "-L adds the library search directory and -lgeom finds libgeom.so; files must appear before the libraries they depend on (main.o, then -lgeom, then -lm). -I is only for headers, and -l takes the name without the lib prefix or extension."
+  },
+  {
+    "id": "linker-library-order-5b",
+    "conceptId": "linker-library-order",
+    "topic": "Compilation & Libraries",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "libgeom.so is in lib/ and defines area(). Why does the link step below fail?",
+    "codeSnippet": "$ gcc -lgeom -lm main.o -Llib -o main\nmain.o: undefined reference to `area'",
+    "options": [
+      "-Llib must be replaced by -Ilib so the linker can find libgeom.so",
+      "The library file must be named geom.so for -lgeom to find it",
+      "The libraries come before main.o, but the linker reads left to right",
+      "-lm must always be the very first option on the link command line"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "The linker processes files left to right, so main.o, which needs area(), must come before -lgeom. -I is only for headers, and Linux libraries must be named lib<name>.so."
+  },
+  {
+    "id": "shared-library-creation-6a",
+    "conceptId": "shared-library-creation",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which command sequence correctly builds the shared library libshape.so from shape.c?",
+    "codeSnippet": null,
+    "options": [
+      "gcc -c shape.c ; ar rcs libshape.so shape.o",
+      "gcc -c -fPIC shape.c ; gcc -shared -o libshape.so shape.o",
+      "gcc -c -fPIC shape.c ; ar rcs -shared libshape.so shape.o",
+      "gcc -c -shared shape.c ; gcc -fPIC -o libshape.so shape.o"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Shared libraries need position-independent objects (-fPIC) linked with gcc -shared. ar rcs is used for static .a archives."
+  },
+  {
+    "id": "shared-library-creation-6b",
+    "conceptId": "shared-library-creation",
+    "topic": "Compilation & Libraries",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Compared with a static library, which statement about a shared library (.so) is correct?",
+    "codeSnippet": null,
+    "options": [
+      "Updating it needs no recompilation if prototypes stay compatible",
+      "Its code is copied into each executable, making binaries larger",
+      "It is built with ar rcs after compiling the sources with -fPIC",
+      "It is loaded once per running executable instead of being shared"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "An executable only stores a reference to a shared library, so the library can be updated without recompiling if prototypes stay compatible. Copying code into the binary and loading per executable describe static libraries."
+  },
+  {
+    "id": "nm-symbol-codes-7a",
+    "conceptId": "nm-symbol-codes",
+    "topic": "Compilation & Libraries",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Given this nm output, which conclusions are correct? (Select all that apply)",
+    "codeSnippet": "$ nm geom.o\n0000000000000000 T area\n0000000000000020 t helper\n   U sqrt",
+    "options": [
+      "area is a global symbol defined in geom.o",
+      "sqrt is defined in geom.o and exported globally",
+      "helper is defined in geom.o but is local to it",
+      "sqrt must be resolved at link time, e.g. with -lm"
+    ],
+    "correctIndices": [
+      0,
+      2,
+      3
+    ],
+    "explanation": "T means global defined, t means local defined, and U means undefined (to be resolved by the linker). sqrt is undefined in geom.o, so it has to come from the math library (-lm)."
+  },
+  {
+    "id": "nm-symbol-codes-7b",
+    "conceptId": "nm-symbol-codes",
+    "topic": "Compilation & Libraries",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which statements about symbol tables and related tools are correct? (Select all that apply)",
+    "codeSnippet": null,
+    "options": [
+      "The symbol table is built during the assembling stage (.s to .o)",
+      "In nm output, U marks a symbol used but not defined in that file",
+      "ldd lists the symbols defined inside an object file",
+      "The linker resolves U symbols across object files and libraries"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      3
+    ],
+    "explanation": "The assembler builds the symbol table, nm shows U for undefined symbols, and the linker resolves them. ldd lists an executable's dynamic library dependencies, not symbols."
+  },
+  {
+    "id": "make-automatic-variables-8a",
+    "conceptId": "make-automatic-variables",
+    "topic": "Makefiles",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "When make uses this rule to build obj/circle.o, what do $< and $@ expand to?",
+    "codeSnippet": "obj/%.o: src/%.c include/geom.h\n\t$(CC) $(CFLAGS) -c $< -o $@",
+    "options": [
+      "$< = src/circle.c include/geom.h, $@ = obj/circle.o",
+      "$< = include/geom.h, $@ = obj/circle.o",
+      "$< = src/circle.c, $@ = obj/circle.o",
+      "$< = obj/circle.o, $@ = src/circle.c"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "$< is only the first dependency (src/circle.c) and $@ is the target name (obj/circle.o). All dependencies would be $^."
+  },
+  {
+    "id": "make-automatic-variables-8b",
+    "conceptId": "make-automatic-variables",
+    "topic": "Makefiles",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "All three object files exist and the target main is missing. What command does make run for this rule?",
+    "codeSnippet": "main: main.o geom.o utils.o\n\tgcc -o $@ $^ -lm",
+    "options": [
+      "gcc -o main main.o -lm",
+      "gcc -o main main.o geom.o utils.o -lm",
+      "gcc -o main.o main geom.o utils.o -lm",
+      "gcc -o main geom.o utils.o -lm"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "$@ expands to the target (main) and $^ to all dependencies (main.o geom.o utils.o). Using only main.o would correspond to $<."
+  },
+  {
+    "id": "make-rule-execution-9a",
+    "conceptId": "make-rule-execution",
+    "topic": "Makefiles",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "For a normal file target, when does make execute the commands of a rule?",
+    "codeSnippet": null,
+    "options": [
+      "When the target is missing or any dependency is newer than it",
+      "Every time make is invoked, whatever the file timestamps are",
+      "Only when the target is also listed in the .PHONY declaration",
+      "Only when the rule is the first target written in the Makefile"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "make compares timestamps and rebuilds only missing or outdated targets, checking dependencies recursively. Being the first target just makes it the default for plain make."
+  },
+  {
+    "id": "make-rule-execution-9b",
+    "conceptId": "make-rule-execution",
+    "topic": "Makefiles",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Your project folder contains a file named clean, and make clean now does nothing. What fixes this?",
+    "codeSnippet": null,
+    "options": [
+      "Indent the clean commands with spaces instead of a Tab",
+      "Add vpath %.c src so make can locate the clean rule",
+      "Move clean to the first target so that make runs it",
+      "Declare .PHONY: clean so make treats it as a non-file target"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "Because a file named clean exists and has no dependencies, make considers the target up to date. .PHONY tells make that clean is not a file, so its commands always run."
+  },
+  {
+    "id": "gdb-stepping-10a",
+    "conceptId": "gdb-stepping",
+    "topic": "GDB & Valgrind",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "GDB is paused on a line that calls compute(x). Which command enters compute so you can debug it line by line?",
+    "codeSnippet": null,
+    "options": [
+      "next",
+      "step",
+      "finish",
+      "continue"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "step executes the next line and steps into function calls. next would execute compute(x) entirely as one step (stepping over)."
+  },
+  {
+    "id": "gdb-stepping-10b",
+    "conceptId": "gdb-stepping",
+    "topic": "GDB & Valgrind",
+    "elo": 1000,
+    "isMultiSelect": false,
+    "question": "You stepped into a long function in GDB and want to run until it returns to its caller. Which command?",
+    "codeSnippet": null,
+    "options": [
+      "next",
+      "step",
+      "finish",
+      "watch"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "finish runs until the current function returns. next and step advance one line at a time, and watch stops when a variable is accessed."
+  },
+  {
+    "id": "valgrind-memory-11a",
+    "conceptId": "valgrind-memory",
+    "topic": "GDB & Valgrind",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Valgrind's leak summary reports some bytes as \"definitely lost\". What does this mean? (Select all that apply)",
+    "codeSnippet": null,
+    "options": [
+      "The memory was allocated but never freed",
+      "The same memory block was freed twice",
+      "The program lost its address, so it is unreachable",
+      "The program read past the end of an array"
+    ],
+    "correctIndices": [
+      0,
+      2
+    ],
+    "explanation": "\"Definitely lost\" means memory that was allocated, never freed, and whose address is no longer reachable. Double frees and out-of-bounds reads are reported as separate errors."
+  },
+  {
+    "id": "valgrind-memory-11b",
+    "conceptId": "valgrind-memory",
+    "topic": "GDB & Valgrind",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which statements about using Valgrind are correct? (Select all that apply)",
+    "codeSnippet": null,
+    "options": [
+      "It mainly reports syntax errors before the program is compiled",
+      "The program should be compiled with -g before analysis",
+      "A full leak check uses valgrind --leak-check=full ./myprog",
+      "It detects accesses to memory that has already been freed"
+    ],
+    "correctIndices": [
+      1,
+      2,
+      3
+    ],
+    "explanation": "Valgrind analyzes a running program built with -g, finding leaks, invalid reads/writes and dangling pointers. Syntax errors are caught by the compiler, not by Valgrind."
+  },
+  {
+    "id": "tar-flags-12a",
+    "conceptId": "tar-flags",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "Which command creates a gzip-compressed archive release.tar.gz containing the src/ directory?",
+    "codeSnippet": null,
+    "options": [
+      "tar -xvzf release.tar.gz src/",
+      "tar -cvf release.tar.gz src/",
+      "tar -rvzf release.tar.gz src/",
+      "tar -cvzf release.tar.gz src/"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "-c creates, -v is verbose, -z applies gzip, and -f names the archive. Without -z the archive would not be compressed, and -x extracts instead of creating."
+  },
+  {
+    "id": "tar-flags-12b",
+    "conceptId": "tar-flags",
+    "topic": "Doxygen, tar & Licensing",
+    "elo": 850,
+    "isMultiSelect": false,
+    "question": "Which command extracts the contents of the compressed archive archive.tar.gz?",
+    "codeSnippet": null,
+    "options": [
+      "tar -xvzf archive.tar.gz",
+      "tar -cvzf archive.tar.gz",
+      "tar -xvcf archive.tar.gz",
+      "tar -zcf archive.tar.gz"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "-x extracts, -z handles gzip, and -f gives the archive name. Any option set containing -c would try to create an archive instead."
+  },
+  {
+    "id": "code-coverage-13a",
+    "conceptId": "code-coverage",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Your test suite reaches 100% line and branch coverage. What can you correctly conclude?",
+    "codeSnippet": null,
+    "options": [
+      "The code is now guaranteed to contain no remaining bugs",
+      "Every line and branch was executed at least once by the tests",
+      "Every boolean sub-expression was evaluated as true and false",
+      "Manual and acceptance testing are no longer necessary"
+    ],
+    "correctIndices": [
+      1
+    ],
+    "explanation": "Coverage only shows which code was executed during testing, not that it is correct. Checking each boolean sub-expression both ways is condition coverage, which is a separate metric."
+  },
+  {
+    "id": "code-coverage-13b",
+    "conceptId": "code-coverage",
+    "topic": "Unit Testing",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "Which coverage metric measures the percentage of boolean sub-expressions evaluated to both true and false?",
+    "codeSnippet": null,
+    "options": [
+      "Branch coverage",
+      "Line coverage",
+      "Condition coverage",
+      "Function coverage"
+    ],
+    "correctIndices": [
+      2
+    ],
+    "explanation": "Condition coverage looks at each boolean sub-expression inside a condition. Branch coverage only checks which conditional branches were taken."
+  },
+  {
+    "id": "gitlab-job-flow-14a",
+    "conceptId": "gitlab-job-flow",
+    "topic": "GitLab CI",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "In this pipeline, test-job fails. What happens to report-job?",
+    "codeSnippet": "stages: [build, test, report]\n\nbuild-job:\n  stage: build\n  script: [gcc -o main main.c]\n\ntest-job:\n  stage: test\n  script: [./main --selftest]\n\nreport-job:\n  stage: report\n  script: [echo \"pipeline finished\"]\n  when: always",
+    "options": [
+      "It still runs, because when: always ignores earlier job failures",
+      "It is skipped, because on_success still applies to later stages",
+      "It runs only if allow_failure: true is also set on report-job",
+      "It waits for a manual trigger because the pipeline has failed"
+    ],
+    "correctIndices": [
+      0
+    ],
+    "explanation": "when: always makes a job run whatever the status of earlier jobs. Without it, the default on_success behavior would skip report-job after the failure."
+  },
+  {
+    "id": "gitlab-job-flow-14b",
+    "conceptId": "gitlab-job-flow",
+    "topic": "GitLab CI",
+    "elo": 1550,
+    "isMultiSelect": false,
+    "question": "compile-lib takes 1 minute and compile-docs takes 10 minutes. When can unit-tests start?",
+    "codeSnippet": "stages: [build, test]\n\ncompile-lib:\n  stage: build\n  script: [make lib]\n\ncompile-docs:\n  stage: build\n  script: [doxygen]\n\nunit-tests:\n  stage: test\n  needs: [compile-lib]\n  script: [make test]",
+    "options": [
+      "Only after both build jobs finish, since stages run in sequence",
+      "Right at pipeline start, because needs disables stage ordering",
+      "Only when triggered manually, because needs implies when: manual",
+      "Right after compile-lib finishes, since needs creates a DAG link"
+    ],
+    "correctIndices": [
+      3
+    ],
+    "explanation": "needs: lets a job start as soon as the jobs it lists are done, without waiting for the whole previous stage. So unit-tests starts after about 1 minute while compile-docs keeps running."
+  },
+  {
+    "id": "gitlab-pipeline-structure-15a",
+    "conceptId": "gitlab-pipeline-structure",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which statements about GitLab CI/CD architecture are correct? (Select all that apply)",
+    "codeSnippet": null,
+    "options": [
+      "Jobs in the same stage run in parallel by default",
+      "Runners execute jobs, and tags route jobs to specific runners",
+      "Stages run in parallel while jobs inside a stage run in sequence",
+      "The pipeline is configured in .gitlab-ci.yml at the repo root"
+    ],
+    "correctIndices": [
+      0,
+      1,
+      3
+    ],
+    "explanation": "Stages run one after another, while jobs within a stage run in parallel by default. Runners (selected with tags) execute the jobs defined in .gitlab-ci.yml at the repository root."
+  },
+  {
+    "id": "gitlab-pipeline-structure-15b",
+    "conceptId": "gitlab-pipeline-structure",
+    "topic": "GitLab CI",
+    "elo": 1400,
+    "isMultiSelect": true,
+    "question": "Which of these names CANNOT be used as a job name in .gitlab-ci.yml because they are reserved keywords? (Select all that apply)",
+    "codeSnippet": null,
+    "options": [
+      "before_script",
+      "compile-job",
+      "variables",
+      "cache"
+    ],
+    "correctIndices": [
+      0,
+      2,
+      3
+    ],
+    "explanation": "before_script, variables and cache are reserved global keywords, along with image, services, stages, types, after_script and include. compile-job is an ordinary, valid job name."
+  }
+]

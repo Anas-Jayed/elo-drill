@@ -1,0 +1,22 @@
+[
+  {
+    "id": "unistra-l2-se-2025",
+    "name": "Software Engineering MCQ",
+    "author": "Anas (Unistra L2 S3)",
+    "description": "Complete L2 S3 Software Engineering pool covering Git, GCC/Libraries, Makefiles, GDB/Valgrind, Doxygen/tar/Licensing, Unit Testing, and GitLab CI.",
+    "file": "community/software-engineering-mcq.json",
+    "questionCount": 182,
+    "eloMin": 850,
+    "eloMax": 1550,
+    "eloAvg": 1205,
+    "topics": [
+      "Git",
+      "Compilation & Libraries",
+      "Makefiles",
+      "GDB & Valgrind",
+      "Doxygen, tar & Licensing",
+      "Unit Testing",
+      "GitLab CI"
+    ]
+  }
+]

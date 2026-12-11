@@ -1,0 +1,345 @@
+import { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  Download,
+  EyeOff,
+  X,
+} from 'lucide-react';
+import type { AnswerHistoryEntry, BehavioralState } from '../types/quiz';
+import { FormatCodeText } from '../utils/formatCodeText';
+import { UI_TEXT, type Lang } from '../utils/i18n';
+
+interface HistoryPanelProps {
+  answerHistory: AnswerHistoryEntry[];
+  lang: Lang;
+  onBack: () => void;
+}
+
+type StatusFilter = 'all' | 'missed' | 'struggled' | 'distracted';
+
+function matchesStatus(entry: AnswerHistoryEntry, filter: StatusFilter): boolean {
+  switch (filter) {
+    case 'missed':
+      return !entry.isCorrect;
+    case 'struggled':
+      return (
+        entry.behavior.state === 'struggling_engaged' ||
+        entry.behavior.state === 'hesitant_uncertain'
+      );
+    case 'distracted':
+      return entry.behavior.state === 'distracted_away';
+    case 'all':
+    default:
+      return true;
+  }
+}
+
+function behaviorPillClasses(state: BehavioralState): string {
+  switch (state) {
+    case 'mastered_fluent':
+      return 'border-[#10B981]/40 bg-[#0B2620] text-[#6EE7B7]';
+    case 'struggling_engaged':
+      return 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FDE68A]';
+    case 'hesitant_uncertain':
+      return 'border-[#38BDF8]/40 bg-[#0E1E30] text-[#7DD3FC]';
+    case 'distracted_away':
+      return 'border-[#EF4444]/40 bg-[#281118] text-[#FCA5A5]';
+    case 'rushed_guess':
+      return 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FBBF24]';
+  }
+}
+
+function tierClasses(tier: AnswerHistoryEntry['difficultyTier']): string {
+  if (tier === 'easy') return 'border-[#10B981]/40 bg-[#0B2620] text-[#34D399]';
+  if (tier === 'medium') return 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FBBF24]';
+  return 'border-[#EF4444]/40 bg-[#281118] text-[#F87171]';
+}
+
+export function HistoryPanel({ answerHistory, lang, onBack }: HistoryPanelProps) {
+  const t = UI_TEXT[lang];
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [topicFilter, setTopicFilter] = useState<string>('all');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const newestFirst = useMemo(() => [...answerHistory].reverse(), [answerHistory]);
+
+  const topics = useMemo(() => {
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const entry of answerHistory) {
+      if (!seen.has(entry.topic)) {
+        seen.add(entry.topic);
+        ordered.push(entry.topic);
+      }
+    }
+    return ordered;
+  }, [answerHistory]);
+
+  const filtered = useMemo(
+    () =>
+      newestFirst.filter(
+        (entry) =>
+          matchesStatus(entry, statusFilter) &&
+          (topicFilter === 'all' || entry.topic === topicFilter)
+      ),
+    [newestFirst, statusFilter, topicFilter]
+  );
+
+  const statusPills: Array<{ id: StatusFilter; label: string }> = [
+    { id: 'all', label: t.historyAll },
+    { id: 'missed', label: t.historyMissed },
+    { id: 'struggled', label: t.historyStruggled },
+    { id: 'distracted', label: t.historyDistracted },
+  ];
+
+  const behaviorLabel: Record<BehavioralState, string> = {
+    mastered_fluent: t.behaviorFluent,
+    struggling_engaged: t.behaviorStruggling,
+    hesitant_uncertain: t.behaviorHesitant,
+    distracted_away: t.behaviorDistracted,
+    rushed_guess: t.behaviorRushed,
+  };
+
+  const tierLabel = (tier: AnswerHistoryEntry['difficultyTier']): string =>
+    tier === 'easy' ? t.diffEasy : tier === 'medium' ? t.diffMedium : t.diffHard;
+
+  const handleExport = () => {
+    try {
+      const blob = new Blob([JSON.stringify(answerHistory, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `exammaster-history-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Export unavailable in this browser context
+    }
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-5xl">
+      {/* Header */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-display text-lg font-semibold text-[#F8FAFC]">
+          {t.historyTitle}
+          <span className="ml-2 font-mono text-sm font-normal text-[#64748B] tabular-nums">
+            {answerHistory.length}
+          </span>
+        </h2>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={answerHistory.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#334155] hover:bg-[#172033] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{t.exportJson}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#334155] hover:bg-[#172033] hover:text-[#F8FAFC]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{t.backToPractice}</span>
+            <kbd className="rounded border border-[#1E293B] bg-[#0F1522] px-1 font-mono text-[10px] text-[#64748B]">
+              Esc
+            </kbd>
+          </button>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      {answerHistory.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-md border border-[#1B2434] bg-[#090D15] p-0.5">
+            {statusPills.map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setStatusFilter(pill.id)}
+                aria-pressed={statusFilter === pill.id}
+                className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  statusFilter === pill.id
+                    ? 'bg-[#1B2434] text-[#38BDF8]'
+                    : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+          <select
+            value={topicFilter}
+            onChange={(e) => setTopicFilter(e.target.value)}
+            aria-label={t.filterByTopic}
+            className="rounded-md border border-[#1E293B] bg-[#111827] px-2 py-1.5 text-xs text-[#CBD5E1] focus:border-[#38BDF8] focus:outline-none"
+          >
+            <option value="all">{t.allTopics}</option>
+            {topics.map((topic) => (
+              <option key={topic} value={topic}>
+                {topic}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Empty state */}
+      {answerHistory.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-[#243247] bg-[#090D15] px-4 py-10 text-center text-xs text-[#64748B]">
+          {t.historyEmpty}
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-[#243247] bg-[#090D15] px-4 py-10 text-center text-xs text-[#64748B]">
+          {t.historyEmpty}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {filtered.map((entry) => {
+            const isExpanded = expandedId === entry.id;
+            const activeSecs = Math.round(entry.telemetry.activeTimeMs / 1000);
+            const predictedPct = Math.round(entry.predictedProb * 100);
+            return (
+              <div
+                key={entry.id}
+                className="overflow-hidden rounded-lg border border-[#1B2434] bg-[#111827]"
+              >
+                {/* Collapsed header row */}
+                <button
+                  type="button"
+                  onClick={() => setExpandedId(isExpanded ? null : entry.id)}
+                  aria-expanded={isExpanded}
+                  className="flex w-full flex-wrap items-center gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-[#151E30]"
+                >
+                  {entry.isCorrect ? (
+                    <Check className="h-4 w-4 shrink-0 text-[#34D399]" />
+                  ) : (
+                    <X className="h-4 w-4 shrink-0 text-[#F87171]" />
+                  )}
+                  <span className="font-mono text-xs font-semibold text-[#64748B] tabular-nums">
+                    Q{entry.questionNumber}
+                  </span>
+                  <span className="truncate text-xs font-medium text-[#E2E8F0]">
+                    {entry.topic}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${tierClasses(entry.difficultyTier)}`}
+                  >
+                    {tierLabel(entry.difficultyTier)}
+                  </span>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${behaviorPillClasses(entry.behavior.state)}`}
+                  >
+                    {entry.behavior.state === 'distracted_away' && (
+                      <EyeOff className="h-2.5 w-2.5" />
+                    )}
+                    {behaviorLabel[entry.behavior.state]}
+                  </span>
+                  <span className="ml-auto flex shrink-0 items-center gap-3 font-mono text-[10px] text-[#64748B] tabular-nums">
+                    <span>{activeSecs}s</span>
+                    <span
+                      title={t.predictedVsActual}
+                      className={
+                        entry.isCorrect ? 'text-[#34D399]' : 'text-[#F87171]'
+                      }
+                    >
+                      {predictedPct}% → {entry.isCorrect ? '✓' : '✗'}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-[#475569] transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                    />
+                  </span>
+                </button>
+
+                {/* Expanded detail */}
+                {isExpanded && (
+                  <div className="space-y-3 border-t border-[#1B2434] px-3.5 py-3">
+                    <p className="text-sm leading-relaxed text-[#E2E8F0]">
+                      <FormatCodeText text={entry.questionText} />
+                    </p>
+
+                    {entry.codeSnippet && (
+                      <div className="overflow-x-auto rounded-md border border-[#1B2434] bg-[#070B12] p-3">
+                        <p className="font-mono text-xs leading-5 text-[#CBD5E1]">
+                          <FormatCodeText text={entry.codeSnippet} />
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      {entry.options.map((opt, idx) => {
+                        const selected = entry.selectedIndices.includes(idx);
+                        const correct = entry.correctIndices.includes(idx);
+                        let classes =
+                          'border-[#1B2434] bg-[#0C111C] text-[#64748B]';
+                        let tag: string | null = null;
+                        if (correct && selected) {
+                          classes =
+                            'border-[#10B981]/60 bg-[#0B2620] text-[#D1FAE5]';
+                          tag = t.correctAnswer;
+                        } else if (correct) {
+                          classes =
+                            'border-[#10B981]/40 border-dashed bg-[#0A1F1C] text-[#A7F3D0]';
+                          tag = t.correctAnswer;
+                        } else if (selected) {
+                          classes =
+                            'border-[#EF4444]/50 bg-[#281118] text-[#FEE2E2]';
+                          tag = t.yourAnswer;
+                        }
+                        return (
+                          <div
+                            key={idx}
+                            className={`flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-xs ${classes}`}
+                          >
+                            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border border-current/30 font-mono text-[10px] tabular-nums">
+                              {idx + 1}
+                            </span>
+                            <span className="flex-1 leading-snug">
+                              <FormatCodeText text={opt} />
+                            </span>
+                            {tag && (
+                              <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide">
+                                {tag}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="rounded-md border border-[#1B2434] bg-[#0C1322] p-3">
+                      <p className="text-xs leading-relaxed text-[#94A3B8]">
+                        <FormatCodeText text={entry.explanation} />
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-[#64748B] tabular-nums">
+                      <span>
+                        {t.predictedVsActual}: {predictedPct}% ·{' '}
+                        {entry.isCorrect ? '✓' : '✗'}
+                      </span>
+                      <span>
+                        Elo {entry.eloDelta >= 0 ? `+${entry.eloDelta}` : entry.eloDelta}
+                      </span>
+                      <span>{activeSecs}s active</span>
+                      <span>{new Date(entry.timestamp).toLocaleString()}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

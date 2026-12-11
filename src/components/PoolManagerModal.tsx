@@ -1,0 +1,1019 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Bookmark,
+  Check,
+  ClipboardPaste,
+  Code2,
+  Copy,
+  FileJson,
+  Globe,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { parseQuestionsJson, SAMPLE_SCHEMA_JSON } from '../engine/poolParser';
+import {
+  INITIAL_TOPIC_ELO,
+  type CommunityPoolMeta,
+  type ImportedSourceMeta,
+  type PoolQuestion,
+  type SavedDeck,
+  type TopicStats,
+} from '../types/quiz';
+import { UI_TEXT, type Lang } from '../utils/i18n';
+
+interface PoolManagerModalProps {
+  mode: 'inline' | 'modal';
+  isOpen: boolean;
+  onClose: () => void;
+  pool: PoolQuestion[];
+  sources: ImportedSourceMeta[];
+  savedDecks: SavedDeck[];
+  activeDeckId: string | null;
+  topicStats: Record<string, TopicStats>;
+  seenQuestionIds: string[];
+  onImportQuestions: (
+    questions: PoolQuestion[],
+    sourceName: string,
+    persistAsDeck?: boolean
+  ) => {
+    added: number;
+    updated: number;
+    storageWarning?: string;
+  };
+  onLoadDeck: (
+    questions: PoolQuestion[],
+    deckName: string,
+    persistAsDeck?: boolean,
+    knownDeckId?: string
+  ) => {
+    storageWarning?: string;
+  };
+  onDeleteSavedDeck: (deckId: string) => void;
+  onClearProgress: () => void;
+  onClearPool: () => void;
+  lang: Lang;
+  storageWarning?: string | null;
+}
+
+/**
+ * Copyable authoring prompt. Any general-purpose LLM (ChatGPT, Gemini, Claude,
+ * Qwen, ...) can generate pools with rich Socratic `hint` strings and per-option
+ * trap explanations directly inside the JSON — the app stays 100% static and
+ * needs zero API keys.
+ */
+const HINT_AUTHORING_PROMPT = `Using ONLY my attached course notes as the knowledge source, generate a valid raw JSON array of MCQs for an adaptive exam trainer.
+
+### Hard format rules
+- Root must be a JSON array of question objects. Every question has EXACTLY 4 options in "options" (never 5).
+- "correctIndices" holds 0-based indices (0-3); set "isMultiSelect": true when 2+ indices are correct.
+- "conceptId": shared slug for twin questions on the same concept. "topic": keep to 5-8 broad topics.
+- "elo": integer from 850 (basic) to 1550 (code/command tracing).
+- Every wrong option must be a plausible near-miss (wrong flag of the same tool, swapped syntax, closely related command), roughly equal in length to the correct one.
+
+### NEW optional fields (fill them for every question)
+- "hint": one short Socratic sentence that NEVER reveals the answer. Name the concept, the pitfall or the relevant rule; the student must still do the reasoning. Plain text or \`inline code\` only.
+- "optionExplanations": an array of EXACTLY 4 strings, in the SAME order as "options". Each string explains why that option is correct, or names the exact trap it sets. These notes are shown after submitting.
+- Both fields are optional for the parser, but a pool without them loses the hint button and the per-option reasoning UI.
+
+### Output (return ONLY valid raw JSON, no markdown commentary)
+[
+  {
+    "id": "unique-id-1a",
+    "conceptId": "same-concept-slug",
+    "topic": "Broad Topic Name",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "...",
+    "codeSnippet": null,
+    "options": ["...", "...", "...", "..."],
+    "correctIndices": [0],
+    "explanation": "Concise 2-sentence explanation of the correct answer.",
+    "hint": "Socratic nudge that points at the concept without revealing the answer.",
+    "optionExplanations": [
+      "Why option 1 is correct (or the exact trap it sets).",
+      "Why option 2 is a trap.",
+      "Why option 3 is a trap.",
+      "Why option 4 is a trap."
+    ]
+  }
+]`;
+
+function summarizeQuestions(questions: PoolQuestion[]) {
+  const elos = questions.map((q) => q.elo);
+  const eloAvg =
+    elos.length > 0 ? Math.round(elos.reduce((sum, e) => sum + e, 0) / elos.length) : 1000;
+  const topics = [...new Set(questions.map((q) => q.topic))];
+  return { eloAvg, topics };
+}
+
+function getDifficultyBadge(eloAvg: number, t: (typeof UI_TEXT)[Lang]) {
+  if (eloAvg < 1075) {
+    return {
+      label: t.diffEasy,
+      classes: 'border-[#10B981]/40 bg-[#0B2620] text-[#34D399]',
+    };
+  }
+  if (eloAvg < 1260) {
+    return {
+      label: t.diffMedium,
+      classes: 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FBBF24]',
+    };
+  }
+  return {
+    label: t.diffHard,
+    classes: 'border-[#EF4444]/40 bg-[#281118] text-[#F87171]',
+  };
+}
+
+export function PoolManagerModal({
+  mode,
+  isOpen,
+  onClose,
+  pool,
+  sources,
+  savedDecks,
+  activeDeckId,
+  topicStats,
+  seenQuestionIds,
+  onImportQuestions,
+  onLoadDeck,
+  onDeleteSavedDeck,
+  onClearProgress,
+  onClearPool,
+  lang,
+  storageWarning = null,
+}: PoolManagerModalProps) {
+  const t = UI_TEXT[lang];
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeTab, setActiveTab] = useState<'community' | 'saved' | 'upload' | 'paste'>(
+    savedDecks.length > 0 ? 'saved' : 'community'
+  );
+  const [communityPools, setCommunityPools] = useState<CommunityPoolMeta[]>([]);
+  const [communityLoading, setCommunityLoading] = useState<boolean>(false);
+  const [busyCommunityId, setBusyCommunityId] = useState<string | null>(null);
+  const [pasteText, setPasteText] = useState('');
+
+  // Fetch the community index exactly once per mount — never refetch on
+  // open/close or mode toggles.
+  useEffect(() => {
+    let cancelled = false;
+    setCommunityLoading(true);
+    fetch(`${import.meta.env.BASE_URL}community/index.json`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data)) {
+          setCommunityPools(data as CommunityPoolMeta[]);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCommunityPools([]);
+      })
+      .finally(() => {
+        if (!cancelled) setCommunityLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const [isDragging, setIsDragging] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{
+    kind: 'success' | 'error';
+    title: string;
+    details: string[];
+  } | null>(null);
+  const [showSchema, setShowSchema] = useState(false);
+  const [copiedSchema, setCopiedSchema] = useState(false);
+  const [showPrompt, setShowPrompt] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'progress' | 'pool' | null>(null);
+
+  const topicBreakdown = useMemo(() => {
+    const seenSet = new Set(seenQuestionIds);
+    const map = new Map<
+      string,
+      { total: number; concepts: Set<string>; seen: number; elo: number }
+    >();
+
+    for (const q of pool) {
+      let entry = map.get(q.topic);
+      if (!entry) {
+        entry = {
+          total: 0,
+          concepts: new Set<string>(),
+          seen: 0,
+          elo: Math.round(topicStats[q.topic]?.elo ?? INITIAL_TOPIC_ELO),
+        };
+        map.set(q.topic, entry);
+      }
+      entry.total += 1;
+      entry.concepts.add(q.conceptId);
+      if (seenSet.has(q.id)) entry.seen += 1;
+    }
+
+    return [...map.entries()].map(([topic, info]) => ({
+      topic,
+      total: info.total,
+      concepts: info.concepts.size,
+      unseen: info.total - info.seen,
+      elo: info.elo,
+    }));
+  }, [pool, seenQuestionIds, topicStats]);
+
+  if (mode === 'modal' && !isOpen) return null;
+
+  const handleFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    let totalAdded = 0;
+    let totalUpdated = 0;
+    const allErrors: string[] = [];
+    let storageWarning: string | undefined;
+
+    for (const file of files) {
+      if (!file.name.toLowerCase().endsWith('.json') && file.type !== 'application/json') {
+        allErrors.push(`${file.name}: skipped (not a .json file).`);
+        continue;
+      }
+
+      try {
+        const text = await file.text();
+        const parsed = parseQuestionsJson(text);
+        if (parsed.errors.length > 0) {
+          allErrors.push(
+            ...parsed.errors.slice(0, 5).map((e) => `${file.name} — ${e}`)
+          );
+          if (parsed.errors.length > 5) {
+            allErrors.push(`${file.name} — ...and ${parsed.errors.length - 5} more issues.`);
+          }
+        }
+
+        if (parsed.questions.length > 0) {
+          const res = onImportQuestions(parsed.questions, file.name);
+          totalAdded += res.added;
+          totalUpdated += res.updated;
+          if (res.storageWarning) storageWarning = res.storageWarning;
+        }
+      } catch (err) {
+        allErrors.push(
+          `${file.name}: failed to read (${err instanceof Error ? err.message : 'unknown error'}).`
+        );
+      }
+    }
+
+    if (fileInputRef.current) fileInputRef.current.value = '';
+
+    if (totalAdded > 0 || totalUpdated > 0) {
+      const details: string[] = [];
+      if (storageWarning) details.push(storageWarning);
+      if (allErrors.length > 0) details.push(...allErrors);
+      setStatusNotice({
+        kind: 'success',
+        title: t.mergedSuccess(totalAdded, totalUpdated),
+        details,
+      });
+    } else {
+      setShowSchema(true);
+      setStatusNotice({
+        kind: 'error',
+        title: t.importFailedTitle,
+        details: [t.jsonFormatReminder, ...allErrors],
+      });
+    }
+  };
+
+  const handlePasteImport = () => {
+    const parsed = parseQuestionsJson(pasteText);
+    if (parsed.questions.length === 0) {
+      setShowSchema(true);
+      setStatusNotice({
+        kind: 'error',
+        title: t.pasteFailedTitle,
+        details: [t.jsonFormatReminder, ...parsed.errors.slice(0, 6)],
+      });
+      return;
+    }
+
+    const label = `Pasted JSON (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
+    const res = onImportQuestions(parsed.questions, label);
+    const details: string[] = [];
+    if (res.storageWarning) details.push(res.storageWarning);
+    if (parsed.errors.length > 0) {
+      details.push(...parsed.errors.slice(0, 5));
+    }
+
+    setStatusNotice({
+      kind: 'success',
+      title: t.mergedSuccess(res.added, res.updated),
+      details,
+    });
+    setPasteText('');
+  };
+
+  const handleCopySchema = async () => {
+    try {
+      await navigator.clipboard.writeText(SAMPLE_SCHEMA_JSON);
+      setCopiedSchema(true);
+      setTimeout(() => setCopiedSchema(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleCopyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(HINT_AUTHORING_PROMPT);
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleCommunitySelect = async (
+    item: CommunityPoolMeta,
+    action: 'load' | 'merge'
+  ) => {
+    setBusyCommunityId(item.id);
+    try {
+      const resolvedFile = item.file.startsWith('http')
+        ? item.file
+        : `${import.meta.env.BASE_URL}${item.file.replace(/^\/+/, '')}`;
+      const res = await fetch(resolvedFile);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const parsed = parseQuestionsJson(text);
+      if (parsed.questions.length === 0) {
+        setStatusNotice({
+          kind: 'error',
+          title: t.communityFetchError,
+          details: parsed.errors.slice(0, 4),
+        });
+        return;
+      }
+      if (action === 'load') {
+        const resLoad = onLoadDeck(parsed.questions, item.name, true);
+        setStatusNotice({
+          kind: 'success',
+          title: t.loadedPoolSuccess(item.name, parsed.questions.length),
+          details: resLoad.storageWarning ? [resLoad.storageWarning] : [],
+        });
+      } else {
+        const resMerge = onImportQuestions(parsed.questions, item.name, true);
+        setStatusNotice({
+          kind: 'success',
+          title: t.mergedSuccess(resMerge.added, resMerge.updated),
+          details: resMerge.storageWarning ? [resMerge.storageWarning] : [],
+        });
+      }
+    } catch {
+      setStatusNotice({
+        kind: 'error',
+        title: t.communityFetchError,
+        details: [],
+      });
+    } finally {
+      setBusyCommunityId(null);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void handleFiles(e.dataTransfer.files);
+    }
+  };
+
+  const panelContent = (
+    <div className="flex flex-col">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-4 border-b border-[#1B2434] px-6 py-4">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-[#F8FAFC]">
+            {pool.length === 0 ? t.loadPoolTitle : t.managePoolTitle}
+          </h2>
+          <p className="mt-0.5 text-xs text-[#94A3B8]">
+            {t.poolSubtitle}
+          </p>
+          <p className="mt-1.5 text-xs text-[#94A3B8]">
+            {t.needJsonPrefix}{' '}
+            <a
+              href={`${import.meta.env.BASE_URL}README/`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-mono font-medium text-[#38BDF8] underline decoration-[#38BDF8]/40 underline-offset-2 transition-colors hover:text-[#7DD3FC]"
+            >
+              JSON Authoring Guide
+            </a>{' '}
+            {t.needJsonSuffix}
+          </p>
+        </div>
+        {pool.length > 0 && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="shrink-0 rounded-md bg-[#E2E8F0] px-3.5 py-1.5 text-xs font-semibold text-[#0B0F17] transition-colors hover:bg-[#F8FAFC]"
+          >
+            {t.resumeQuiz}
+          </button>
+        )}
+      </div>
+
+      {/* Body */}
+      <div className="space-y-5 px-6 py-5">
+        {/* Storage quota warning banner (non-blocking) */}
+        {storageWarning && (
+          <div className="flex items-start gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3.5 py-2.5 text-xs text-[#FDE68A]">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="leading-relaxed">{storageWarning}</span>
+          </div>
+        )}
+
+        {/* Input Method Tabs */}
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#1B2434] bg-[#090D15] p-1 sm:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => setActiveTab('community')}
+            className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'community'
+                ? 'bg-[#172133] text-[#F8FAFC]'
+                : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+            }`}
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>{t.tabCommunity}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('saved')}
+            className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'saved'
+                ? 'bg-[#172133] text-[#F8FAFC]'
+                : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+            }`}
+          >
+            <Bookmark className="h-3.5 w-3.5" />
+            <span>{t.tabSaved(savedDecks.length)}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('upload')}
+            className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'upload'
+                ? 'bg-[#172133] text-[#F8FAFC]'
+                : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+            }`}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>{t.tabUpload}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('paste')}
+            className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'paste'
+                ? 'bg-[#172133] text-[#F8FAFC]'
+                : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+            }`}
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" />
+            <span>{t.tabPaste}</span>
+          </button>
+        </div>
+
+        {/* Active Tab Content */}
+        {activeTab === 'community' ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-[#94A3B8]">{t.communitySubtitle}</p>
+              <button
+                type="button"
+                disabled
+                className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#0F1522] px-2.5 py-1 text-[11px] font-medium text-[#64748B]"
+                title={t.communityUploadSoon}
+              >
+                <Upload className="h-3 w-3" />
+                <span>{t.communityUploadSoon}</span>
+              </button>
+            </div>
+
+            {communityLoading ? (
+              <div className="rounded-lg border border-[#1B2434] bg-[#090D15] px-4 py-6 text-center text-xs text-[#64748B]">
+                {t.communityLoading}
+              </div>
+            ) : communityPools.length === 0 ? (
+              <div className="rounded-lg border border-[#1B2434] bg-[#090D15] px-4 py-6 text-center text-xs text-[#64748B]">
+                {t.communityEmpty}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {communityPools.map((item) => {
+                  const diff = getDifficultyBadge(item.eloAvg, t);
+                  return (
+                  <div
+                    key={item.id}
+                    title={`${t.topicsHoverLabel} ${item.topics.join(', ')}`}
+                    className="group relative rounded-lg border border-[#1E293B] bg-[#090D15] p-3.5 transition-colors hover:border-[#38BDF8]/50"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-display text-sm font-semibold text-[#F8FAFC]">
+                            {item.name}
+                          </span>
+                          <span className="rounded bg-[#112238] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#7DD3FC]">
+                            {t.questionsShort(item.questionCount)}
+                          </span>
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${diff.classes}`}
+                          >
+                            {diff.label}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-[#94A3B8]">{item.author}</p>
+                        {/* Topics revealed smoothly on hover */}
+                        <div className="mt-2 hidden flex-wrap gap-1 group-hover:flex">
+                          {item.topics.map((tp) => (
+                            <span
+                              key={tp}
+                              className="rounded border border-[#1E293B] bg-[#111827] px-1.5 py-0.5 text-[10px] text-[#CBD5E1]"
+                            >
+                              {tp}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busyCommunityId === item.id}
+                          onClick={() => void handleCommunitySelect(item, 'load')}
+                          className="rounded-md bg-[#38BDF8] px-3 py-1.5 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC] disabled:opacity-50"
+                        >
+                          {t.loadDeckBtn}
+                        </button>
+                        {pool.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busyCommunityId === item.id}
+                            onClick={() => void handleCommunitySelect(item, 'merge')}
+                            className="rounded-md border border-[#243247] bg-[#111827] px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#F8FAFC] disabled:opacity-50"
+                          >
+                            {t.mergeDeckBtn}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : activeTab === 'saved' ? (
+          <div className="space-y-3">
+            <p className="text-xs text-[#94A3B8]">{t.savedSubtitle}</p>
+            {savedDecks.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[#243247] bg-[#090D15] px-4 py-6 text-center text-xs text-[#64748B]">
+                {t.savedEmpty}
+              </div>
+            ) : (
+              <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {savedDecks.map((deck) => {
+                  const stats = summarizeQuestions(deck.questions);
+                  const diff = getDifficultyBadge(stats.eloAvg, t);
+                  const isActive = activeDeckId === deck.id;
+                  return (
+                    <div
+                      key={deck.id}
+                      title={`${t.topicsHoverLabel} ${stats.topics.join(', ')}`}
+                      className={`group rounded-lg border bg-[#090D15] p-3 transition-colors ${
+                        isActive
+                          ? 'border-[#10B981]/50'
+                          : 'border-[#1E293B] hover:border-[#38BDF8]/50'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate font-display text-sm font-semibold text-[#F8FAFC]">
+                              {deck.name}
+                            </span>
+                            {isActive && (
+                              <span className="rounded bg-[#0B2620] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#34D399]">
+                                {t.activeBadge}
+                              </span>
+                            )}
+                            <span className="rounded bg-[#112238] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#7DD3FC]">
+                              {t.questionsShort(deck.questions.length)}
+                            </span>
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${diff.classes}`}
+                            >
+                              {diff.label}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 hidden flex-wrap gap-1 group-hover:flex">
+                            {stats.topics.map((tp) => (
+                              <span
+                                key={tp}
+                                className="rounded border border-[#1E293B] bg-[#111827] px-1.5 py-0.5 text-[10px] text-[#CBD5E1]"
+                              >
+                                {tp}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = onLoadDeck(deck.questions, deck.name, false, deck.id);
+                              setStatusNotice({
+                                kind: 'success',
+                                title: t.loadedPoolSuccess(deck.name, deck.questions.length),
+                                details: res.storageWarning ? [res.storageWarning] : [],
+                              });
+                            }}
+                            className="rounded-md bg-[#38BDF8] px-2.5 py-1 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC]"
+                          >
+                            {t.loadDeckBtn}
+                          </button>
+                          {pool.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = onImportQuestions(deck.questions, deck.name, false);
+                                setStatusNotice({
+                                  kind: 'success',
+                                  title: t.mergedSuccess(res.added, res.updated),
+                                  details: res.storageWarning ? [res.storageWarning] : [],
+                                });
+                              }}
+                              className="rounded-md border border-[#243247] bg-[#111827] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#F8FAFC]"
+                            >
+                              {t.mergeDeckBtn}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onDeleteSavedDeck(deck.id)}
+                            className="rounded-md p-1 text-[#64748B] transition-colors hover:bg-[#231016] hover:text-[#F87171]"
+                            aria-label={`Delete ${deck.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : activeTab === 'upload' ? (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+            className={`rounded-lg border border-dashed px-6 py-8 text-center transition-colors ${
+              isDragging
+                ? 'border-[#38BDF8] bg-[#38BDF8]/10'
+                : 'border-[#29384F] bg-[#090D15] hover:border-[#3B5070]'
+            }`}
+          >
+            <FileJson className="mx-auto h-7 w-7 text-[#38BDF8]" />
+            <p className="mt-3 font-display text-sm font-semibold text-[#F8FAFC]">
+              {t.dropTitle}
+            </p>
+            <p className="mt-1 text-xs text-[#94A3B8]">
+              {t.dropSubtitle}
+            </p>
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC]"
+              >
+                {t.chooseFilesBtn}
+              </button>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) void handleFiles(e.target.files);
+              }}
+            />
+          </div>
+        ) : (
+          /* Paste Raw JSON Panel */
+          <div className="space-y-3">
+            <textarea
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              rows={8}
+              spellCheck={false}
+              placeholder={t.pastePlaceholder}
+              className="w-full rounded-lg border border-[#243247] bg-[#080C14] p-3 font-mono text-xs leading-relaxed text-[#E2E8F0] placeholder-[#475569] focus:border-[#38BDF8] focus:outline-none"
+            />
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11px] text-[#64748B]">
+                {t.pasteHint}
+              </span>
+              <button
+                type="button"
+                disabled={pasteText.trim().length === 0}
+                onClick={handlePasteImport}
+                className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC] disabled:cursor-not-allowed disabled:bg-[#1E293B] disabled:text-[#64748B]"
+              >
+                {t.mergeBtn}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Import Feedback Banner */}
+        {statusNotice && (
+          <div
+            className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+              statusNotice.kind === 'success'
+                ? 'border-[#10B981]/40 bg-[#0A1F1B] text-[#6EE7B7]'
+                : 'border-[#EF4444]/40 bg-[#231016] text-[#FCA5A5]'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              {statusNotice.kind === 'success' ? (
+                <Check className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{statusNotice.title}</span>
+            </div>
+            {statusNotice.details.length > 0 && (
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[11px] text-[#CBD5E1]">
+                {statusNotice.details.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible JSON Schema Reference */}
+        <div className="rounded-lg border border-[#1B2434] bg-[#090D15]">
+          <div className="flex items-center justify-between px-3.5 py-2">
+            <button
+              type="button"
+              onClick={() => setShowSchema((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#E2E8F0]"
+            >
+              <Code2 className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <span>{showSchema ? t.hideSchema : t.viewSchema}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopySchema()}
+              className="inline-flex items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+            >
+              {copiedSchema ? (
+                <>
+                  <Check className="h-3 w-3 text-[#34D399]" />
+                  <span className="text-[#34D399]">{t.copied}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" />
+                  <span>{t.copyExample}</span>
+                </>
+              )}
+            </button>
+          </div>
+          {showSchema && (
+            <pre className="overflow-x-auto border-t border-[#1B2434] p-3.5 font-mono text-[11.5px] leading-5 text-[#CBD5E1]">
+              {SAMPLE_SCHEMA_JSON}
+            </pre>
+          )}
+        </div>
+
+        {/* Copyable AI Authoring Prompt (hints + per-option trap notes, zero API) */}
+        <div className="rounded-lg border border-[#1B2434] bg-[#090D15]">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2">
+            <button
+              type="button"
+              onClick={() => setShowPrompt((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#E2E8F0]"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#7DD3FC]" />
+              <span>{t.aiPromptHeading}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyPrompt()}
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+            >
+              {copiedPrompt ? (
+                <>
+                  <Check className="h-3 w-3 text-[#34D399]" />
+                  <span className="text-[#34D399]">{t.copied}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" />
+                  <span>{t.copyPrompt}</span>
+                </>
+              )}
+            </button>
+          </div>
+          {showPrompt && (
+            <div className="border-t border-[#1B2434] p-3.5">
+              <p className="mb-2.5 text-[11px] leading-relaxed text-[#94A3B8]">
+                {t.aiPromptDesc}
+              </p>
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-[#1B2434] bg-[#070B12] p-3 font-mono text-[11px] leading-5 text-[#CBD5E1]">
+                {HINT_AUTHORING_PROMPT}
+              </pre>
+            </div>
+          )}
+        </div>
+
+        {/* Active Pool Breakdown & Management Controls */}
+        {pool.length > 0 && (
+          <div className="space-y-4 border-t border-[#1B2434] pt-4">
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+                  {t.activePoolHeading(pool.length, topicBreakdown.length)}
+                </span>
+                {sources.length > 0 && (
+                  <span className="font-mono text-[11px] text-[#64748B]">
+                    {t.importsMerged(sources.length)}
+                  </span>
+                )}
+              </div>
+
+              <div className="max-h-48 overflow-y-auto rounded-lg border border-[#1B2434] bg-[#090D15]">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#1B2434] text-[11px] text-[#64748B]">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">{t.colTopic}</th>
+                      <th className="px-2 py-2 text-right font-medium">{t.colQs}</th>
+                      <th className="px-2 py-2 text-right font-medium">{t.colConcepts}</th>
+                      <th className="px-2 py-2 text-right font-medium">{t.colUnseen}</th>
+                      <th className="px-3 py-2 text-right font-medium">{t.colDifficulty}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#141C2B] font-mono tabular-nums">
+                    {topicBreakdown.map((row) => {
+                      const diff = getDifficultyBadge(row.elo, t);
+                      return (
+                        <tr key={row.topic} className="text-[#CBD5E1]">
+                          <td className="px-3 py-1.5 font-sans font-medium text-[#E2E8F0]">
+                            {row.topic}
+                          </td>
+                          <td className="px-2 py-1.5 text-right">{row.total}</td>
+                          <td className="px-2 py-1.5 text-right text-[#94A3B8]">{row.concepts}</td>
+                          <td className="px-2 py-1.5 text-right text-[#7DD3FC]">{row.unseen}</td>
+                          <td className="px-3 py-1.5 text-right">
+                            <span className="inline-flex items-center justify-end gap-1.5">
+                              <span
+                                className={`rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold ${diff.classes}`}
+                              >
+                                {diff.label}
+                              </span>
+                              <span className="text-[10px] text-[#64748B]">{row.elo}</span>
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Clear Progress & Clear Pool Buttons (safe 2-click inline confirmation) */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {confirmAction === 'progress' ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2.5 py-1.5 text-xs">
+                    <span className="text-[#FDE68A]">{t.resetConfirmText}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearProgress();
+                        setConfirmAction(null);
+                        setStatusNotice({
+                          kind: 'success',
+                          title: t.progressClearedMsg,
+                          details: [],
+                        });
+                      }}
+                      className="rounded bg-[#F59E0B] px-2 py-0.5 font-semibold text-[#0B0F17] hover:bg-[#FBBF24]"
+                    >
+                      {t.confirm}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      className="px-1 text-[#94A3B8] hover:text-[#F8FAFC]"
+                    >
+                      {t.cancel}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction('progress')}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#243247] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#F59E0B]/50 hover:text-[#FDE68A]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>{t.clearProgress}</span>
+                  </button>
+                )}
+
+                {confirmAction === 'pool' ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-md border border-[#EF4444]/50 bg-[#EF4444]/10 px-2.5 py-1.5 text-xs">
+                    <span className="text-[#FCA5A5]">{t.deletePoolConfirmText}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearPool();
+                        setConfirmAction(null);
+                        setStatusNotice(null);
+                      }}
+                      className="rounded bg-[#EF4444] px-2 py-0.5 font-semibold text-[#F8FAFC] hover:bg-[#F87171]"
+                    >
+                      {t.deleteBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      className="px-1 text-[#94A3B8] hover:text-[#F8FAFC]"
+                    >
+                      {t.cancel}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction('pool')}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#243247] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#EF4444]/50 hover:text-[#FCA5A5]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{t.clearPool}</span>
+                  </button>
+                )}
+              </div>
+
+              {mode === 'modal' && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-md bg-[#E2E8F0] px-4 py-1.5 text-xs font-semibold text-[#0B0F17] transition-colors hover:bg-[#F8FAFC]"
+                >
+                  {t.resumeQuiz}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  if (mode === 'inline') {
+    return (
+      <div className="mx-auto w-full max-w-2xl rounded-xl border border-[#1B2434] bg-[#0D131F] shadow-xl">
+        {panelContent}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Question Pool Manager"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#1E293B] bg-[#0D131F] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {panelContent}
+      </div>
+    </div>
+  );
+}
