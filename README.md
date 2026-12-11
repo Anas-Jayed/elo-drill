@@ -32,7 +32,9 @@ ELO Drill splits the problem in two:
 - **Forgiving JSON parser (`src/engine/poolParser.ts`)**: Strips markdown fences, fixes trailing commas, and repairs broken LLM backslash escapes (`\d+`, `\alpha`, Windows paths).
 - **JSON-native hints & trap explanations**: Optional `hint` and `optionExplanations` fields work completely offline.
 - **Weak/strong topic analytics & local history**: Saves up to 500 answers in `localStorage` with filtering and JSON export (plus `scripts/eval-real-history.ts` to evaluate exported sessions offline).
-- **Pool validator CLI (`scripts/validate-pool.ts`)**: Validates JSON pools, checks concept-twin coverage and ELO balance, detects duplicate IDs, repairs broken escapes (`--fix`), and verifies `public/community/index.json` metadata in CI.
+- **Pool validator & generator CLI (`scripts/validate-pool.ts`, `scripts/generate-pool.ts`)**:
+  - `validate-pool` checks JSON pools, concept-twin coverage, ELO balance, duplicate IDs, broken LLM escapes (`--fix`), and `public/community/index.json` metadata in CI.
+  - `generate-pool` chunks long lecture notes into ready-to-paste prompts, detects orphan concepts in an existing pool that still need a reworded twin, and optionally calls any OpenAI-compatible `/chat/completions` endpoint (Ollama, university-hosted models, or an official API via `LLM_API_KEY` env var) with automatic validation and a 1-pass schema self-repair loop.
 - **Seeded L2 CS pool**: Comes with a 182-question / 88-concept Software Engineering pool (`public/community/software-engineering-mcq.json`), EN/FR UI, and keyboard shortcuts (`1-4`, `Enter`, `S`, `A`, `H`, `Esc`).
 
 ---
@@ -85,6 +87,8 @@ npm run build                                                    # Static build 
 npm run benchmark                                                # Adaptive engine benchmark
 npm run validate-pool -- public/community/index.json --strict    # Validate community index & all listed pools
 npm run validate-pool -- path/to/pool.json --fix                 # Auto-repair broken escapes & format JSON
+npm run generate-pool -- notes.md --existing pool.json --lang fr # Chunk notes & build prompts (no API key needed)
+npm run generate-pool -- notes.md --api-url http://localhost:11434/v1 --model qwen2.5 --out out.json # Optional OpenAI-compatible API + validation loop
 ```
 
 ---
