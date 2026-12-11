@@ -1,22 +1,27 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { AnalyticsPanel } from './components/AnalyticsPanel';
+import { CourseMapPanel } from './components/CourseMapPanel';
 import { HistoryPanel } from './components/HistoryPanel';
-import {
-  PoolManagerModal,
-} from './components/PoolManagerModal';
+import { PoolManagerModal } from './components/PoolManagerModal';
 import { QuestionCard } from './components/QuestionCard';
+import {
+  SessionDebriefCard,
+  type SessionDebriefSummary,
+} from './components/SessionDebriefCard';
+import { SessionModeBar } from './components/SessionModeBar';
 import { TopEloBar } from './components/TopEloBar';
 import {
   applyAnswerToProgress,
   applySkipToProgress,
   createInitialProgress,
   extractTopics,
+  selectBoundedSessionQuestion,
   selectNextQuestion,
   syncProgressWithPool,
 } from './engine/eloEngine';
 import { resetNeuralModelToHumanPrior } from './engine/neuralPredictor';
-import { mergeQuestionPools } from './engine/poolParser';
+import { mergeQuestionPools, parseQuestionsJson } from './engine/poolParser';
 import {
   clearPersistedPool,
   clearPersistedProgress,
@@ -26,6 +31,7 @@ import {
   loadPersistedPool,
   loadPersistedProgress,
   loadSavedDecks,
+  migrateUserProgress,
   saveActiveDeckId,
   saveDeckProgress,
   savePersistedPool,
@@ -40,21 +46,57 @@ import {
   type Lang,
 } from './utils/i18n';
 import type {
+  CommunityPoolMeta,
   DifficultyMode,
   ImportedSourceMeta,
   PoolQuestion,
   QuestionTelemetry,
   RenderedQuestion,
   SavedDeck,
+  StudySessionMode,
   SubmissionFeedback,
   UserProgress,
 } from './types/quiz';
 
-type AppView = 'quiz' | 'pools' | 'analytics' | 'history';
+type AppView = 'quiz' | 'map' | 'pools' | 'analytics' | 'history';
+
+interface BoundedSessionTracker {
+  mode: StudySessionMode;
+  targetCount: number;
+  askedIds: string[];
+  results: boolean[];
+  eloDeltaSum: number;
+  fluentCount: number;
+  rescuedConcepts: number;
+  missedTopics: string[];
+  completedSummary: SessionDebriefSummary | null;
+}
+
+function createFreeSession(): BoundedSessionTracker {
+  return {
+    mode: 'free',
+    targetCount: 0,
+    askedIds: [],
+    results: [],
+    eloDeltaSum: 0,
+    fluentCount: 0,
+    rescuedConcepts: 0,
+    missedTopics: [],
+    completedSummary: null,
+  };
+}
+
+function targetCountForMode(mode: StudySessionMode, poolSize: number): number {
+  if (mode === 'sprint') return Math.min(10, Math.max(1, poolSize));
+  if (mode === 'code_blitz') return Math.min(5, Math.max(1, poolSize));
+  if (mode === 'exam_sim') return Math.min(20, Math.max(1, poolSize));
+  return 0;
+}
 
 function loadInitialState(): {
   pool: PoolQuestion[];
   sources: ImportedSourceMeta[];
+  chapterNotes?: Record<string, string[]>;
   savedDecks: SavedDeck[];
   activeDeckId: string | null;
   progress: UserProgress;
@@ -75,6 +117,7 @@ function loadInitialState(): {
         name: seedName,
         savedAt: Date.now(),
         questions: persistedPool.questions,
+        chapterNotes: persistedPool.chapterNotes,
       },
     ];
     activeDeckId = seedId;
@@ -97,6 +140,7 @@ function loadInitialState(): {
   return {
     pool: persistedPool.questions,
     sources: persistedPool.sources,
+    chapterNotes: persistedPool.chapterNotes,
     savedDecks,
     activeDeckId,
     progress,
@@ -109,6 +153,9 @@ export default function App() {
 
   const [pool, setPool] = useState<PoolQuestion[]>(initial.pool);
   const [sources, setSources] = useState<ImportedSourceMeta[]>(initial.sources);
+  const [chapterNotes, setChapterNotes] = useState<Record<string, string[]> | undefined>(
+    initial.chapterNotes
+  );
   const [savedDecks, setSavedDecks] = useState<SavedDeck[]>(initial.savedDecks);
   const [activeDeckId, setActiveDeckId] = useState<string | null>(initial.activeDeckId);
   const [progress, setProgress] = useState<UserProgress>(initial.progress);
@@ -123,19 +170,22 @@ export default function App() {
   const [view, setView] = useState<AppView>(initial.pool.length === 0 ? 'pools' : 'quiz');
   const [lang, setLang] = useState<Lang>(() => loadPersistedLang());
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [session, setSession] = useState<BoundedSessionTracker>(() => createFreeSession());
 
-  // Whether the pool-provided hint was revealed for the current question
-  // instance (recorded into the telemetry snapshot at submit time).
   const [hintUsed, setHintUsed] = useState(false);
   const [lastTelemetry, setLastTelemetry] = useState<QuestionTelemetry | null>(null);
+  const deepLinkAttemptedRef = useRef(false);
 
   // Behavioral telemetry for the currently displayed question instance.
   const telemetry = useQuestionTelemetry(
     currentQuestion?.instanceKey ?? null,
-    view === 'quiz' && !submitted && pool.length > 0 && currentQuestion !== null
+    view === 'quiz' &&
+      !submitted &&
+      pool.length > 0 &&
+      currentQuestion !== null &&
+      session.completedSummary === null
   );
 
-  // A freshly served question instance always starts with an unopened hint.
   useEffect(() => {
     setHintUsed(false);
   }, [currentQuestion?.instanceKey]);
@@ -149,11 +199,13 @@ export default function App() {
   }, []);
 
   const t = UI_TEXT[lang];
-
   const topics = useMemo(() => extractTopics(pool), [pool]);
+  const hasCodeQuestions = useMemo(
+    () => pool.some((q) => Boolean(q.codeSnippet && q.codeSnippet.trim().length > 0)),
+    [pool]
+  );
 
-  // Persist progress whenever it changes (both global and per-deck!),
-  // surfacing storage quota errors as a non-blocking warning.
+  // Persist progress whenever it changes (both global and per-deck)
   useEffect(() => {
     if (pool.length > 0) {
       const globalRes = savePersistedProgress(progress);
@@ -166,18 +218,24 @@ export default function App() {
   }, [activeDeckId, pool.length, progress]);
 
   const upsertSavedDeck = useCallback(
-    (questions: PoolQuestion[], rawName: string): string => {
+    (
+      questions: PoolQuestion[],
+      rawName: string,
+      notes?: Record<string, string[]>
+    ): string => {
       const cleanName = rawName.replace(/\.json$/i, '').trim() || 'Saved Pool';
       const existing = savedDecks.find(
         (d) => d.name.toLowerCase() === cleanName.toLowerCase()
       );
       const deckId =
         existing?.id ?? `deck_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const mergedNotes = notes ?? existing?.chapterNotes;
       const entry: SavedDeck = {
         id: deckId,
         name: cleanName,
         savedAt: Date.now(),
         questions,
+        ...(mergedNotes ? { chapterNotes: mergedNotes } : {}),
       };
       const next = existing
         ? [entry, ...savedDecks.filter((d) => d.id !== existing.id)]
@@ -191,10 +249,19 @@ export default function App() {
   );
 
   const handleImportQuestions = useCallback(
-    (incoming: PoolQuestion[], sourceName: string, persistAsDeck = true) => {
+    (
+      incoming: PoolQuestion[],
+      sourceName: string,
+      persistAsDeck = true,
+      incomingNotes?: Record<string, string[]>
+    ) => {
+      const mergedNotes =
+        incomingNotes || chapterNotes
+          ? { ...(chapterNotes ?? {}), ...(incomingNotes ?? {}) }
+          : undefined;
       let deckId = activeDeckId;
       if (persistAsDeck) {
-        const savedId = upsertSavedDeck(incoming, sourceName);
+        const savedId = upsertSavedDeck(incoming, sourceName, mergedNotes);
         if (!deckId) {
           deckId = savedId;
           setActiveDeckId(deckId);
@@ -213,7 +280,11 @@ export default function App() {
       ];
 
       const syncedProgress = syncProgressWithPool(progress, merged);
-      const saveResult = savePersistedPool({ questions: merged, sources: nextSources });
+      const saveResult = savePersistedPool({
+        questions: merged,
+        sources: nextSources,
+        ...(mergedNotes ? { chapterNotes: mergedNotes } : {}),
+      });
       const progressRes = savePersistedProgress(syncedProgress);
       if (!progressRes.ok && progressRes.error) setStorageWarning(progressRes.error);
       if (deckId) {
@@ -223,6 +294,7 @@ export default function App() {
 
       setPool(merged);
       setSources(nextSources);
+      setChapterNotes(mergedNotes);
       setProgress(syncedProgress);
 
       if (!currentQuestion && merged.length > 0) {
@@ -237,6 +309,7 @@ export default function App() {
         setSubmitted(false);
         setFeedback(null);
         setLastTelemetry(null);
+        setSession(createFreeSession());
         setView('quiz');
       }
 
@@ -247,7 +320,7 @@ export default function App() {
           saveResult.ok && progressRes.ok ? undefined : (saveResult.error ?? progressRes.error),
       };
     },
-    [activeDeckId, currentQuestion, pool, progress, sources, upsertSavedDeck]
+    [activeDeckId, chapterNotes, currentQuestion, pool, progress, sources, upsertSavedDeck]
   );
 
   const handleLoadDeck = useCallback(
@@ -255,17 +328,17 @@ export default function App() {
       incoming: PoolQuestion[],
       deckName: string,
       persistAsDeck = false,
-      knownDeckId?: string
+      knownDeckId?: string,
+      incomingNotes?: Record<string, string[]>
     ) => {
-      // Save current deck's progress before switching away
       if (activeDeckId && pool.length > 0) {
         const res = saveDeckProgress(activeDeckId, progress);
         if (!res.ok && res.error) setStorageWarning(res.error);
       }
 
       const targetDeckId = persistAsDeck
-        ? upsertSavedDeck(incoming, deckName)
-        : (knownDeckId ?? upsertSavedDeck(incoming, deckName));
+        ? upsertSavedDeck(incoming, deckName, incomingNotes)
+        : (knownDeckId ?? upsertSavedDeck(incoming, deckName, incomingNotes));
 
       const nextSources: ImportedSourceMeta[] = [
         {
@@ -276,13 +349,16 @@ export default function App() {
         },
       ];
 
-      // Restore this deck's own saved progress if it exists, otherwise start fresh
       const restored = loadDeckProgress(targetDeckId);
       const nextProgress = restored
         ? syncProgressWithPool(restored, incoming)
         : createInitialProgress(extractTopics(incoming));
 
-      const saveResult = savePersistedPool({ questions: incoming, sources: nextSources });
+      const saveResult = savePersistedPool({
+        questions: incoming,
+        sources: nextSources,
+        ...(incomingNotes ? { chapterNotes: incomingNotes } : {}),
+      });
       const progressRes = savePersistedProgress(nextProgress);
       if (!progressRes.ok && progressRes.error) setStorageWarning(progressRes.error);
       const deckSaveRes = saveDeckProgress(targetDeckId, nextProgress);
@@ -292,8 +368,10 @@ export default function App() {
       setActiveDeckId(targetDeckId);
       setPool(incoming);
       setSources(nextSources);
+      setChapterNotes(incomingNotes);
       setProgress(nextProgress);
       setFocusTopic(null);
+      setSession(createFreeSession());
 
       const nextQ = selectNextQuestion(
         incoming,
@@ -318,6 +396,43 @@ export default function App() {
     },
     [activeDeckId, pool.length, progress, upsertSavedDeck]
   );
+
+  // Support deep links like ?pool=unistra-l2-c-systemes-fr to launch a community pool directly
+  useEffect(() => {
+    if (deepLinkAttemptedRef.current || typeof window === 'undefined') return;
+    deepLinkAttemptedRef.current = true;
+    const requestedPoolId = new URLSearchParams(window.location.search).get('pool')?.trim();
+    if (!requestedPoolId) return;
+
+    let cancelled = false;
+    fetch(`${import.meta.env.BASE_URL}community/index.json`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then(async (list: CommunityPoolMeta[]) => {
+        if (cancelled || !Array.isArray(list)) return;
+        const match = list.find((item) => item.id === requestedPoolId);
+        if (!match) return;
+        const fileUrl = match.file.startsWith('http')
+          ? match.file
+          : `${import.meta.env.BASE_URL}${match.file.replace(/^\/+/, '')}`;
+        const poolRes = await fetch(fileUrl);
+        if (!poolRes.ok || cancelled) return;
+        const parsed = parseQuestionsJson(await poolRes.text());
+        if (parsed.questions.length > 0 && !cancelled) {
+          if (match.lang === 'fr' || match.lang === 'en') {
+            setLang(match.lang);
+            savePersistedLang(match.lang);
+          }
+          handleLoadDeck(parsed.questions, match.name, true, undefined, parsed.chapterNotes);
+        }
+      })
+      .catch(() => {
+        // Ignore deep-link fetch errors and keep normal UI
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [handleLoadDeck]);
 
   const handleDeleteSavedDeck = useCallback(
     (deckId: string) => {
@@ -345,6 +460,7 @@ export default function App() {
     setProgress(freshProgress);
     setFocusTopic(null);
     setLastTelemetry(null);
+    setSession(createFreeSession());
 
     if (pool.length > 0) {
       const nextQ = selectNextQuestion(
@@ -366,6 +482,7 @@ export default function App() {
     if (activeDeckId) deleteDeckProgress(activeDeckId);
     setPool([]);
     setSources([]);
+    setChapterNotes(undefined);
     setActiveDeckId(null);
     saveActiveDeckId(null);
     setProgress(createInitialProgress([]));
@@ -375,22 +492,103 @@ export default function App() {
     setSubmitted(false);
     setFeedback(null);
     setLastTelemetry(null);
+    setSession(createFreeSession());
     setView('pools');
   }, [activeDeckId]);
 
+  const handleExportBackup = useCallback(() => {
+    try {
+      const payload = {
+        app: 'elo-drill',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        progress,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `elo-drill-backup-${new Date().toISOString().slice(0, 10)}.elo-backup.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore export errors
+    }
+  }, [progress]);
+
+  const handleImportBackup = useCallback(
+    (rawJson: string): boolean => {
+      try {
+        const parsed = JSON.parse(rawJson) as { progress?: Partial<UserProgress> } & Partial<UserProgress>;
+        const candidate = parsed.progress ?? parsed;
+        if (!candidate || typeof candidate !== 'object' || !candidate.topicStats) return false;
+        const restored = syncProgressWithPool(migrateUserProgress(candidate), pool);
+        setProgress(restored);
+        savePersistedProgress(restored);
+        if (activeDeckId) saveDeckProgress(activeDeckId, restored);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [activeDeckId, pool]
+  );
+
+  const handleStartSessionMode = useCallback(
+    (mode: StudySessionMode, customTargetCount?: number, overrideTopic?: string | null) => {
+      if (pool.length === 0) return;
+      const nextTopic = overrideTopic !== undefined ? overrideTopic : mode === 'exam_sim' ? null : focusTopic;
+      if (overrideTopic !== undefined || mode === 'exam_sim') {
+        setFocusTopic(nextTopic);
+      }
+
+      const targetCount =
+        customTargetCount ?? targetCountForMode(mode, pool.length);
+      const firstQ = selectBoundedSessionQuestion(pool, progress, mode, [], nextTopic);
+
+      setSession({
+        mode,
+        targetCount,
+        askedIds: firstQ ? [firstQ.source.id] : [],
+        results: [],
+        eloDeltaSum: 0,
+        fluentCount: 0,
+        rescuedConcepts: 0,
+        missedTopics: [],
+        completedSummary: null,
+      });
+      setCurrentQuestion(firstQ);
+      setSelectedIndices([]);
+      setSubmitted(false);
+      setFeedback(null);
+      setLastTelemetry(null);
+      setView('quiz');
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    },
+    [focusTopic, pool, progress]
+  );
+
+  // Fixed multi-select telemetry: clicking a 2nd/3rd required checkbox is NOT hesitation;
+  // only unchecking an already-chosen checkbox (or changing pick in single-select) counts.
   const handleSelectOption = useCallback(
     (index: number) => {
       if (!currentQuestion || submitted) return;
       if (currentQuestion.isMultiSelect) {
+        const isDeselect = selectedIndices.includes(index);
         setSelectedIndices((prev) =>
           prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index].sort()
         );
+        if (isDeselect) {
+          telemetry.recordSelectionChange();
+        }
       } else {
+        const isChange = selectedIndices.length > 0 && selectedIndices[0] !== index;
         setSelectedIndices([index]);
-      }
-      // Any selection after an existing pick counts as a selection change.
-      if (selectedIndices.length > 0) {
-        telemetry.recordSelectionChange();
+        if (isChange) {
+          telemetry.recordSelectionChange();
+        }
       }
     },
     [currentQuestion, selectedIndices, submitted, telemetry]
@@ -402,8 +600,6 @@ export default function App() {
 
   const handleSubmit = useCallback(() => {
     if (!currentQuestion || submitted || selectedIndices.length === 0) return;
-    // Fold the hint reveal into the behavioral snapshot so FSRS-5 can rate the
-    // answer as "scaffolded" instead of pure free recall.
     const telemetrySnapshot: QuestionTelemetry = {
       ...telemetry.getSnapshot(),
       hintUsed,
@@ -418,26 +614,75 @@ export default function App() {
     setProgress(nextProgress);
     setFeedback(result);
     setSubmitted(true);
-  }, [currentQuestion, hintUsed, progress, selectedIndices, submitted, telemetry]);
+
+    if (session.mode !== 'free') {
+      setSession((prev) => {
+        const nextResults = [...prev.results, result.isCorrect];
+        const nextMissed =
+          !result.isCorrect && !prev.missedTopics.includes(currentQuestion.source.topic)
+            ? [...prev.missedTopics, currentQuestion.source.topic]
+            : prev.missedTopics;
+        return {
+          ...prev,
+          results: nextResults,
+          eloDeltaSum: prev.eloDeltaSum + result.eloDelta,
+          fluentCount:
+            prev.fluentCount + (result.behavior?.state === 'mastered_fluent' ? 1 : 0),
+          rescuedConcepts: prev.rescuedConcepts + (result.breakthrough ? 1 : 0),
+          missedTopics: nextMissed,
+        };
+      });
+    }
+  }, [currentQuestion, hintUsed, progress, selectedIndices, session.mode, submitted, telemetry]);
 
   const handleNext = useCallback(() => {
     if (!submitted || pool.length === 0) return;
-    const nextQ = selectNextQuestion(
-      pool,
-      progress,
-      focusTopic,
-      progress.difficultyMode
-    );
+
+    if (session.mode !== 'free' && session.results.length >= session.targetCount) {
+      const completedMode = session.mode;
+      setSession((prev) => ({
+        ...prev,
+        completedSummary: {
+          mode: completedMode,
+          total: prev.results.length,
+          correct: prev.results.filter(Boolean).length,
+          eloDeltaSum: prev.eloDeltaSum,
+          fluentCount: prev.fluentCount,
+          rescuedConcepts: prev.rescuedConcepts,
+          missedTopics: prev.missedTopics,
+        },
+      }));
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
+    }
+
+    const nextQ =
+      session.mode === 'free'
+        ? selectNextQuestion(pool, progress, focusTopic, progress.difficultyMode)
+        : selectBoundedSessionQuestion(
+            pool,
+            progress,
+            session.mode,
+            session.askedIds,
+            focusTopic
+          );
+
+    if (session.mode !== 'free' && nextQ) {
+      setSession((prev) => ({
+        ...prev,
+        askedIds: [...prev.askedIds, nextQ.source.id],
+      }));
+    }
+
     setCurrentQuestion(nextQ);
     setSelectedIndices([]);
     setSubmitted(false);
     setFeedback(null);
     window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [focusTopic, pool, progress, submitted]);
+  }, [focusTopic, pool, progress, session, submitted]);
 
   const handleSkipFlag = useCallback(() => {
     if (!currentQuestion || pool.length === 0) return;
-
     if (submitted) {
       handleNext();
       return;
@@ -445,18 +690,22 @@ export default function App() {
 
     const nextProgress = applySkipToProgress(progress, currentQuestion);
     setProgress(nextProgress);
-    const replacement = selectNextQuestion(
-      pool,
-      nextProgress,
-      focusTopic,
-      nextProgress.difficultyMode
-    );
+    const replacement =
+      session.mode === 'free'
+        ? selectNextQuestion(pool, nextProgress, focusTopic, nextProgress.difficultyMode)
+        : selectBoundedSessionQuestion(
+            pool,
+            nextProgress,
+            session.mode,
+            [...session.askedIds, currentQuestion.source.id],
+            focusTopic
+          );
     setCurrentQuestion(replacement);
     setSelectedIndices([]);
     setSubmitted(false);
     setFeedback(null);
     window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [currentQuestion, focusTopic, handleNext, pool, progress, submitted]);
+  }, [currentQuestion, focusTopic, handleNext, pool, progress, session, submitted]);
 
   const handleToggleFocusTopic = useCallback(
     (topic: string) => {
@@ -486,6 +735,7 @@ export default function App() {
     (topic: string) => {
       if (pool.length === 0) return;
       setFocusTopic(topic);
+      setSession(createFreeSession());
       const nextQ = selectNextQuestion(pool, progress, topic, progress.difficultyMode);
       setCurrentQuestion(nextQ);
       setSelectedIndices([]);
@@ -498,6 +748,18 @@ export default function App() {
     [pool, progress]
   );
 
+  const handleStabilizeTopic = useCallback(
+    (topic: string) => {
+      handleStartSessionMode('sprint', 5, topic);
+    },
+    [handleStartSessionMode]
+  );
+
+  const handleOpenCourseMap = useCallback(() => {
+    setView((prev) => (prev === 'map' ? 'quiz' : 'map'));
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
+
   const handleOpenAnalytics = useCallback(() => {
     setView((prev) => (prev === 'analytics' ? 'quiz' : 'analytics'));
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -508,15 +770,11 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, []);
 
-  // Restore the pristine ASSISTments-09 human-prior neural weights (topic /
-  // concept mastery and answer history are preserved untouched).
   const handleResetNeuralModel = useCallback(() => {
     setProgress((prev) => ({ ...prev, neuralModel: resetNeuralModelToHumanPrior() }));
   }, []);
 
-  // Keyboard shortcuts: 1-4 select/toggle, Enter submit/advance, S skip,
-  // A analytics, H history, Escape back to quiz. Ignores form fields and
-  // modifier-key combinations.
+  // Keyboard shortcuts: 1-4 select, Enter submit/next, S skip, M map, A analytics, H history, Esc back
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (pool.length === 0) return;
@@ -539,6 +797,10 @@ export default function App() {
         setView('quiz');
         return;
       }
+      if (key === 'm' || key === 'M') {
+        handleOpenCourseMap();
+        return;
+      }
       if (key === 'a' || key === 'A') {
         handleOpenAnalytics();
         return;
@@ -548,8 +810,7 @@ export default function App() {
         return;
       }
 
-      // Quiz-only actions below
-      if (view !== 'quiz' || !currentQuestion) return;
+      if (view !== 'quiz' || !currentQuestion || session.completedSummary) return;
 
       if (key === 's' || key === 'S') {
         if (!submitted) {
@@ -578,19 +839,25 @@ export default function App() {
     currentQuestion,
     handleNext,
     handleOpenAnalytics,
+    handleOpenCourseMap,
     handleOpenHistory,
     handleSelectOption,
     handleSubmit,
     handleSkipFlag,
     pool.length,
+    session.completedSummary,
     submitted,
     view,
   ]);
 
   const effectiveView: AppView = pool.length === 0 ? 'pools' : view;
+  const parSeconds =
+    currentQuestion?.expectedTimeMs && session.mode === 'code_blitz'
+      ? Math.max(8, Math.round(currentQuestion.expectedTimeMs / 1000))
+      : null;
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#0B0F17] text-[#E6ECF5]">
+    <div className="flex min-h-screen flex-col text-[#E6ECF5]">
       <TopEloBar
         topics={topics}
         topicStats={progress.topicStats}
@@ -605,8 +872,10 @@ export default function App() {
         currentStreak={progress.currentStreak}
         difficultyMode={progress.difficultyMode}
         onSetDifficultyMode={handleSetDifficultyMode}
+        onOpenCourseMap={handleOpenCourseMap}
         onOpenAnalytics={handleOpenAnalytics}
         onOpenHistory={handleOpenHistory}
+        courseMapActive={effectiveView === 'map'}
         analyticsActive={effectiveView === 'analytics'}
         historyActive={effectiveView === 'history'}
         historyCount={progress.answerHistory.length}
@@ -615,7 +884,17 @@ export default function App() {
       />
 
       <main className="relative z-0 flex flex-1 flex-col px-4 py-6 sm:py-8">
-        {effectiveView === 'analytics' ? (
+        {effectiveView === 'map' ? (
+          <CourseMapPanel
+            pool={pool}
+            progress={progress}
+            chapterNotes={chapterNotes}
+            lang={lang}
+            onBack={() => setView('quiz')}
+            onDrillTopic={handleDrillTopic}
+            onStabilizeTopic={handleStabilizeTopic}
+          />
+        ) : effectiveView === 'analytics' ? (
           <AnalyticsPanel
             pool={pool}
             progress={progress}
@@ -647,12 +926,36 @@ export default function App() {
               onDeleteSavedDeck={handleDeleteSavedDeck}
               onClearProgress={handleClearProgress}
               onClearPool={handleClearPool}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
               lang={lang}
               storageWarning={storageWarning}
             />
           </div>
+        ) : session.completedSummary ? (
+          <div className="my-auto w-full">
+            <SessionDebriefCard
+              summary={session.completedSummary}
+              lang={lang}
+              onDrillMissedTopic={handleDrillTopic}
+              onRetrySession={() => handleStartSessionMode(session.completedSummary!.mode)}
+              onBackAdaptive={() => handleStartSessionMode('free')}
+            />
+          </div>
         ) : (
           <div className="my-auto w-full">
+            <SessionModeBar
+              session={{
+                mode: session.mode,
+                targetCount: session.targetCount,
+                results: session.results,
+                liveSeconds: telemetry.liveActiveSeconds,
+                parSeconds,
+              }}
+              hasCodeQuestions={hasCodeQuestions}
+              onSelectMode={(m) => handleStartSessionMode(m)}
+              lang={lang}
+            />
             <QuestionCard
               rendered={currentQuestion}
               questionNumber={Math.max(
@@ -672,6 +975,7 @@ export default function App() {
               onOptionHoverEnd={telemetry.onOptionHoverEnd}
               telemetry={lastTelemetry}
               onHintRevealed={handleHintRevealed}
+              hintsDisabled={session.mode === 'exam_sim'}
             />
           </div>
         )}

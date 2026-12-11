@@ -66,6 +66,8 @@ export interface QuestionTelemetry {
   idleMs: number;
   /** Whether the student revealed/used the question hint (optional) */
   hintUsed?: boolean;
+  /** Pointer type detected on the client so touch devices aren't penalized for 0 hovers */
+  inputMode?: 'mouse' | 'touch';
 }
 
 export interface BehavioralAnalysis {
@@ -241,6 +243,7 @@ export interface UserProgress {
 export interface PersistedPool {
   questions: PoolQuestion[];
   sources: ImportedSourceMeta[];
+  chapterNotes?: Record<string, string[]>;
 }
 
 export interface SavedDeck {
@@ -248,6 +251,7 @@ export interface SavedDeck {
   name: string;
   savedAt: number;
   questions: PoolQuestion[];
+  chapterNotes?: Record<string, string[]>;
 }
 
 export interface CommunityPoolMeta {
@@ -261,6 +265,28 @@ export interface CommunityPoolMeta {
   eloMax: number;
   eloAvg: number;
   topics: string[];
+  lang?: 'fr' | 'en';
+  level?: string;
+  university?: string;
+  hintCoveragePct?: number;
+}
+
+export type StudySessionMode = 'free' | 'sprint' | 'code_blitz' | 'exam_sim';
+
+export interface ChapterOverview {
+  topic: string;
+  totalQuestions: number;
+  seenQuestions: number;
+  totalConcepts: number;
+  seenConcepts: number;
+  masteredConcepts: number;
+  elo: number;
+  masteryPct: number;
+  avgRetrievability: number;
+  minRetrievability: number;
+  needsStabilization: boolean;
+  dueConceptCount: number;
+  tier: 'new' | 'learning' | 'ready' | 'mastered';
 }
 
 export interface SubmissionFeedback {
@@ -276,6 +302,8 @@ export interface SubmissionFeedback {
   /** Concept mastery on a 0..100 scale */
   conceptMastery?: number;
   difficultyTier?: DifficultyTier;
+  /** Populated when the student nails a retry twin or overcomes a previously missed concept */
+  breakthrough?: { previousMastery: number; newMastery: number } | null;
 }
 
 export const INITIAL_TOPIC_ELO = 1000;

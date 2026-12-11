@@ -9,6 +9,13 @@ export function loadPersistedLang(): Lang {
   } catch {
     // Ignore storage errors
   }
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.language === 'string' &&
+    navigator.language.toLowerCase().startsWith('fr')
+  ) {
+    return 'fr';
+  }
   return 'en';
 }
 
@@ -89,9 +96,12 @@ export const UI_TEXT = {
     importFailedTitle: 'No valid questions imported.',
     pasteFailedTitle: 'Could not import pasted JSON.',
     jsonFormatReminder:
-      'Double-check that you copied the entire JSON array from [ to ] without cut-off lines, and that every question has 4 options and valid correctIndices (0–3). Click "View expected JSON schema" below or check jayed.tech/README.',
-    communitySubtitle: 'Ready-to-play pools shared by students. Hover a pool to preview its topics.',
-    communityUploadSoon: 'Upload to Community (Coming Soon)',
+      'Double-check that you copied the entire JSON array from [ to ] without cut-off lines, and that every question has 4 options and valid correctIndices (0–3). Click "View expected JSON schema" below or open the JSON Guide.',
+    communitySubtitle: 'Ready-to-play open-source pools shared by students — 100% local, no login.',
+    communityUploadSoon: 'Submit a Pool (GitHub)',
+    heroPitch: 'Adaptive active recall powered by FSRS-5, 3PL-IRT, distraction-aware telemetry, and open JSON pools — 100% local in your browser.',
+    guideLinkLabel: 'JSON Authoring Guide',
+    tryNowBtn: 'Try now',
     communityLoading: 'Loading community pools...',
     communityEmpty: 'No community pools available right now.',
     communityFetchError: 'Could not load community pool.',
@@ -202,8 +212,47 @@ export const UI_TEXT = {
     kbdHintAnalytics: 'Analytics',
     kbdHintHistory: 'History',
     // --- Phase 3: Misc ---
-    streakBadge: (n: number) => `${n} streak`,
+    streakBadge: (n: number) => `${n} focus chain`,
     colDifficulty: 'Difficulty',
+    // --- Course Map, Bounded Sessions & Breakthroughs ---
+    tabCourseMap: 'Course Map',
+    courseMapTitle: 'Course Map & FSRS Memory Shields',
+    courseMapSubtitle: 'Track chapter mastery and catch decaying concepts before they fade.',
+    tierNew: 'New',
+    tierLearning: 'In Progress',
+    tierReady: 'Exam-Ready',
+    tierMastered: 'Mastered',
+    memoryShieldOk: (pct: number) => `Memory shield ${pct}%`,
+    memoryShieldDecay: (n: number) => `${n} concept${n === 1 ? '' : 's'} fading`,
+    stabilizeBtn: (n: number) => `Stabilize ${n} (~2 min)`,
+    ficheExpressToggle: '60s Recap',
+    sessionFree: 'Adaptive',
+    sessionSprint: 'Sprint 10',
+    sessionCodeBlitz: 'Code Blitz',
+    sessionExamSim: 'Mock /20',
+    sessionProgress: (cur: number, total: number) => `${cur} / ${total}`,
+    parTimeLabel: (secs: number) => `Par ${secs}s`,
+    debriefTitleSprint: 'Sprint Complete',
+    debriefTitleCode: 'Code Blitz Complete',
+    debriefTitleExam: 'Mock Exam Results',
+    debriefGradeLabel: 'Estimated Grade',
+    debriefFocusLabel: 'Focus Quality',
+    debriefEloDelta: 'Net Elo',
+    debriefRescued: 'Concepts Rescued',
+    debriefDrillMissed: 'Drill Missed Topics',
+    debriefBackAdaptive: 'Back to Adaptive Mode',
+    debriefRetrySession: 'Run Another Session',
+    breakthroughBadge: (from: number, to: number) => `Breakthrough · ${from}% → ${to}%`,
+    telemetryLine: (secs: number, hovers: number, predPct: number, isTouch: boolean) =>
+      isTouch
+        ? `${secs}s · touch · ${predPct}% pred`
+        : `${secs}s · ${hovers} ${hovers === 1 ? 'hover' : 'hovers'} · ${predPct}% pred`,
+    adaptingStatus: (n: number, max: number) => `Adapting (${n}/${max})`,
+    personalizedStatus: 'Personalized',
+    exportBackupBtn: 'Backup Progress',
+    importBackupBtn: 'Restore Backup',
+    backupRestoredMsg: 'Progress restored from backup file.',
+    backupInvalidMsg: 'Could not restore backup — invalid JSON file.',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -273,9 +322,12 @@ export const UI_TEXT = {
     importFailedTitle: 'Aucune question valide importée.',
     pasteFailedTitle: 'Impossible d’importer le JSON collé.',
     jsonFormatReminder:
-      'Vérifiez que vous avez bien copié tout le tableau JSON de [ à ] sans ligne coupée, et que chaque question possède 4 options et des correctIndices valides (0–3). Cliquez sur « Voir le schéma JSON attendu » ci-dessous ou consultez jayed.tech/README.',
-    communitySubtitle: 'Banques prêtes à l’emploi partagées par des étudiants. Survolez une banque pour voir ses thèmes.',
-    communityUploadSoon: 'Partager une banque (Bientôt disponible)',
+      'Vérifiez que vous avez bien copié tout le tableau JSON de [ à ] sans ligne coupée, et que chaque question possède 4 options et des correctIndices valides (0–3). Cliquez sur « Voir le schéma JSON attendu » ci-dessous ou ouvrez le Guide JSON.',
+    communitySubtitle: 'Banques open-source prêtes à jouer partagées par des étudiants — 100 % local, sans compte.',
+    communityUploadSoon: 'Proposer un pool (GitHub)',
+    heroPitch: 'Révisions adaptatives par FSRS-5, 3PL-IRT, détection distraction/difficulté et pools JSON ouverts — 100 % local dans le navigateur.',
+    guideLinkLabel: 'Guide JSON',
+    tryNowBtn: 'Essayer',
     communityLoading: 'Chargement des banques communautaires...',
     communityEmpty: 'Aucune banque communautaire disponible pour le moment.',
     communityFetchError: 'Impossible de charger la banque communautaire.',
@@ -386,7 +438,46 @@ export const UI_TEXT = {
     kbdHintAnalytics: 'Analytique',
     kbdHintHistory: 'Historique',
     // --- Phase 3: Misc ---
-    streakBadge: (n: number) => `Série de ${n}`,
+    streakBadge: (n: number) => `Série focus ${n}`,
     colDifficulty: 'Difficulté',
+    // --- Parcours de cours, modes bornés et Déclic ---
+    tabCourseMap: 'Parcours',
+    courseMapTitle: 'Parcours de cours & Boucliers FSRS-5',
+    courseMapSubtitle: 'Suivez votre maîtrise par chapitre et stabilisez les notions avant qu’elles ne s’oublient.',
+    tierNew: 'Nouveau',
+    tierLearning: 'En cours',
+    tierReady: 'Prêt',
+    tierMastered: 'Maîtrisé',
+    memoryShieldOk: (pct: number) => `Mémoire ${pct}%`,
+    memoryShieldDecay: (n: number) => `${n} notion${n === 1 ? '' : 's'} à stabiliser`,
+    stabilizeBtn: (n: number) => `Stabiliser ${n} (~2 min)`,
+    ficheExpressToggle: 'Fiche 60s',
+    sessionFree: 'Adaptatif',
+    sessionSprint: 'Sprint 10',
+    sessionCodeBlitz: 'Défi Code',
+    sessionExamSim: 'Partiel /20',
+    sessionProgress: (cur: number, total: number) => `${cur} / ${total}`,
+    parTimeLabel: (secs: number) => `Par ${secs}s`,
+    debriefTitleSprint: 'Sprint terminé',
+    debriefTitleCode: 'Défi Code terminé',
+    debriefTitleExam: 'Résultat du Partiel Blanc',
+    debriefGradeLabel: 'Note estimée',
+    debriefFocusLabel: 'Qualité de focus',
+    debriefEloDelta: 'Delta Elo',
+    debriefRescued: 'Notions sauvées',
+    debriefDrillMissed: 'Réviser les thèmes ratés',
+    debriefBackAdaptive: 'Retour au mode adaptatif',
+    debriefRetrySession: 'Relancer une session',
+    breakthroughBadge: (from: number, to: number) => `Déclic · ${from}% → ${to}%`,
+    telemetryLine: (secs: number, hovers: number, predPct: number, isTouch: boolean) =>
+      isTouch
+        ? `${secs}s · tactile · ${predPct}% préd`
+        : `${secs}s · ${hovers} survol${hovers === 1 ? '' : 's'} · ${predPct}% préd`,
+    adaptingStatus: (n: number, max: number) => `Adaptation (${n}/${max})`,
+    personalizedStatus: 'Personnalisé',
+    exportBackupBtn: 'Sauvegarder',
+    importBackupBtn: 'Restaurer',
+    backupRestoredMsg: 'Progression restaurée depuis le fichier de sauvegarde.',
+    backupInvalidMsg: 'Impossible de restaurer : fichier JSON invalide.',
   },
 } as const;

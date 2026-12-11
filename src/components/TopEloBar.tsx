@@ -5,8 +5,10 @@ import {
   Database,
   Flame,
   History,
+  Map as MapIcon,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
 import {
   INITIAL_TOPIC_ELO,
@@ -32,8 +34,10 @@ interface TopEloBarProps {
   onSetDifficultyMode: (mode: DifficultyMode) => void;
   onOpenAnalytics: () => void;
   onOpenHistory: () => void;
+  onOpenCourseMap: () => void;
   analyticsActive: boolean;
   historyActive: boolean;
+  courseMapActive: boolean;
   historyCount: number;
   lang: Lang;
   onToggleLang: () => void;
@@ -88,8 +92,10 @@ export function TopEloBar({
   onSetDifficultyMode,
   onOpenAnalytics,
   onOpenHistory,
+  onOpenCourseMap,
   analyticsActive,
   historyActive,
+  courseMapActive,
   historyCount,
   lang,
   onToggleLang,
@@ -133,10 +139,11 @@ export function TopEloBar({
             <button
               type="button"
               onClick={onOpenPoolModal}
-              className="font-display text-sm font-bold tracking-tight text-[#F8FAFC] transition-colors hover:text-[#38BDF8]"
+              className="inline-flex items-center gap-1.5 font-display text-sm font-bold tracking-tight text-[#F8FAFC] transition-colors hover:text-[#38BDF8]"
               title={t.poolImport}
             >
-              EXAMMASTER
+              <span className="h-2 w-2 rounded-full bg-[#38BDF8] shadow-[0_0_8px_rgba(56,189,248,0.75)]" />
+              <span>ELO DRILL</span>
             </button>
             <span className="h-3.5 w-px bg-[#1E293B]" aria-hidden="true" />
             <span className="font-mono text-xs text-[#94A3B8] tabular-nums">
@@ -153,13 +160,17 @@ export function TopEloBar({
               </span>
             )}
             {currentStreak >= 2 && (
-              <span
-                className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#FBBF24] tabular-nums"
+              <motion.span
+                key={currentStreak}
+                initial={{ scale: 0.85, opacity: 0.7 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ type: 'spring', stiffness: 450, damping: 22 }}
+                className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#FBBF24] tabular-nums shadow-[0_0_12px_rgba(245,158,11,0.15)]"
                 title={t.streakBadge(currentStreak)}
               >
                 <Flame className="h-3 w-3" />
                 {currentStreak}
-              </span>
+              </motion.span>
             )}
             {focusTopic && (
               <button
@@ -201,8 +212,25 @@ export function TopEloBar({
             )}
           </div>
 
-          {/* Right: Analytics + History + Topics + Pools + Lang */}
+          {/* Right: Course Map + Analytics + History + Topics + Pools + Lang */}
           <div className="flex flex-wrap items-center gap-2">
+            {poolSize > 0 && (
+              <button
+                type="button"
+                onClick={onOpenCourseMap}
+                aria-pressed={courseMapActive}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  courseMapActive
+                    ? 'border-[#38BDF8]/50 bg-[#38BDF8]/10 text-[#7DD3FC]'
+                    : 'border-[#1E293B] bg-[#111827] text-[#CBD5E1] hover:border-[#334155] hover:bg-[#172033] hover:text-[#F8FAFC]'
+                }`}
+                title={`${t.tabCourseMap} (M)`}
+              >
+                <MapIcon className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">{t.tabCourseMap}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onOpenAnalytics}

@@ -144,12 +144,13 @@ export function AnalyticsPanel({
   const fluentPct =
     behaviorTotal > 0
       ? (diagnostics.behaviorBreakdown.mastered_fluent / behaviorTotal) * 100
-      : 100;
+      : null;
 
   const calibration = diagnostics.calibration;
   const hasCalibration = hasCalibrationSignal(calibration);
-  const neuralWarm = calibration.samples < IRT_WARMUP_SAMPLE_THRESHOLD;
   const isHumanPrior = calibration.pretrainedSource === PRETRAINED_SOURCE_REAL;
+  const effectiveWarmupTarget = isHumanPrior ? 30 : IRT_WARMUP_SAMPLE_THRESHOLD;
+  const neuralWarm = calibration.samples < effectiveWarmupTarget;
   const driftGate = calibration.driftGate;
   const driftGuardActive = driftGate >= 0.85;
   const driftPct = Math.round(Math.max(0.15, Math.min(1, driftGate)) * 100);
@@ -278,11 +279,11 @@ export function AnalyticsPanel({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard title={t.kpiReadiness} icon={<Target className="h-3.5 w-3.5 text-[#38BDF8]" />}>
           <div className="font-mono text-2xl font-bold text-[#F8FAFC] tabular-nums">
-            {Math.round(diagnostics.readiness)}%
+            {progress.totalAnswered > 0 ? `${Math.round(diagnostics.readiness)}%` : '—'}
           </div>
           <div className="mt-2">
             <MasteryBar
-              pct={diagnostics.readiness}
+              pct={progress.totalAnswered > 0 ? diagnostics.readiness : 0}
               color={
                 diagnostics.readiness >= 70
                   ? 'bg-[#10B981]'
@@ -365,7 +366,13 @@ export function AnalyticsPanel({
               }`}
               title={t.warmupStatus}
             >
-              {neuralWarm ? t.warmupActive : t.neuralFullMode}
+              {isHumanPrior
+                ? neuralWarm
+                  ? t.adaptingStatus(calibration.samples, effectiveWarmupTarget)
+                  : t.personalizedStatus
+                : neuralWarm
+                  ? t.warmupActive
+                  : t.neuralFullMode}
             </div>
 
             {/* Self-healing IRT-vs-neural drift guard */}
@@ -419,14 +426,15 @@ export function AnalyticsPanel({
           icon={<Crosshair className="h-3.5 w-3.5 text-[#F59E0B]" />}
         >
           <div className="font-mono text-2xl font-bold text-[#F8FAFC] tabular-nums">
-            {Math.round(fluentPct)}%
+            {fluentPct !== null ? `${Math.round(fluentPct)}%` : '—'}
           </div>
           <div className="mt-2">
-            <MasteryBar pct={fluentPct} color="bg-[#38BDF8]" />
+            <MasteryBar pct={fluentPct ?? 0} color="bg-[#38BDF8]" />
           </div>
           <div className="mt-1 font-mono text-[10px] text-[#64748B]">
-            {t.focusFluentPct} {Math.round(fluentPct)}% · {t.focusNoisyPct}{' '}
-            {Math.round(100 - fluentPct)}%
+            {fluentPct !== null
+              ? `${t.focusFluentPct} ${Math.round(fluentPct)}% · ${t.focusNoisyPct} ${Math.round(100 - fluentPct)}%`
+              : `${t.attemptsLabel}: 0`}
           </div>
         </KpiCard>
       </div>

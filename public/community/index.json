@@ -1,10 +1,35 @@
 [
   {
+    "id": "unistra-l2-c-systemes-fr",
+    "name": "Systèmes & Programmation C (L2)",
+    "author": "Anas Jayed (Unistra L2 CMI)",
+    "description": "40 questions calibrées avec 100 % de variantes jumelles, indices socratiques, explications par option et fiches 60s (Pointeurs C, Fork/Exec, Pipes/dup2, Signaux/Threads, POSIX).",
+    "file": "community/systemes-c-linux-fr.json",
+    "lang": "fr",
+    "level": "L2 Info",
+    "university": "Unistra",
+    "questionCount": 40,
+    "eloMin": 900,
+    "eloMax": 1500,
+    "eloAvg": 1226,
+    "hintCoveragePct": 100,
+    "topics": [
+      "Pointeurs & Mémoire C",
+      "Processus & Fork/Exec",
+      "Descripteurs & Tubes",
+      "Signaux & Concurrence",
+      "Fichiers & Shell POSIX"
+    ]
+  },
+  {
     "id": "unistra-l2-se-2025",
     "name": "Software Engineering MCQ",
-    "author": "Anas (Unistra L2 S3)",
+    "author": "Anas Jayed (Unistra L2 S3)",
     "description": "Complete L2 S3 Software Engineering pool covering Git, GCC/Libraries, Makefiles, GDB/Valgrind, Doxygen/tar/Licensing, Unit Testing, and GitLab CI.",
     "file": "community/software-engineering-mcq.json",
+    "lang": "en",
+    "level": "L2 CS",
+    "university": "Unistra",
     "questionCount": 182,
     "eloMin": 850,
     "eloMax": 1550,

@@ -34,6 +34,7 @@ interface TelemetryState {
   segmentStart: number | null;
   wallStart: number;
   tabBlurCount: number;
+  lastBlurAt: number;
   idleMs: number;
   lastActivityAt: number;
   timeToFirstInteractionMs: number | null;
@@ -54,6 +55,7 @@ function createState(): TelemetryState {
     segmentStart: null,
     wallStart: now,
     tabBlurCount: 0,
+    lastBlurAt: 0,
     idleMs: 0,
     lastActivityAt: now,
     timeToFirstInteractionMs: null,
@@ -137,12 +139,19 @@ export function useQuestionTelemetry(
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    const recordBlurOnce = (): void => {
+      const now = Date.now();
+      if (now - stateRef.current.lastBlurAt > 400) {
+        stateRef.current.tabBlurCount += 1;
+        stateRef.current.lastBlurAt = now;
+      }
+    };
     const onVisibilityChange = (): void => {
-      if (document.hidden) stateRef.current.tabBlurCount += 1;
+      if (document.hidden) recordBlurOnce();
       syncActiveSegment();
     };
     const onWindowBlur = (): void => {
-      stateRef.current.tabBlurCount += 1;
+      recordBlurOnce();
     };
     const onActivity = (): void => {
       const s = stateRef.current;
@@ -254,6 +263,11 @@ export function useQuestionTelemetry(
       MAX_WALL_MS
     );
 
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+
     return {
       activeTimeMs: safeMs(s.activeMs, MAX_ACTIVE_MS),
       totalWallTimeMs: totalWall,
@@ -273,6 +287,7 @@ export function useQuestionTelemetry(
       selectionChanges: s.selectionChanges,
       tabBlurCount: s.tabBlurCount,
       idleMs: safeMs(idleMs, MAX_ACTIVE_MS),
+      inputMode: isTouchDevice ? 'touch' : 'mouse',
     };
   }, [flushHover, syncActiveSegment]);
 

@@ -6,6 +6,8 @@ import {
   ClipboardPaste,
   Code2,
   Copy,
+  Download,
+  ExternalLink,
   FileJson,
   Globe,
   RotateCcw,
@@ -37,7 +39,8 @@ interface PoolManagerModalProps {
   onImportQuestions: (
     questions: PoolQuestion[],
     sourceName: string,
-    persistAsDeck?: boolean
+    persistAsDeck?: boolean,
+    chapterNotes?: Record<string, string[]>
   ) => {
     added: number;
     updated: number;
@@ -47,13 +50,16 @@ interface PoolManagerModalProps {
     questions: PoolQuestion[],
     deckName: string,
     persistAsDeck?: boolean,
-    knownDeckId?: string
+    knownDeckId?: string,
+    chapterNotes?: Record<string, string[]>
   ) => {
     storageWarning?: string;
   };
   onDeleteSavedDeck: (deckId: string) => void;
   onClearProgress: () => void;
   onClearPool: () => void;
+  onExportBackup?: () => void;
+  onImportBackup?: (rawJson: string) => boolean;
   lang: Lang;
   storageWarning?: string | null;
 }
@@ -101,6 +107,37 @@ const HINT_AUTHORING_PROMPT = `Using ONLY my attached course notes as the knowle
   }
 ]`;
 
+const HINT_AUTHORING_PROMPT_FR = `En te basant UNIQUEMENT sur mes notes de cours ci-jointes, génère un tableau JSON brut valide de QCM pour un entraîneur adaptatif.
+
+### Règles strictes
+- La racine doit être un tableau JSON d'objets (ou { "chapterNotes": {...}, "questions": [...] }). Chaque question a EXACTEMENT 4 choix dans "options".
+- "correctIndices" contient les indices 0-3 ; mets "isMultiSelect": true dès qu'il y a 2+ bonnes réponses.
+- "conceptId" : identifiant partagé entre 2 questions jumelles reformulées sur la même notion. "topic" : garde 5 à 7 thèmes larges.
+- "elo" : entier entre 850 (bases) et 1550 (traçage de code / cas limites).
+- Chaque distracteur doit être crédible et de longueur similaire à la bonne réponse.
+
+### Champs pédagogiques (à remplir pour chaque question)
+- "hint" : une courte piste socratique qui ne révèle JAMAIS la réponse.
+- "optionExplanations" : tableau d'EXACTEMENT 4 phrases (même ordre que "options") expliquant pourquoi chaque choix est juste ou quel piège il tend.
+
+### Sortie (UNIQUEMENT du JSON brut valide, aucun texte autour)
+[
+  {
+    "id": "notion-1a",
+    "conceptId": "notion-cle",
+    "topic": "Thème large",
+    "elo": 1200,
+    "isMultiSelect": false,
+    "question": "...",
+    "codeSnippet": null,
+    "options": ["...", "...", "...", "..."],
+    "correctIndices": [0],
+    "explanation": "Explication claire en 2 phrases.",
+    "hint": "Indice court sans dévoiler la réponse.",
+    "optionExplanations": ["...", "...", "...", "..."]
+  }
+]`;
+
 function summarizeQuestions(questions: PoolQuestion[]) {
   const elos = questions.map((q) => q.elo);
   const eloAvg =
@@ -143,11 +180,15 @@ export function PoolManagerModal({
   onDeleteSavedDeck,
   onClearProgress,
   onClearPool,
+  onExportBackup,
+  onImportBackup,
   lang,
   storageWarning = null,
 }: PoolManagerModalProps) {
   const t = UI_TEXT[lang];
+  const authoringPrompt = lang === 'fr' ? HINT_AUTHORING_PROMPT_FR : HINT_AUTHORING_PROMPT;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<'community' | 'saved' | 'upload' | 'paste'>(
     savedDecks.length > 0 ? 'saved' : 'community'
   );
@@ -252,7 +293,7 @@ export function PoolManagerModal({
         }
 
         if (parsed.questions.length > 0) {
-          const res = onImportQuestions(parsed.questions, file.name);
+          const res = onImportQuestions(parsed.questions, file.name, true, parsed.chapterNotes);
           totalAdded += res.added;
           totalUpdated += res.updated;
           if (res.storageWarning) storageWarning = res.storageWarning;
@@ -298,7 +339,7 @@ export function PoolManagerModal({
     }
 
     const label = `Pasted JSON (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
-    const res = onImportQuestions(parsed.questions, label);
+    const res = onImportQuestions(parsed.questions, label, true, parsed.chapterNotes);
     const details: string[] = [];
     if (res.storageWarning) details.push(res.storageWarning);
     if (parsed.errors.length > 0) {
@@ -325,11 +366,29 @@ export function PoolManagerModal({
 
   const handleCopyPrompt = async () => {
     try {
-      await navigator.clipboard.writeText(HINT_AUTHORING_PROMPT);
+      await navigator.clipboard.writeText(authoringPrompt);
       setCopiedPrompt(true);
       setTimeout(() => setCopiedPrompt(false), 1800);
     } catch {
       // Clipboard unavailable
+    }
+  };
+
+  const handleBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onImportBackup) return;
+    try {
+      const text = await file.text();
+      const ok = onImportBackup(text);
+      setStatusNotice({
+        kind: ok ? 'success' : 'error',
+        title: ok ? t.backupRestoredMsg : t.backupInvalidMsg,
+        details: [],
+      });
+    } catch {
+      setStatusNotice({ kind: 'error', title: t.backupInvalidMsg, details: [] });
+    } finally {
+      if (backupInputRef.current) backupInputRef.current.value = '';
     }
   };
 
@@ -355,14 +414,14 @@ export function PoolManagerModal({
         return;
       }
       if (action === 'load') {
-        const resLoad = onLoadDeck(parsed.questions, item.name, true);
+        const resLoad = onLoadDeck(parsed.questions, item.name, true, undefined, parsed.chapterNotes);
         setStatusNotice({
           kind: 'success',
           title: t.loadedPoolSuccess(item.name, parsed.questions.length),
           details: resLoad.storageWarning ? [resLoad.storageWarning] : [],
         });
       } else {
-        const resMerge = onImportQuestions(parsed.questions, item.name, true);
+        const resMerge = onImportQuestions(parsed.questions, item.name, true, parsed.chapterNotes);
         setStatusNotice({
           kind: 'success',
           title: t.mergedSuccess(resMerge.added, resMerge.updated),
@@ -394,10 +453,10 @@ export function PoolManagerModal({
       <div className="flex items-start justify-between gap-4 border-b border-[#1B2434] px-6 py-4">
         <div>
           <h2 className="font-display text-lg font-semibold text-[#F8FAFC]">
-            {pool.length === 0 ? t.loadPoolTitle : t.managePoolTitle}
+            {pool.length === 0 ? 'ELO Drill' : t.managePoolTitle}
           </h2>
-          <p className="mt-0.5 text-xs text-[#94A3B8]">
-            {t.poolSubtitle}
+          <p className="mt-0.5 text-xs leading-relaxed text-[#94A3B8]">
+            {pool.length === 0 ? t.heroPitch : t.poolSubtitle}
           </p>
           <p className="mt-1.5 text-xs text-[#94A3B8]">
             {t.needJsonPrefix}{' '}
@@ -407,7 +466,7 @@ export function PoolManagerModal({
               rel="noopener noreferrer"
               className="font-mono font-medium text-[#38BDF8] underline decoration-[#38BDF8]/40 underline-offset-2 transition-colors hover:text-[#7DD3FC]"
             >
-              JSON Authoring Guide
+              {t.guideLinkLabel}
             </a>{' '}
             {t.needJsonSuffix}
           </p>
@@ -490,15 +549,15 @@ export function PoolManagerModal({
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-[#94A3B8]">{t.communitySubtitle}</p>
-              <button
-                type="button"
-                disabled
-                className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#0F1522] px-2.5 py-1 text-[11px] font-medium text-[#64748B]"
-                title={t.communityUploadSoon}
+              <a
+                href="https://github.com/Anas-Jayed/elo-drill/issues/new?template=community-pool.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#243247] bg-[#0F1522] px-2.5 py-1 text-[11px] font-medium text-[#7DD3FC] transition-colors hover:border-[#38BDF8]/60 hover:bg-[#112238]"
               >
-                <Upload className="h-3 w-3" />
+                <ExternalLink className="h-3 w-3" />
                 <span>{t.communityUploadSoon}</span>
-              </button>
+              </a>
             </div>
 
             {communityLoading ? (
@@ -510,13 +569,12 @@ export function PoolManagerModal({
                 {t.communityEmpty}
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {communityPools.map((item) => {
                   const diff = getDifficultyBadge(item.eloAvg, t);
                   return (
                   <div
                     key={item.id}
-                    title={`${t.topicsHoverLabel} ${item.topics.join(', ')}`}
                     className="group relative rounded-lg border border-[#1E293B] bg-[#090D15] p-3.5 transition-colors hover:border-[#38BDF8]/50"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -525,6 +583,11 @@ export function PoolManagerModal({
                           <span className="font-display text-sm font-semibold text-[#F8FAFC]">
                             {item.name}
                           </span>
+                          {item.lang && (
+                            <span className="rounded border border-[#38BDF8]/35 bg-[#0E1E30] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[#7DD3FC]">
+                              {item.lang}
+                            </span>
+                          )}
                           <span className="rounded bg-[#112238] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#7DD3FC]">
                             {t.questionsShort(item.questionCount)}
                           </span>
@@ -533,10 +596,19 @@ export function PoolManagerModal({
                           >
                             {diff.label}
                           </span>
+                          {item.level && (
+                            <span className="rounded border border-[#243247] bg-[#111827] px-1.5 py-0.5 font-mono text-[10px] text-[#94A3B8]">
+                              {item.level}
+                            </span>
+                          )}
                         </div>
-                        <p className="mt-1 text-xs text-[#94A3B8]">{item.author}</p>
-                        {/* Topics revealed smoothly on hover */}
-                        <div className="mt-2 hidden flex-wrap gap-1 group-hover:flex">
+                        <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
+                          {item.description}
+                        </p>
+                        <p className="mt-1 font-mono text-[10.5px] text-[#64748B]">
+                          {item.author}
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-1">
                           {item.topics.map((tp) => (
                             <span
                               key={tp}
@@ -552,9 +624,9 @@ export function PoolManagerModal({
                           type="button"
                           disabled={busyCommunityId === item.id}
                           onClick={() => void handleCommunitySelect(item, 'load')}
-                          className="rounded-md bg-[#38BDF8] px-3 py-1.5 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC] disabled:opacity-50"
+                          className="rounded-md bg-[#38BDF8] px-3.5 py-1.5 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC] disabled:opacity-50"
                         >
-                          {t.loadDeckBtn}
+                          {pool.length === 0 ? t.tryNowBtn : t.loadDeckBtn}
                         </button>
                         {pool.length > 0 && (
                           <button
@@ -632,7 +704,13 @@ export function PoolManagerModal({
                           <button
                             type="button"
                             onClick={() => {
-                              const res = onLoadDeck(deck.questions, deck.name, false, deck.id);
+                              const res = onLoadDeck(
+                                deck.questions,
+                                deck.name,
+                                false,
+                                deck.id,
+                                deck.chapterNotes
+                              );
                               setStatusNotice({
                                 kind: 'success',
                                 title: t.loadedPoolSuccess(deck.name, deck.questions.length),
@@ -841,7 +919,7 @@ export function PoolManagerModal({
                 {t.aiPromptDesc}
               </p>
               <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-[#1B2434] bg-[#070B12] p-3 font-mono text-[11px] leading-5 text-[#CBD5E1]">
-                {HINT_AUTHORING_PROMPT}
+                {authoringPrompt}
               </pre>
             </div>
           )}
@@ -905,6 +983,35 @@ export function PoolManagerModal({
             {/* Clear Progress & Clear Pool Buttons (safe 2-click inline confirmation) */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
               <div className="flex flex-wrap items-center gap-2">
+                {onExportBackup && (
+                  <button
+                    type="button"
+                    onClick={onExportBackup}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#243247] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#7DD3FC]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{t.exportBackupBtn}</span>
+                  </button>
+                )}
+                {onImportBackup && (
+                  <>
+                    <input
+                      ref={backupInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => void handleBackupFile(e)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => backupInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#243247] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#7DD3FC]"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{t.importBackupBtn}</span>
+                    </button>
+                  </>
+                )}
                 {confirmAction === 'progress' ? (
                   <div className="inline-flex items-center gap-1.5 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-2.5 py-1.5 text-xs">
                     <span className="text-[#FDE68A]">{t.resetConfirmText}</span>

@@ -4,6 +4,7 @@ export interface ParsePoolResult {
   questions: PoolQuestion[];
   errors: string[];
   skippedCount: number;
+  chapterNotes?: Record<string, string[]>;
 }
 
 export interface MergePoolResult {
@@ -297,6 +298,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
   }
 
   let items: unknown[];
+  let chapterNotes: Record<string, string[]> | undefined;
   if (Array.isArray(parsed)) {
     items = parsed;
   } else if (
@@ -304,7 +306,20 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
     typeof parsed === 'object' &&
     Array.isArray((parsed as Record<string, unknown>).questions)
   ) {
-    items = (parsed as Record<string, unknown>).questions as unknown[];
+    const rec = parsed as Record<string, unknown>;
+    items = rec.questions as unknown[];
+    if (rec.chapterNotes && typeof rec.chapterNotes === 'object' && !Array.isArray(rec.chapterNotes)) {
+      const cleanedNotes: Record<string, string[]> = {};
+      for (const [k, v] of Object.entries(rec.chapterNotes as Record<string, unknown>)) {
+        if (Array.isArray(v)) {
+          const validBullets = v
+            .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+            .map((b) => b.trim());
+          if (validBullets.length > 0) cleanedNotes[k.trim()] = validBullets;
+        }
+      }
+      if (Object.keys(cleanedNotes).length > 0) chapterNotes = cleanedNotes;
+    }
   } else {
     return {
       questions: [],
@@ -345,6 +360,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
     questions,
     errors,
     skippedCount: errors.length,
+    ...(chapterNotes ? { chapterNotes } : {}),
   };
 }
 

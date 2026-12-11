@@ -17,7 +17,7 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
 import type {
   BehavioralState,
@@ -48,6 +48,8 @@ interface QuestionCardProps {
   telemetry: QuestionTelemetry | null;
   /** Called the first time the student reveals the pool-provided hint. */
   onHintRevealed: () => void;
+  /** Disable hints during Mock Exam (/20) mode. */
+  hintsDisabled?: boolean;
 }
 
 const TIER_CLASSES: Record<DifficultyTier, string> = {
@@ -79,6 +81,7 @@ export function QuestionCard({
   onOptionHoverEnd,
   telemetry,
   onHintRevealed,
+  hintsDisabled = false,
 }: QuestionCardProps) {
   const t = UI_TEXT[lang];
   const {
@@ -166,15 +169,20 @@ export function QuestionCard({
 
   const telemetrySummary =
     submitted && telemetry
-      ? `${Math.round(telemetry.activeTimeMs / 1000)}s · ${telemetry.hoverCount} ${telemetry.hoverCount === 1 ? 'hover' : 'hovers'} · ${Math.round((feedback?.predictedProb ?? predictedProb ?? 0) * 100)}% pred`
+      ? t.telemetryLine(
+          Math.round(telemetry.activeTimeMs / 1000),
+          telemetry.hoverCount,
+          Math.round((feedback?.predictedProb ?? predictedProb ?? 0) * 100),
+          telemetry.inputMode === 'touch'
+        )
       : null;
 
   return (
     <motion.article
       key={rendered.instanceKey}
-      initial={{ opacity: 0, y: 5 }}
+      initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.12, ease: 'easeOut' }}
+      transition={{ duration: 0.16, ease: 'easeOut' }}
       className="mx-auto w-full max-w-3xl"
     >
       {/* Question Header Metadata */}
@@ -281,28 +289,41 @@ export function QuestionCard({
       )}
 
       {/* Pre-Submit JSON-Native Hint (instant, zero-API) */}
-      {hintText && !submitted && (
+      {hintText && !submitted && !hintsDisabled && (
         <div className="mt-4">
-          {!hintRevealed ? (
-            <button
-              type="button"
-              onClick={handleRevealHint}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#38BDF8]/35 bg-[#0E1E30] px-2.5 py-1 text-xs font-medium text-[#7DD3FC] transition-colors hover:border-[#38BDF8]/60 hover:bg-[#112238]"
-            >
-              <Lightbulb className="h-3.5 w-3.5" />
-              <span>{t.showHint}</span>
-            </button>
-          ) : (
-            <div className="rounded-lg border border-[#38BDF8]/30 bg-[#0E1A2B] p-3.5">
-              <div className="mb-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
+          <AnimatePresence mode="wait" initial={false}>
+            {!hintRevealed ? (
+              <motion.button
+                key="hint-btn"
+                type="button"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.12 }}
+                onClick={handleRevealHint}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#38BDF8]/35 bg-[#0E1E30] px-2.5 py-1 text-xs font-medium text-[#7DD3FC] transition-colors hover:border-[#38BDF8]/60 hover:bg-[#112238]"
+              >
                 <Lightbulb className="h-3.5 w-3.5" />
-                <span>{t.hintLabel}</span>
-              </div>
-              <p className="text-sm leading-relaxed text-[#CBD5E1]">
-                <FormatCodeText text={hintText} />
-              </p>
-            </div>
-          )}
+                <span>{t.showHint}</span>
+              </motion.button>
+            ) : (
+              <motion.div
+                key="hint-box"
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                className="rounded-lg border border-[#38BDF8]/30 bg-[#0E1A2B] p-3.5"
+              >
+                <div className="mb-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
+                  <Lightbulb className="h-3.5 w-3.5" />
+                  <span>{t.hintLabel}</span>
+                </div>
+                <p className="text-sm leading-relaxed text-[#CBD5E1]">
+                  <FormatCodeText text={hintText} />
+                </p>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       )}
 
@@ -353,9 +374,10 @@ export function QuestionCard({
 
           return (
             <div key={idx} className="space-y-1">
-              <button
+              <motion.button
                 type="button"
                 disabled={submitted}
+                whileTap={!submitted ? { scale: 0.993 } : undefined}
                 onClick={() => onSelectOption(idx)}
                 onMouseEnter={() => onOptionHoverStart(idx)}
                 onMouseLeave={() => onOptionHoverEnd(idx)}
@@ -415,10 +437,15 @@ export function QuestionCard({
                     </span>
                   </span>
                 )}
-              </button>
+              </motion.button>
 
               {showOptionExplanation && (
-                <p className="pl-[38px] pr-1 text-[11.5px] leading-relaxed text-[#7C8AA0]">
+                <motion.p
+                  initial={{ opacity: 0, y: -2 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.14 }}
+                  className="pl-[38px] pr-1 text-[11.5px] leading-relaxed text-[#7C8AA0]"
+                >
                   <span
                     className={`mr-1.5 font-semibold ${
                       isCorrect ? 'text-[#34D399]' : 'text-[#FCA5A5]'
@@ -427,7 +454,7 @@ export function QuestionCard({
                     {isCorrect ? '✓' : '✕'}
                   </span>
                   <FormatCodeText text={explanationForOption ?? ''} />
-                </p>
+                </motion.p>
               )}
             </div>
           );
@@ -470,6 +497,24 @@ export function QuestionCard({
                   {behaviorMeta[feedback.behavior.state].icon}
                   <span>{behaviorMeta[feedback.behavior.state].label}</span>
                 </span>
+              )}
+
+              {/* Breakthrough / Déclic badge when recovering a previously missed concept */}
+              {feedback.breakthrough && (
+                <motion.span
+                  initial={{ scale: 0.85, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 20 }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#10B981]/50 bg-[#0B2620] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#34D399] shadow-[0_0_14px_rgba(16,185,129,0.2)]"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>
+                    {t.breakthroughBadge(
+                      feedback.breakthrough.previousMastery,
+                      feedback.breakthrough.newMastery
+                    )}
+                  </span>
+                </motion.span>
               )}
             </div>
 

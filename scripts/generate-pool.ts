@@ -14,6 +14,88 @@ export interface PromptOptions {
   language?: 'en' | 'fr';
 }
 
+export interface ParsedCliArgs {
+  notesFile: string | null;
+  count: number;
+  maxChars: number;
+  maxCalls: number;
+  lang: 'en' | 'fr';
+  topicsHint?: string;
+  existingPath?: string;
+  apiUrl?: string;
+  model?: string;
+  outFile: string;
+  dryRun: boolean;
+  help: boolean;
+}
+
+const VALUE_FLAGS = new Set([
+  '--existing',
+  '--count',
+  '--max-chars',
+  '--max-calls',
+  '--lang',
+  '--topics',
+  '--api-url',
+  '--model',
+  '--out',
+]);
+
+/** Flag-order-independent CLI parser so `--lang fr notes.md` and `notes.md --lang fr` both work. */
+export function parseCliArgs(args: string[]): ParsedCliArgs {
+  const values = new Map<string, string>();
+  const positionals: string[] = [];
+  let dryRun = false;
+  let help = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+      continue;
+    }
+    if (arg === '--dry-run') {
+      dryRun = true;
+      continue;
+    }
+    if (VALUE_FLAGS.has(arg) && i + 1 < args.length) {
+      values.set(arg, args[i + 1]);
+      i += 1;
+      continue;
+    }
+    if (!arg.startsWith('--')) {
+      positionals.push(arg);
+    }
+  }
+
+  return {
+    notesFile: positionals[0] ?? null,
+    count: Math.max(1, Number(values.get('--count') ?? 12) || 12),
+    maxChars: Math.max(500, Number(values.get('--max-chars') ?? 8000) || 8000),
+    maxCalls: Math.max(1, Math.min(100, Number(values.get('--max-calls') ?? 20) || 20)),
+    lang: values.get('--lang') === 'fr' ? 'fr' : 'en',
+    topicsHint: values.get('--topics'),
+    existingPath: values.get('--existing'),
+    apiUrl: values.get('--api-url') ?? process.env.LLM_API_URL,
+    model: values.get('--model') ?? process.env.LLM_MODEL,
+    outFile: values.get('--out') ?? 'generated-pool.json',
+    dryRun,
+    help,
+  };
+}
+
+/** Lightweight local PII check (emails / phone patterns) before sending notes to an external API. */
+export function detectPotentialPii(text: string): string[] {
+  const findings: string[] = [];
+  if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(text)) {
+    findings.push('email address');
+  }
+  if (/(?:\+33|0)[1-9](?:[\s.-]?\d{2}){4}/.test(text)) {
+    findings.push('French phone number');
+  }
+  return findings;
+}
+
 /** Splits long lecture notes into clean character-bounded chunks at paragraph boundaries. */
 export function chunkNotes(text: string, maxChars = 8000): string[] {
   const normalized = text.replace(/\r\n/g, '\n').trim();
@@ -83,7 +165,7 @@ export function buildGenerationPrompt(opts: PromptOptions): string {
     '- Return ONLY a raw JSON array (no prose before or after).',
     '- Each item must have: id, conceptId, topic, elo (850-1550), isMultiSelect, question, codeSnippet (string or null), options (exactly 4 plausible choices of similar length), correctIndices (0-3), explanation, hint (short nudge without spoiling), optionExplanations (array of 4 strings).',
     '- Pair questions by conceptId (2 differently worded twin questions testing the same concept) so spaced retries test understanding instead of memorization.',
-    '- Spread ELO across Easy (850-1000), Medium/Exam (1100-1250), and Hard/code-tracing (1350-1550).',
+    '- Spread ELO across Easy (850-1050), Medium/Exam (1100-1250), and Hard/code-tracing (1300-1550).',
     '- Never invent facts outside the provided notes. Escape backslashes properly inside JSON strings.',
   ];
 
@@ -92,9 +174,14 @@ export function buildGenerationPrompt(opts: PromptOptions): string {
   }
 
   if (opts.orphanConcepts && opts.orphanConcepts.length > 0) {
-    lines.push('', 'Priority: write a differently worded twin question for each of these existing single-question concepts (reuse the exact conceptId and topic):');
+    lines.push(
+      '',
+      'Priority: write a differently worded twin question for each of these existing single-question concepts (reuse the exact conceptId and topic):'
+    );
     for (const c of opts.orphanConcepts.slice(0, 15)) {
-      lines.push(`- conceptId="${c.conceptId}" (topic="${c.topic}") — existing phrasing to avoid repeating: "${c.sampleQuestion}"`);
+      lines.push(
+        `- conceptId="${c.conceptId}" (topic="${c.topic}") — existing phrasing to avoid repeating: "${c.sampleQuestion}"`
+      );
     }
   }
 
@@ -132,6 +219,7 @@ export function buildRepairPrompt(badOutput: string, errors: string[]): string {
 
 interface ChatCompletionResponse {
   choices?: Array<{ message?: { content?: string } }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
 }
 
 async function callOpenAiCompatible(params: {
@@ -139,7 +227,7 @@ async function callOpenAiCompatible(params: {
   apiKey?: string;
   model: string;
   prompt: string;
-}): Promise<string> {
+}): Promise<{ content: string; promptTokens: number; completionTokens: number }> {
   const endpoint = `${params.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (params.apiKey) {
@@ -149,6 +237,7 @@ async function callOpenAiCompatible(params: {
   const res = await fetch(endpoint, {
     method: 'POST',
     headers,
+    signal: AbortSignal.timeout(60_000),
     body: JSON.stringify({
       model: params.model,
       temperature: 0.3,
@@ -171,13 +260,11 @@ async function callOpenAiCompatible(params: {
   const data = (await res.json()) as ChatCompletionResponse;
   const content = data.choices?.[0]?.message?.content;
   if (!content) throw new Error('Empty completion content returned by API.');
-  return content;
-}
-
-function getArgValue(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx === -1 || idx + 1 >= args.length) return undefined;
-  return args[idx + 1];
+  return {
+    content,
+    promptTokens: data.usage?.prompt_tokens ?? 0,
+    completionTokens: data.usage?.completion_tokens ?? 0,
+  };
 }
 
 function isDirectRun(): boolean {
@@ -196,8 +283,8 @@ function isDirectRun(): boolean {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.help || !opts.notesFile) {
     console.log(
       [
         'Usage: npm run generate-pool -- <notes.md> [options]',
@@ -208,108 +295,132 @@ async function main(): Promise<void> {
         '',
         '  With --api-url <url> --model <name> (reads optional LLM_API_KEY from env):',
         '  calls an OpenAI-compatible /chat/completions endpoint (Ollama, Unistra, official API),',
-        '  validates output with poolParser + validate-pool, runs one auto-repair pass on errors,',
+        '  validates output with poolParser + validate-pool, runs at most 1 auto-repair pass,',
         '  and writes the merged JSON pool to --out.',
         '',
         'Options:',
         '  --existing <pool.json>  Find orphan concepts missing twins & reuse pool style',
         '  --count <n>             Questions per chunk (default: 12)',
         '  --max-chars <n>         Max chars per note chunk (default: 8000)',
+        '  --max-calls <n>         Hard safety cap on total API calls (default: 20, max: 100)',
         '  --lang <en|fr>          Output language (default: en)',
         '  --topics <list>         Comma-separated topic constraint',
         '  --api-url <url>         OpenAI-compatible base URL (e.g. http://localhost:11434/v1)',
         '  --model <name>          Model ID for --api-url',
         '  --out <file.json>       Destination file when using --api-url (default: generated-pool.json)',
+        '  --dry-run               Print chunk count, estimated tokens & max calls with 0 API calls',
       ].join('\n')
     );
-    process.exit(0);
+    process.exit(opts.help ? 0 : 2);
   }
 
-  const notesFile = args.find((a) => !a.startsWith('--'));
-  if (!notesFile) {
-    console.error('Missing input notes file.');
-    process.exit(2);
-  }
-
-  const resolvedNotes = path.resolve(process.cwd(), notesFile);
+  const resolvedNotes = path.resolve(process.cwd(), opts.notesFile);
   if (!fs.existsSync(resolvedNotes)) {
-    console.error(`Notes file not found: ${notesFile}`);
+    console.error(`Notes file not found: ${opts.notesFile}`);
     process.exit(1);
   }
 
-  const count = Number(getArgValue(args, '--count') ?? 12);
-  const maxChars = Number(getArgValue(args, '--max-chars') ?? 8000);
-  const lang = getArgValue(args, '--lang') === 'fr' ? 'fr' : 'en';
-  const topicsHint = getArgValue(args, '--topics');
-  const existingPath = getArgValue(args, '--existing');
-  const apiUrl = getArgValue(args, '--api-url') ?? process.env.LLM_API_URL;
-  const model = getArgValue(args, '--model') ?? process.env.LLM_MODEL;
-  const outFile = getArgValue(args, '--out') ?? 'generated-pool.json';
+  const notesText = fs.readFileSync(resolvedNotes, 'utf-8');
+  const piiWarnings = detectPotentialPii(notesText);
+  if (piiWarnings.length > 0) {
+    console.warn(`[WARN] Potential PII detected in notes (${piiWarnings.join(', ')}). Scrub personal data before sending to an external API.`);
+  }
 
   let existingQuestions: PoolQuestion[] = [];
-  if (existingPath) {
-    const resolvedExisting = path.resolve(process.cwd(), existingPath);
+  if (opts.existingPath) {
+    const resolvedExisting = path.resolve(process.cwd(), opts.existingPath);
     if (!fs.existsSync(resolvedExisting)) {
-      console.error(`Existing pool not found: ${existingPath}`);
+      console.error(`Existing pool not found: ${opts.existingPath}`);
       process.exit(1);
     }
-    const parsedExisting = parseQuestionsJson(fs.readFileSync(resolvedExisting, 'utf-8'));
-    existingQuestions = parsedExisting.questions;
+    existingQuestions = parseQuestionsJson(fs.readFileSync(resolvedExisting, 'utf-8')).questions;
   }
 
   const orphans = findOrphanConcepts(existingQuestions);
-  const chunks = chunkNotes(fs.readFileSync(resolvedNotes, 'utf-8'), maxChars);
+  const chunks = chunkNotes(notesText, opts.maxChars);
   if (chunks.length === 0) {
     console.error('Notes file is empty.');
     process.exit(1);
   }
 
-  if (!apiUrl) {
+  const prompts = chunks.map((chunk, i) =>
+    buildGenerationPrompt({
+      notesText: chunk,
+      count: opts.count,
+      topicsHint: opts.topicsHint,
+      orphanConcepts: i === 0 ? orphans : undefined,
+      exampleQuestions: existingQuestions,
+      language: opts.lang,
+    })
+  );
+
+  if (opts.dryRun) {
+    const estInputTokens = prompts.reduce((sum, p) => sum + Math.ceil(p.length / 4), 0);
+    const maxWorstCaseCalls = Math.min(opts.maxCalls, chunks.length * 2);
+    console.log(
+      [
+        `=== Dry Run Summary (${opts.notesFile}) ===`,
+        `Chunks            : ${chunks.length} (max ${opts.maxChars} chars/chunk)`,
+        `Orphan concepts   : ${orphans.length}`,
+        `Est. prompt tokens: ~${estInputTokens}`,
+        `Target questions  : ${chunks.length * opts.count}`,
+        `Max API calls cap : ${maxWorstCaseCalls} (hard cap: ${opts.maxCalls}, 0 calls made in --dry-run)`,
+      ].join('\n')
+    );
+    return;
+  }
+
+  if (!opts.apiUrl) {
     console.log(`Prepared ${chunks.length} chunk prompt(s) (${orphans.length} orphan concept(s) detected).\n`);
-    chunks.forEach((chunk, i) => {
+    prompts.forEach((prompt, i) => {
       console.log(`================ CHUNK ${i + 1}/${chunks.length} ================`);
-      console.log(
-        buildGenerationPrompt({
-          notesText: chunk,
-          count,
-          topicsHint,
-          orphanConcepts: i === 0 ? orphans : undefined,
-          exampleQuestions: existingQuestions,
-          language: lang,
-        })
-      );
+      console.log(prompt);
       console.log('');
     });
     return;
   }
 
-  if (!model) {
+  if (!opts.model) {
     console.error('--model (or LLM_MODEL env var) is required when --api-url is set.');
     process.exit(2);
   }
 
   const apiKey = process.env.LLM_API_KEY;
   let merged = [...existingQuestions];
+  let callsUsed = 0;
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
 
-  for (let i = 0; i < chunks.length; i++) {
-    console.log(`[${i + 1}/${chunks.length}] Generating ${count} questions via ${model}...`);
-    const prompt = buildGenerationPrompt({
-      notesText: chunks[i],
-      count,
-      topicsHint,
-      orphanConcepts: i === 0 ? orphans : undefined,
-      exampleQuestions: existingQuestions,
-      language: lang,
+  for (let i = 0; i < prompts.length; i++) {
+    if (callsUsed >= opts.maxCalls) {
+      console.warn(`Reached --max-calls cap (${opts.maxCalls}); stopping cleanly.`);
+      break;
+    }
+
+    console.log(`[${i + 1}/${prompts.length}] Generating ${opts.count} questions via ${opts.model}...`);
+    callsUsed += 1;
+    let resCall = await callOpenAiCompatible({
+      baseUrl: opts.apiUrl,
+      apiKey,
+      model: opts.model,
+      prompt: prompts[i],
     });
+    totalPromptTokens += resCall.promptTokens;
+    totalCompletionTokens += resCall.completionTokens;
 
-    let rawOutput = await callOpenAiCompatible({ baseUrl: apiUrl, apiKey, model, prompt });
-    let report = analyzePoolText(rawOutput, `chunk-${i + 1}`);
-
-    if (report.errors.length > 0 || report.validCount === 0) {
+    let report = analyzePoolText(resCall.content, `chunk-${i + 1}`);
+    if ((report.errors.length > 0 || report.validCount === 0) && callsUsed < opts.maxCalls) {
       console.log(`  Schema issues (${report.errors.length}) — running 1 self-repair pass...`);
-      const repairPrompt = buildRepairPrompt(rawOutput, report.errors);
-      rawOutput = await callOpenAiCompatible({ baseUrl: apiUrl, apiKey, model, prompt: repairPrompt });
-      report = analyzePoolText(rawOutput, `chunk-${i + 1}-repaired`);
+      callsUsed += 1;
+      resCall = await callOpenAiCompatible({
+        baseUrl: opts.apiUrl,
+        apiKey,
+        model: opts.model,
+        prompt: buildRepairPrompt(resCall.content, report.errors),
+      });
+      totalPromptTokens += resCall.promptTokens;
+      totalCompletionTokens += resCall.completionTokens;
+      report = analyzePoolText(resCall.content, `chunk-${i + 1}-repaired`);
     }
 
     if (report.validCount === 0) {
@@ -317,14 +428,18 @@ async function main(): Promise<void> {
       continue;
     }
 
-    const res = mergeQuestionPools(merged, report.questions);
-    merged = res.merged;
-    console.log(`  Accepted ${report.validCount} questions (+${res.added} added, ${res.updated} updated, twin coverage ${report.twinCoveragePct}%).`);
+    const resMerge = mergeQuestionPools(merged, report.questions);
+    merged = resMerge.merged;
+    console.log(
+      `  Accepted ${report.validCount} questions (+${resMerge.added} added, ${resMerge.updated} updated, twin coverage ${report.twinCoveragePct}%).`
+    );
   }
 
-  const outResolved = path.resolve(process.cwd(), outFile);
+  const outResolved = path.resolve(process.cwd(), opts.outFile);
   fs.writeFileSync(outResolved, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
-  console.log(`Wrote ${merged.length} validated questions to ${outFile}`);
+  console.log(
+    `Wrote ${merged.length} validated questions to ${opts.outFile} (${callsUsed} API calls | tokens: ${totalPromptTokens} in / ${totalCompletionTokens} out).`
+  );
 }
 
 if (isDirectRun()) {

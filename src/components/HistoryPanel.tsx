@@ -113,7 +113,7 @@ export function HistoryPanel({ answerHistory, lang, onBack }: HistoryPanelProps)
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `exammaster-history-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `elo-drill-history-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -269,9 +269,9 @@ export function HistoryPanel({ answerHistory, lang, onBack }: HistoryPanelProps)
 
                     {entry.codeSnippet && (
                       <div className="overflow-x-auto rounded-md border border-[#1B2434] bg-[#070B12] p-3">
-                        <p className="font-mono text-xs leading-5 text-[#CBD5E1]">
-                          <FormatCodeText text={entry.codeSnippet} />
-                        </p>
+                        <pre className="whitespace-pre font-mono text-xs leading-5 text-[#CBD5E1]">
+                          {entry.codeSnippet}
+                        </pre>
                       </div>
                     )}
 

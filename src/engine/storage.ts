@@ -197,6 +197,9 @@ export function loadPersistedPool(): PersistedPool {
     return {
       questions: parsed.questions,
       sources: Array.isArray(parsed.sources) ? parsed.sources : [],
+      ...(isPlainObject(parsed.chapterNotes)
+        ? { chapterNotes: parsed.chapterNotes as Record<string, string[]> }
+        : {}),
     };
   } catch {
     return { questions: [], sources: [] };

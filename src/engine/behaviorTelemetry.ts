@@ -127,17 +127,20 @@ export function analyzeBehavior(
 
   // --- Distraction: tab blur with heavy wall-time overrun, or long idle gap
   //     with low hover activity per minute (student walked away).
+  //     Touch devices never emit mouse hover events, so we don't treat 0 hovers
+  //     as distraction on mobile/tablets unless there's a long idle gap (>30s).
+  const isTouch = telemetry.inputMode === 'touch';
   const hoverPerMinute = (hoverCount / Math.max(1, activeTimeMs)) * 60_000;
   let distractionScore = 0;
   const blurOverrun = tabBlurCount >= 1 && totalWallTimeMs > expectedTimeMs * 1.4;
   if (blurOverrun) {
     distractionScore = 0.75 + clamp((tabBlurCount - 1) * 0.1, 0, 0.15);
   }
-  const idleOverrun = idleMs > Math.max(18_000, expectedTimeMs * 1.2);
-  if (idleOverrun && hoverPerMinute < 1.5) {
+  const idleOverrun = idleMs > Math.max(isTouch ? 30_000 : 18_000, expectedTimeMs * (isTouch ? 1.6 : 1.2));
+  if (idleOverrun && (isTouch || hoverPerMinute < 1.5)) {
     distractionScore = Math.max(
       distractionScore,
-      0.7 + clamp((idleMs - 18_000) / 60_000, 0, 0.25)
+      0.7 + clamp((idleMs - (isTouch ? 30_000 : 18_000)) / 60_000, 0, 0.25)
     );
   } else if (idleOverrun) {
     // Idle gap but student was actively hovering — partial distraction signal
@@ -148,10 +151,11 @@ export function analyzeBehavior(
   // --- Rushed guess: near-instant answer with almost no exploration.
   const rushThreshold = Math.max(2200, expectedTimeMs * 0.22);
   let guessScore = 0;
-  if (activeTimeMs < rushThreshold && hoverCount <= 2 && selectionChanges === 0) {
+  const lowHoverOrTouch = isTouch ? activeTimeMs < Math.max(1800, expectedTimeMs * 0.16) : hoverCount <= 2;
+  if (activeTimeMs < rushThreshold && lowHoverOrTouch && selectionChanges === 0) {
     guessScore = 0.7 + clamp((rushThreshold - activeTimeMs) / rushThreshold, 0, 0.1) * 0.5;
     guessScore = clamp(guessScore, 0, 1);
-  } else if (activeTimeMs < rushThreshold * 1.5 && hoverCount <= 2 && selectionChanges === 0) {
+  } else if (activeTimeMs < rushThreshold * 1.5 && lowHoverOrTouch && selectionChanges === 0) {
     guessScore = 0.3;
   }
   guessScore = clamp(guessScore, 0, 1);
@@ -165,7 +169,9 @@ export function analyzeBehavior(
 
   // --- Struggle: long active engagement with real interaction and little
   //     distraction, or a wrong answer despite prolonged active work.
-  const hasActiveInteraction = hoverSwitches >= 2 || selectionChanges >= 1;
+  const hasActiveInteraction = isTouch
+    ? selectionChanges >= 1 || !isCorrect || timeRatio > 1.5
+    : hoverSwitches >= 2 || selectionChanges >= 1;
   let struggleScore = 0;
   if (timeRatio > 1.35 && hasActiveInteraction && distractionScore < 0.5) {
     struggleScore = 0.7 + clamp((timeRatio - 1.35) * 0.4, 0, 0.3);

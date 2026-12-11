@@ -4,6 +4,7 @@ import {
   INITIAL_TOPIC_ELO,
   type BehavioralAnalysis,
   type BehavioralState,
+  type ChapterOverview,
   type ConceptStats,
   type DifficultyMode,
   type DifficultyTier,
@@ -12,6 +13,7 @@ import {
   type QuestionTelemetry,
   type RenderedQuestion,
   type RetryItem,
+  type StudySessionMode,
   type SubmissionFeedback,
   type TopicStats,
   type UserProgress,
@@ -1051,8 +1053,7 @@ export function applyAnswerToProgress(
     stability = initial.stability;
     fsrsDifficulty = initial.difficulty;
   } else {
-    const elapsedUnits = Math.max(0, p.questionNumber - prevConceptStat.lastSeenAt) / 6;
-    const retrievability = fsrsRetrievability(elapsedUnits, prevConceptStat.stability);
+    const retrievability = conceptRetrievability(prevConceptStat, p.questionNumber);
     const prevDifficulty =
       typeof prevConceptStat.fsrsDifficulty === 'number' &&
       Number.isFinite(prevConceptStat.fsrsDifficulty)
@@ -1163,8 +1164,12 @@ export function applyAnswerToProgress(
     updatedRetryQueue = updatedRetryQueue.filter((item) => item.conceptId !== source.conceptId);
   }
 
-  // --- Streaks ---
-  const currentStreak = isCorrect ? p.currentStreak + 1 : 0;
+  // --- Streaks (anti-cheese: rushed guesses do not advance the Focus Chain) ---
+  const currentStreak = !isCorrect
+    ? 0
+    : behavior.state === 'rushed_guess'
+      ? p.currentStreak
+      : p.currentStreak + 1;
   const bestStreak = Math.max(p.bestStreak, currentStreak);
 
   // --- Answer history (capped at last 500) ---
@@ -1215,7 +1220,20 @@ export function applyAnswerToProgress(
     bestStreak,
   };
 
+  const previousConceptMastery = Math.round(
+    clamp(((prevConceptStat.elo - 850) / 700) * 100, 0, 100)
+  );
   const conceptMastery = clamp(((newConceptElo - 850) / 700) * 100, 0, 100);
+  const roundedNewMastery = Math.round(conceptMastery);
+  const hadPriorMiss =
+    prevConceptStat.attempts > 0 && prevConceptStat.correct < prevConceptStat.attempts;
+  const breakthrough =
+    isCorrect &&
+    behavior.state !== 'rushed_guess' &&
+    (rendered.deliveryMode === 'retry_twin' || hadPriorMiss) &&
+    roundedNewMastery > previousConceptMastery
+      ? { previousMastery: previousConceptMastery, newMastery: roundedNewMastery }
+      : null;
 
   return {
     nextProgress,
@@ -1230,6 +1248,7 @@ export function applyAnswerToProgress(
       predictedProb: clamp(predictedProb, 0, 1),
       conceptMastery,
       difficultyTier: predictedTier,
+      breakthrough,
     },
   };
 }
@@ -1358,4 +1377,134 @@ export function computeMasteryDiagnostics(
     pretrainedSource: calibration.pretrainedSource,
     fsrsVersion: 'FSRS-5',
   };
+}
+
+/**
+ * Per-topic chapter overview for the Course Map view, driven by real FSRS-5
+ * retrievability, concept mastery, and Topic Elo.
+ */
+export function computeChapterOverviews(
+  pool: PoolQuestion[],
+  progress: UserProgress
+): ChapterOverview[] {
+  const p = ensureProgressShape(progress);
+  const topics = extractTopics(pool);
+  const seenSet = new Set(p.seenQuestionIds);
+
+  return topics.map((topic) => {
+    const topicQuestions = pool.filter((q) => q.topic === topic);
+    const seenQuestions = topicQuestions.filter((q) => seenSet.has(q.id)).length;
+
+    const conceptIds = [...new Set(topicQuestions.map((q) => q.conceptId))];
+    let seenConcepts = 0;
+    let masteredConcepts = 0;
+    let retrievabilitySum = 0;
+    let minRetrievability = 1;
+    let dueConceptCount = 0;
+
+    for (const cid of conceptIds) {
+      const stat = p.conceptStats[cid];
+      if (!stat || stat.attempts === 0) continue;
+      seenConcepts += 1;
+      const r = conceptRetrievability(stat, p.questionNumber);
+      retrievabilitySum += r;
+      if (r < minRetrievability) minRetrievability = r;
+      if (r < 0.75) dueConceptCount += 1;
+      const cMastery = clamp(((stat.elo - 850) / 700) * 100, 0, 100);
+      if (cMastery >= 65 && stat.correct > 0 && r >= 0.65) {
+        masteredConcepts += 1;
+      }
+    }
+
+    const topicStat = p.topicStats[topic];
+    const elo = Math.round(topicStat?.elo ?? INITIAL_TOPIC_ELO);
+    const masteryPct = Math.round(clamp(((elo - 850) / 650) * 100, 0, 100));
+    const avgRetrievability = seenConcepts > 0 ? retrievabilitySum / seenConcepts : 1;
+    const coverage = conceptIds.length > 0 ? seenConcepts / conceptIds.length : 0;
+
+    let tier: ChapterOverview['tier'] = 'new';
+    if (seenConcepts === 0) {
+      tier = 'new';
+    } else if (coverage >= 0.75 && masteryPct >= 75 && minRetrievability >= 0.7) {
+      tier = 'mastered';
+    } else if (coverage >= 0.5 && masteryPct >= 55 && avgRetrievability >= 0.65) {
+      tier = 'ready';
+    } else {
+      tier = 'learning';
+    }
+
+    return {
+      topic,
+      totalQuestions: topicQuestions.length,
+      seenQuestions,
+      totalConcepts: conceptIds.length,
+      seenConcepts,
+      masteredConcepts,
+      elo,
+      masteryPct,
+      avgRetrievability,
+      minRetrievability: seenConcepts > 0 ? minRetrievability : 1,
+      needsStabilization: seenConcepts > 0 && dueConceptCount > 0,
+      dueConceptCount,
+      tier,
+    };
+  });
+}
+
+/**
+ * Selects the next question for bounded study sessions (Sprint 10, Code Blitz,
+ * or Partiel Blanc /20) while reusing the underlying FSRS-5 / neural engine
+ * and avoiding repeating questions already asked in the current session.
+ */
+export function selectBoundedSessionQuestion(
+  pool: PoolQuestion[],
+  progress: UserProgress,
+  mode: StudySessionMode,
+  askedIds: string[],
+  focusTopic: string | null = null
+): RenderedQuestion | null {
+  if (pool.length === 0) return null;
+  if (mode === 'free') {
+    return selectNextQuestion(pool, progress, focusTopic, progress.difficultyMode);
+  }
+
+  const askedSet = new Set(askedIds);
+  let candidates = pool.filter((q) => !askedSet.has(q.id));
+  if (candidates.length === 0) candidates = pool;
+
+  if (mode === 'code_blitz') {
+    const codeOnly = candidates.filter((q) => q.codeSnippet && q.codeSnippet.trim().length > 0);
+    const poolSlice =
+      codeOnly.length > 0
+        ? codeOnly
+        : candidates.filter((q) => q.elo >= 1200).length > 0
+          ? candidates.filter((q) => q.elo >= 1200)
+          : candidates;
+    return selectNextQuestion(poolSlice, progress, focusTopic, 'hard');
+  }
+
+  if (mode === 'exam_sim') {
+    // Stratify across all topics: prioritize topics least represented so far in this exam.
+    const topics = extractTopics(candidates);
+    const askedByTopic = new Map<string, number>();
+    for (const q of pool) {
+      if (askedSet.has(q.id)) {
+        askedByTopic.set(q.topic, (askedByTopic.get(q.topic) ?? 0) + 1);
+      }
+    }
+    let minCount = Infinity;
+    for (const tp of topics) {
+      const c = askedByTopic.get(tp) ?? 0;
+      if (c < minCount) minCount = c;
+    }
+    const underRepresented = topics.filter((tp) => (askedByTopic.get(tp) ?? 0) === minCount);
+    const targetTopic =
+      focusTopic && topics.includes(focusTopic)
+        ? focusTopic
+        : underRepresented[Math.floor(Math.random() * underRepresented.length)] ?? null;
+    return selectNextQuestion(candidates, progress, targetTopic, 'adaptive');
+  }
+
+  // 'sprint': highest-ROI adaptive draw from remaining session questions
+  return selectNextQuestion(candidates, progress, focusTopic, progress.difficultyMode);
 }

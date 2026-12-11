@@ -15,6 +15,10 @@
   body {
     font-family: var(--font-sans);
     background-color: #0b0f17;
+    background-image:
+      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(56, 189, 248, 0.08), transparent 60%),
+      radial-gradient(ellipse 50% 35% at 85% 15%, rgba(16, 185, 129, 0.045), transparent 55%);
+    background-attachment: fixed;
     color: #e6ecf5;
     min-height: 100%;
   }

@@ -82,4 +82,4 @@ Using ONLY my attached lecture notes as the knowledge source, generate a valid r
 ]
 ```
 
-Save the AI's output as `pool.json` (or copy it directly) and import it at [jayed.tech](https://jayed.tech).
+Save the AI's output as `pool.json` (or copy it directly) and import it at [ELO Drill](https://jayed.is-a.dev/elo-drill/).

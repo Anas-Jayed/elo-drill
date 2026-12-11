@@ -94,6 +94,8 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
 
   const topics: Record<string, number> = {};
   const conceptCounts = new Map<string, number>();
+  const conceptTopics = new Map<string, Set<string>>();
+  let lengthBiasedCount = 0;
 
   let multiSelectCount = 0;
   let eloMin = questions.length > 0 ? Infinity : 0;
@@ -111,15 +113,30 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
   for (const q of questions) {
     topics[q.topic] = (topics[q.topic] ?? 0) + 1;
     conceptCounts.set(q.conceptId, (conceptCounts.get(q.conceptId) ?? 0) + 1);
+    const topicSet = conceptTopics.get(q.conceptId) ?? new Set<string>();
+    topicSet.add(q.topic);
+    conceptTopics.set(q.conceptId, topicSet);
 
     if (q.isMultiSelect) multiSelectCount += 1;
     if (q.elo < eloMin) eloMin = q.elo;
     if (q.elo > eloMax) eloMax = q.elo;
     eloSum += q.elo;
 
-    if (q.elo < 1050) easyCount += 1;
-    else if (q.elo <= 1300) mediumCount += 1;
+    // Aligned with src/engine/behaviorTelemetry.ts getDifficultyTier()
+    if (q.elo < 1075) easyCount += 1;
+    else if (q.elo < 1260) mediumCount += 1;
     else hardCount += 1;
+
+    if (!q.isMultiSelect && q.correctIndices.length === 1) {
+      const correctLen = q.options[q.correctIndices[0]]?.length ?? 0;
+      const wrongLens = q.options
+        .filter((_, idx) => idx !== q.correctIndices[0])
+        .map((o) => o.length);
+      const avgWrong = wrongLens.reduce((a, b) => a + b, 0) / Math.max(1, wrongLens.length);
+      if (avgWrong >= 15 && correctLen > avgWrong * 1.8) {
+        lengthBiasedCount += 1;
+      }
+    }
 
     if (q.hint && q.hint.trim().length > 0) withHint += 1;
     if (q.optionExplanations && q.optionExplanations.every((e) => e.trim().length > 0)) {
@@ -152,6 +169,19 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
   if (questions.length >= 10 && twinCoveragePct < 50) {
     warnings.push(
       `Low concept-twin coverage (${twinCoveragePct}%): aim for >=2 reworded questions per conceptId.`
+    );
+  }
+  const crossTopicConcepts = [...conceptTopics.entries()]
+    .filter(([, set]) => set.size > 1)
+    .map(([cid]) => cid);
+  if (crossTopicConcepts.length > 0) {
+    warnings.push(
+      `Cross-topic conceptId drift (${crossTopicConcepts.length}): ${crossTopicConcepts.slice(0, 6).join(', ')}`
+    );
+  }
+  if (lengthBiasedCount > 0) {
+    warnings.push(
+      `${lengthBiasedCount} single-choice question(s) have a noticeably longer correct option (>1.8x distractor avg length).`
     );
   }
   if (questions.length > 0 && withCustomExplanation < questions.length) {
@@ -208,6 +238,17 @@ export function checkIndexMetadata(entry: CommunityIndexEntry, report: PoolQuali
   if (typeof entry.eloMax === 'number' && entry.eloMax !== report.elo.max) {
     issues.push(`eloMax mismatch: index says ${entry.eloMax}, file has ${report.elo.max}.`);
   }
+  if (typeof entry.eloAvg === 'number' && Math.abs(entry.eloAvg - report.elo.avg) > 2) {
+    issues.push(`eloAvg mismatch: index says ${entry.eloAvg}, file has ${report.elo.avg}.`);
+  }
+  if (Array.isArray(entry.topics)) {
+    const actualTopics = new Set(Object.keys(report.topics));
+    for (const tp of entry.topics) {
+      if (!actualTopics.has(tp)) {
+        issues.push(`Index lists topic "${tp}" not present in pool.`);
+      }
+    }
+  }
   return issues;
 }
 
@@ -224,7 +265,7 @@ export function formatReport(report: PoolQualityReport): string {
     `Concepts        : ${report.conceptCount} (${report.pairedConceptCount} with >=2 twins = ${report.twinCoveragePct}%)`,
     `Multi-select    : ${report.multiSelectCount} (${pct(report.multiSelectCount)})`,
     `ELO spread      : min ${report.elo.min} | avg ${report.elo.avg} | max ${report.elo.max}`,
-    `  Buckets       : Easy(<1050)=${report.elo.easyCount} (${pct(report.elo.easyCount)}), Medium(1050-1300)=${report.elo.mediumCount} (${pct(report.elo.mediumCount)}), Hard(>1300)=${report.elo.hardCount} (${pct(report.elo.hardCount)})`,
+    `  Buckets       : Easy(<1075)=${report.elo.easyCount} (${pct(report.elo.easyCount)}), Medium(1075-1259)=${report.elo.mediumCount} (${pct(report.elo.mediumCount)}), Hard(>=1260)=${report.elo.hardCount} (${pct(report.elo.hardCount)})`,
     `Fields          : explanation=${pct(report.richness.withCustomExplanation)}, hint=${pct(report.richness.withHint)}, optionExplanations=${pct(report.richness.withOptionExplanations)}, codeSnippet=${pct(report.richness.withCodeSnippet)}`,
   ];
 

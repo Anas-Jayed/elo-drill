@@ -1,0 +1,262 @@
+import { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  ChevronDown,
+  Play,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { computeChapterOverviews } from '../engine/eloEngine';
+import type { ChapterOverview, PoolQuestion, UserProgress } from '../types/quiz';
+import { FormatCodeText } from '../utils/formatCodeText';
+import { UI_TEXT, type Lang } from '../utils/i18n';
+
+interface CourseMapPanelProps {
+  pool: PoolQuestion[];
+  progress: UserProgress;
+  chapterNotes?: Record<string, string[]>;
+  lang: Lang;
+  onBack: () => void;
+  onDrillTopic: (topic: string) => void;
+  onStabilizeTopic: (topic: string) => void;
+}
+
+function tierBadge(
+  tier: ChapterOverview['tier'],
+  t: (typeof UI_TEXT)[Lang]
+): { label: string; classes: string } {
+  switch (tier) {
+    case 'mastered':
+      return {
+        label: t.tierMastered,
+        classes: 'border-[#10B981]/45 bg-[#0B2620] text-[#34D399]',
+      };
+    case 'ready':
+      return {
+        label: t.tierReady,
+        classes: 'border-[#38BDF8]/45 bg-[#0E1E30] text-[#7DD3FC]',
+      };
+    case 'learning':
+      return {
+        label: t.tierLearning,
+        classes: 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FBBF24]',
+      };
+    default:
+      return {
+        label: t.tierNew,
+        classes: 'border-[#243247] bg-[#0F1522] text-[#94A3B8]',
+      };
+  }
+}
+
+export function CourseMapPanel({
+  pool,
+  progress,
+  chapterNotes,
+  lang,
+  onBack,
+  onDrillTopic,
+  onStabilizeTopic,
+}: CourseMapPanelProps) {
+  const t = UI_TEXT[lang];
+  const chapters = useMemo(() => computeChapterOverviews(pool, progress), [pool, progress]);
+  const [openRecapTopic, setOpenRecapTopic] = useState<string | null>(null);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18, ease: 'easeOut' }}
+      className="mx-auto w-full max-w-5xl"
+    >
+      {/* Header */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-[#F8FAFC]">
+            {t.courseMapTitle}
+          </h2>
+          <p className="mt-0.5 text-xs text-[#94A3B8]">{t.courseMapSubtitle}</p>
+        </div>
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#334155] hover:bg-[#172033] hover:text-[#F8FAFC]"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>{t.backToPractice}</span>
+          <kbd className="rounded border border-[#1E293B] bg-[#0F1522] px-1 font-mono text-[10px] text-[#64748B]">
+            Esc
+          </kbd>
+        </button>
+      </div>
+
+      {/* Chapter Cards */}
+      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+        {chapters.map((ch, idx) => {
+          const badge = tierBadge(ch.tier, t);
+          const coveragePct =
+            ch.totalConcepts > 0 ? Math.round((ch.seenConcepts / ch.totalConcepts) * 100) : 0;
+          const shieldPct = Math.round(ch.avgRetrievability * 100);
+          const notes = chapterNotes?.[ch.topic];
+          const isRecapOpen = openRecapTopic === ch.topic;
+
+          return (
+            <motion.div
+              key={ch.topic}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, delay: idx * 0.04, ease: 'easeOut' }}
+              className={`group flex flex-col justify-between rounded-xl border p-4 transition-colors ${
+                ch.needsStabilization
+                  ? 'border-[#F59E0B]/45 bg-[#121622] hover:border-[#F59E0B]/70'
+                  : ch.tier === 'mastered'
+                    ? 'border-[#10B981]/35 bg-[#0E1721] hover:border-[#10B981]/60'
+                    : 'border-[#1B2434] bg-[#111827]/95 hover:border-[#2C3A52]'
+              }`}
+            >
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[11px] font-semibold text-[#475569] tabular-nums">
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <h3 className="truncate font-display text-sm font-semibold text-[#F8FAFC]">
+                        {ch.topic}
+                      </h3>
+                    </div>
+                    <p className="mt-1 font-mono text-[11px] text-[#64748B] tabular-nums">
+                      {ch.seenConcepts}/{ch.totalConcepts} {t.colConcepts.toLowerCase()} ·{' '}
+                      {ch.seenQuestions}/{ch.totalQuestions} {t.colQs}
+                    </p>
+                  </div>
+
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold ${badge.classes}`}
+                  >
+                    {ch.tier === 'mastered' && <Sparkles className="h-2.5 w-2.5" />}
+                    {badge.label}
+                  </span>
+                </div>
+
+                {/* Mastery + Coverage Progress Bar */}
+                <div className="mt-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                    <span className="text-[#94A3B8]">
+                      {t.masteryLabel}:{' '}
+                      <span className="font-semibold text-[#F8FAFC]">
+                        {ch.seenConcepts > 0 ? `${ch.masteryPct}%` : '—'}
+                      </span>{' '}
+                      <span className="text-[#64748B]">(Elo {ch.elo})</span>
+                    </span>
+                    <span className="text-[#64748B]">{coveragePct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1B2434]">
+                    <motion.div
+                      initial={{ width: 0 }}
+                      animate={{ width: `${Math.max(ch.seenConcepts > 0 ? 6 : 0, ch.masteryPct)}%` }}
+                      transition={{ duration: 0.45, delay: 0.05 + idx * 0.04, ease: 'easeOut' }}
+                      className={`h-full rounded-full ${
+                        ch.tier === 'mastered'
+                          ? 'bg-[#10B981]'
+                          : ch.tier === 'ready'
+                            ? 'bg-[#38BDF8]'
+                            : 'bg-[#F59E0B]'
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                {/* FSRS-5 Memory Shield Indicator */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  {ch.needsStabilization ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-[#F59E0B]/40 bg-[#261B0A] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#FBBF24]">
+                      <ShieldAlert className="h-3 w-3 animate-pulse" />
+                      {t.memoryShieldDecay(ch.dueConceptCount)}
+                    </span>
+                  ) : ch.seenConcepts > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-[#10B981]/35 bg-[#0B2620] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#34D399]">
+                      <ShieldCheck className="h-3 w-3" />
+                      {t.memoryShieldOk(shieldPct)}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[10px] text-[#475569]">
+                      FSRS-5 · {ch.totalConcepts} {t.colConcepts.toLowerCase()}
+                    </span>
+                  )}
+
+                  {notes && notes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOpenRecapTopic(isRecapOpen ? null : ch.topic)}
+                      className="inline-flex items-center gap-1 rounded border border-[#243247] bg-[#0D1420] px-2 py-0.5 text-[11px] font-medium text-[#7DD3FC] transition-colors hover:border-[#38BDF8]/50 hover:bg-[#112238]"
+                    >
+                      <BookOpen className="h-3 w-3" />
+                      <span>{t.ficheExpressToggle}</span>
+                      <ChevronDown
+                        className={`h-3 w-3 transition-transform ${isRecapOpen ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+                  )}
+                </div>
+
+                {/* Optional 60s Chapter Recap (Fiche Express) */}
+                <AnimatePresence initial={false}>
+                  {notes && isRecapOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.18 }}
+                      className="overflow-hidden"
+                    >
+                      <ul className="mt-3 space-y-1.5 rounded-lg border border-[#1E293B] bg-[#090D15] p-3 text-xs leading-relaxed text-[#CBD5E1]">
+                        {notes.map((bullet, bIdx) => (
+                          <li key={bIdx} className="flex items-start gap-2">
+                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#38BDF8]" />
+                            <span>
+                              <FormatCodeText text={bullet} />
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* Actions */}
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#182130] pt-3">
+                {ch.needsStabilization && (
+                  <button
+                    type="button"
+                    onClick={() => onStabilizeTopic(ch.topic)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#F59E0B] px-3 py-1.5 text-xs font-semibold text-[#0B0F17] transition-colors hover:bg-[#FBBF24]"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    <span>{t.stabilizeBtn(ch.dueConceptCount)}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onDrillTopic(ch.topic)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    ch.needsStabilization
+                      ? 'border border-[#243247] bg-[#0F1522] text-[#CBD5E1] hover:border-[#38BDF8]/50 hover:text-[#F8FAFC]'
+                      : 'bg-[#38BDF8]/15 text-[#7DD3FC] border border-[#38BDF8]/35 hover:bg-[#38BDF8]/25'
+                  }`}
+                >
+                  <Play className="h-3 w-3" />
+                  <span>{t.drillTopicBtn}</span>
+                </button>
+              </div>
+            </motion.div>
+          );
+        })}
+      </div>
+    </motion.div>
+  );
+}
