@@ -5,6 +5,34 @@ export interface ParsePoolResult {
   errors: string[];
   skippedCount: number;
   chapterNotes?: Record<string, string[]>;
+  /** Optional top-level subject/category declared by the JSON or AI prompt */
+  category?: string;
+}
+
+/**
+ * Matches a candidate category string against existing user categories
+ * case- and accent-insensitively. Returns the canonical existing name if
+ * found, or the trimmed candidate string otherwise.
+ */
+export function resolveMatchingCategory(
+  candidate: string | undefined | null,
+  existingCategories: string[]
+): string | undefined {
+  if (!candidate || typeof candidate !== 'string') return undefined;
+  const trimmed = candidate.trim();
+  if (!trimmed) return undefined;
+  const norm = (s: string) =>
+    s
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  const target = norm(trimmed);
+  for (const existing of existingCategories) {
+    if (norm(existing) === target) return existing;
+  }
+  return trimmed;
 }
 
 export interface MergePoolResult {
@@ -299,6 +327,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
 
   let items: unknown[];
   let chapterNotes: Record<string, string[]> | undefined;
+  let category: string | undefined;
   if (Array.isArray(parsed)) {
     items = parsed;
   } else if (
@@ -308,6 +337,15 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
   ) {
     const rec = parsed as Record<string, unknown>;
     items = rec.questions as unknown[];
+    const rawCat =
+      typeof rec.category === 'string'
+        ? rec.category
+        : typeof rec.subject === 'string'
+          ? rec.subject
+          : undefined;
+    if (rawCat && rawCat.trim().length > 0) {
+      category = rawCat.trim().slice(0, 60);
+    }
     if (rec.chapterNotes && typeof rec.chapterNotes === 'object' && !Array.isArray(rec.chapterNotes)) {
       const cleanedNotes: Record<string, string[]> = {};
       for (const [k, v] of Object.entries(rec.chapterNotes as Record<string, unknown>)) {
@@ -361,6 +399,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
     errors,
     skippedCount: errors.length,
     ...(chapterNotes ? { chapterNotes } : {}),
+    ...(category ? { category } : {}),
   };
 }
 

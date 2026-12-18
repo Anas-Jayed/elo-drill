@@ -187,6 +187,7 @@ const PROGRESS_STORAGE_KEY = 'se_drill_local_progress_v1';
 const SAVED_DECKS_STORAGE_KEY = 'elo_drill_saved_decks_v1';
 const DECK_PROGRESS_MAP_KEY = 'elo_drill_deck_progress_v1';
 const ACTIVE_DECK_ID_KEY = 'elo_drill_active_deck_id_v1';
+const SUBJECT_CATEGORIES_KEY = 'elo_drill_subject_categories_v1';
 
 export function loadPersistedPool(): PersistedPool {
   try {
@@ -363,5 +364,68 @@ export function deleteDeckProgress(deckId: string): void {
     window.localStorage.setItem(DECK_PROGRESS_MAP_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage errors
+  }
+}
+
+export function loadSubjectCategories(): string[] {
+  try {
+    const raw = window.localStorage.getItem(SUBJECT_CATEGORIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(trimmed);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveSubjectCategories(categories: string[]): void {
+  try {
+    window.localStorage.setItem(SUBJECT_CATEGORIES_KEY, JSON.stringify(categories));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export interface DeckProgressSummary {
+  answered: number;
+  accuracyPct: number;
+  avgElo: number;
+}
+
+export function loadAllDeckProgressSummaries(): Record<string, DeckProgressSummary> {
+  try {
+    const raw = window.localStorage.getItem(DECK_PROGRESS_MAP_KEY);
+    if (!raw) return {};
+    const map = JSON.parse(raw) as Record<string, Partial<UserProgress>>;
+    const out: Record<string, DeckProgressSummary> = {};
+    for (const [deckId, prog] of Object.entries(map)) {
+      if (!prog || typeof prog !== 'object') continue;
+      const answered = typeof prog.totalAnswered === 'number' ? prog.totalAnswered : 0;
+      const correct = typeof prog.totalCorrect === 'number' ? prog.totalCorrect : 0;
+      const stats = prog.topicStats && typeof prog.topicStats === 'object' ? Object.values(prog.topicStats) : [];
+      const eloSum = stats.reduce((s, st) => s + (typeof st?.elo === 'number' ? st.elo : 1000), 0);
+      const avgElo = stats.length > 0 ? Math.round(eloSum / stats.length) : 1000;
+      out[deckId] = {
+        answered,
+        accuracyPct: answered > 0 ? Math.round((correct / answered) * 100) : 0,
+        avgElo,
+      };
+    }
+    return out;
+  } catch {
+    return {};
   }
 }

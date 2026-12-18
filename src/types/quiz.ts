@@ -264,6 +264,8 @@ export interface SavedDeck {
   savedAt: number;
   questions: PoolQuestion[];
   chapterNotes?: Record<string, string[]>;
+  /** Optional subject/category name (e.g. "Systèmes & C", "Algorithmique") */
+  category?: string;
 }
 
 export interface CommunityPoolMeta {

@@ -21,22 +21,29 @@ import {
   syncProgressWithPool,
 } from './engine/eloEngine';
 import { resetNeuralModelToHumanPrior } from './engine/neuralPredictor';
-import { mergeQuestionPools, parseQuestionsJson } from './engine/poolParser';
+import {
+  mergeQuestionPools,
+  parseQuestionsJson,
+  resolveMatchingCategory,
+} from './engine/poolParser';
 import {
   clearPersistedPool,
   clearPersistedProgress,
   deleteDeckProgress,
   loadActiveDeckId,
+  loadAllDeckProgressSummaries,
   loadDeckProgress,
   loadPersistedPool,
   loadPersistedProgress,
   loadSavedDecks,
+  loadSubjectCategories,
   migrateUserProgress,
   saveActiveDeckId,
   saveDeckProgress,
   savePersistedPool,
   savePersistedProgress,
   saveSavedDecks,
+  saveSubjectCategories,
 } from './engine/storage';
 import { useQuestionTelemetry } from './hooks/useQuestionTelemetry';
 import {
@@ -161,6 +168,16 @@ export default function App() {
     initial.chapterNotes
   );
   const [savedDecks, setSavedDecks] = useState<SavedDeck[]>(initial.savedDecks);
+  const [categories, setCategories] = useState<string[]>(() => {
+    const stored = loadSubjectCategories();
+    const merged = [...stored];
+    for (const d of initial.savedDecks) {
+      if (d.category && !merged.some((c) => c.toLowerCase() === d.category!.toLowerCase())) {
+        merged.push(d.category);
+      }
+    }
+    return merged;
+  });
   const [activeDeckId, setActiveDeckId] = useState<string | null>(initial.activeDeckId);
   const [progress, setProgress] = useState<UserProgress>(initial.progress);
   const [focusTopic, setFocusTopic] = useState<string | null>(null);
@@ -221,11 +238,84 @@ export default function App() {
     }
   }, [activeDeckId, pool.length, progress]);
 
+  const ensureCategory = useCallback((rawCategory?: string): string | undefined => {
+    if (!rawCategory || !rawCategory.trim()) return undefined;
+    const matched = resolveMatchingCategory(rawCategory, categories);
+    if (!matched) return undefined;
+    if (!categories.some((c) => c.toLowerCase() === matched.toLowerCase())) {
+      const next = [...categories, matched];
+      setCategories(next);
+      saveSubjectCategories(next);
+    }
+    return matched;
+  }, [categories]);
+
+  const handleAddCategory = useCallback(
+    (name: string) => {
+      const trimmed = name.trim().slice(0, 60);
+      if (!trimmed) return;
+      if (categories.some((c) => c.toLowerCase() === trimmed.toLowerCase())) return;
+      const next = [...categories, trimmed];
+      setCategories(next);
+      saveSubjectCategories(next);
+    },
+    [categories]
+  );
+
+  const handleDeleteCategory = useCallback(
+    (name: string) => {
+      const nextCats = categories.filter((c) => c.toLowerCase() !== name.toLowerCase());
+      setCategories(nextCats);
+      saveSubjectCategories(nextCats);
+      const nextDecks = savedDecks.map((d) =>
+        d.category && d.category.toLowerCase() === name.toLowerCase()
+          ? { ...d, category: undefined }
+          : d
+      );
+      setSavedDecks(nextDecks);
+      saveSavedDecks(nextDecks);
+    },
+    [categories, savedDecks]
+  );
+
+  const handleAssignDeckCategory = useCallback(
+    (deckId: string, category: string | undefined) => {
+      const canonical = ensureCategory(category);
+      const nextDecks = savedDecks.map((d) =>
+        d.id === deckId ? { ...d, category: canonical } : d
+      );
+      setSavedDecks(nextDecks);
+      saveSavedDecks(nextDecks);
+    },
+    [ensureCategory, savedDecks]
+  );
+
+  const deckProgressSummaries = useMemo(() => {
+    const summaries = loadAllDeckProgressSummaries();
+    if (activeDeckId && pool.length > 0) {
+      const stats = Object.values(progress.topicStats);
+      const avgElo =
+        stats.length > 0
+          ? Math.round(stats.reduce((s, st) => s + st.elo, 0) / stats.length)
+          : 1000;
+      summaries[activeDeckId] = {
+        answered: progress.totalAnswered,
+        accuracyPct:
+          progress.totalAnswered > 0
+            ? Math.round((progress.totalCorrect / progress.totalAnswered) * 100)
+            : 0,
+        avgElo,
+      };
+    }
+    return summaries;
+  }, [activeDeckId, pool.length, progress, savedDecks]);
+
   const upsertSavedDeck = useCallback(
     (
       questions: PoolQuestion[],
       rawName: string,
-      notes?: Record<string, string[]>
+      notes?: Record<string, string[]>,
+      category?: string
     ): string => {
       const cleanName = rawName.replace(/\.json$/i, '').trim() || 'Saved Pool';
       const existing = savedDecks.find(
@@ -234,12 +324,14 @@ export default function App() {
       const deckId =
         existing?.id ?? `deck_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const mergedNotes = notes ?? existing?.chapterNotes;
+      const resolvedCategory = ensureCategory(category) ?? existing?.category;
       const entry: SavedDeck = {
         id: deckId,
         name: cleanName,
         savedAt: Date.now(),
         questions,
         ...(mergedNotes ? { chapterNotes: mergedNotes } : {}),
+        ...(resolvedCategory ? { category: resolvedCategory } : {}),
       };
       const next = existing
         ? [entry, ...savedDecks.filter((d) => d.id !== existing.id)]
@@ -249,7 +341,7 @@ export default function App() {
       setSavedDecks(next);
       return deckId;
     },
-    [savedDecks]
+    [ensureCategory, savedDecks]
   );
 
   const handleImportQuestions = useCallback(
@@ -257,7 +349,8 @@ export default function App() {
       incoming: PoolQuestion[],
       sourceName: string,
       persistAsDeck = true,
-      incomingNotes?: Record<string, string[]>
+      incomingNotes?: Record<string, string[]>,
+      category?: string
     ) => {
       const mergedNotes =
         incomingNotes || chapterNotes
@@ -265,7 +358,7 @@ export default function App() {
           : undefined;
       let deckId = activeDeckId;
       if (persistAsDeck) {
-        const savedId = upsertSavedDeck(incoming, sourceName, mergedNotes);
+        const savedId = upsertSavedDeck(incoming, sourceName, mergedNotes, category);
         if (!deckId) {
           deckId = savedId;
           setActiveDeckId(deckId);
@@ -333,7 +426,8 @@ export default function App() {
       deckName: string,
       persistAsDeck = false,
       knownDeckId?: string,
-      incomingNotes?: Record<string, string[]>
+      incomingNotes?: Record<string, string[]>,
+      category?: string
     ) => {
       if (activeDeckId && pool.length > 0) {
         const res = saveDeckProgress(activeDeckId, progress);
@@ -341,8 +435,8 @@ export default function App() {
       }
 
       const targetDeckId = persistAsDeck
-        ? upsertSavedDeck(incoming, deckName, incomingNotes)
-        : (knownDeckId ?? upsertSavedDeck(incoming, deckName, incomingNotes));
+        ? upsertSavedDeck(incoming, deckName, incomingNotes, category)
+        : (knownDeckId ?? upsertSavedDeck(incoming, deckName, incomingNotes, category));
 
       const nextSources: ImportedSourceMeta[] = [
         {
@@ -938,6 +1032,11 @@ export default function App() {
               onClearPool={handleClearPool}
               onExportBackup={handleExportBackup}
               onImportBackup={handleImportBackup}
+              categories={categories}
+              deckProgressSummaries={deckProgressSummaries}
+              onAddCategory={handleAddCategory}
+              onDeleteCategory={handleDeleteCategory}
+              onAssignDeckCategory={handleAssignDeckCategory}
               lang={lang}
               storageWarning={storageWarning}
             />

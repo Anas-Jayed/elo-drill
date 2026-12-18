@@ -5,6 +5,7 @@ import {
   mergeQuestionPools,
   parseQuestionsJson,
   repairInvalidEscapes,
+  resolveMatchingCategory,
   SAMPLE_SCHEMA_JSON,
 } from '../src/engine/poolParser';
 import type { PoolQuestion } from '../src/types/quiz';
@@ -309,4 +310,32 @@ test('mergeQuestionPools keeps the incoming definition and its hint fields', () 
   assert.equal(merged.length, 1);
   assert.equal(merged[0].hint, 'New hint');
   assert.deepEqual(merged[0].optionExplanations, ['1', '2', '3', '4']);
+});
+
+test('parseQuestionsJson extracts top-level category or subject alias from wrapper objects', () => {
+  const withCat = parseQuestionsJson(
+    JSON.stringify({
+      category: 'Systèmes & C',
+      questions: [questionJson({ id: 'cat-1' })],
+    })
+  );
+  assert.equal(withCat.errors.length, 0);
+  assert.equal(withCat.category, 'Systèmes & C');
+
+  const withSubject = parseQuestionsJson(
+    JSON.stringify({
+      subject: 'Algorithmique',
+      questions: [questionJson({ id: 'cat-2' })],
+    })
+  );
+  assert.equal(withSubject.errors.length, 0);
+  assert.equal(withSubject.category, 'Algorithmique');
+});
+
+test('resolveMatchingCategory matches existing subjects case- and accent-insensitively', () => {
+  const existing = ['Systèmes & C', 'Bases de données', 'Algorithmique'];
+  assert.equal(resolveMatchingCategory('systemes & c', existing), 'Systèmes & C');
+  assert.equal(resolveMatchingCategory('  BASES DE DONNEES ', existing), 'Bases de données');
+  assert.equal(resolveMatchingCategory('Réseaux', existing), 'Réseaux');
+  assert.equal(resolveMatchingCategory('   ', existing), undefined);
 });

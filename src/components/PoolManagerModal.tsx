@@ -9,13 +9,21 @@ import {
   Download,
   ExternalLink,
   FileJson,
+  FolderPlus,
   Globe,
   RotateCcw,
   Sparkles,
+  Tag,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import { parseQuestionsJson, SAMPLE_SCHEMA_JSON } from '../engine/poolParser';
+import {
+  parseQuestionsJson,
+  resolveMatchingCategory,
+  SAMPLE_SCHEMA_JSON,
+} from '../engine/poolParser';
+import type { DeckProgressSummary } from '../engine/storage';
 import {
   INITIAL_TOPIC_ELO,
   type CommunityPoolMeta,
@@ -40,7 +48,8 @@ interface PoolManagerModalProps {
     questions: PoolQuestion[],
     sourceName: string,
     persistAsDeck?: boolean,
-    chapterNotes?: Record<string, string[]>
+    chapterNotes?: Record<string, string[]>,
+    category?: string
   ) => {
     added: number;
     updated: number;
@@ -51,7 +60,8 @@ interface PoolManagerModalProps {
     deckName: string,
     persistAsDeck?: boolean,
     knownDeckId?: string,
-    chapterNotes?: Record<string, string[]>
+    chapterNotes?: Record<string, string[]>,
+    category?: string
   ) => {
     storageWarning?: string;
   };
@@ -60,57 +70,35 @@ interface PoolManagerModalProps {
   onClearPool: () => void;
   onExportBackup?: () => void;
   onImportBackup?: (rawJson: string) => boolean;
+  categories?: string[];
+  deckProgressSummaries?: Record<string, DeckProgressSummary>;
+  onAddCategory?: (name: string) => void;
+  onDeleteCategory?: (name: string) => void;
+  onAssignDeckCategory?: (deckId: string, category: string | undefined) => void;
   lang: Lang;
   storageWarning?: string | null;
 }
 
 /**
- * Copyable authoring prompt. Any general-purpose LLM (ChatGPT, Gemini, Claude,
- * Qwen, ...) can generate pools with rich Socratic `hint` strings and per-option
- * trap explanations directly inside the JSON — the app stays 100% static and
- * needs zero API keys.
+ * Dynamic copyable authoring prompt. Injects the student's existing subject
+ * categories so any LLM (ChatGPT, Gemini, Claude, Qwen, ...) tags the JSON
+ * with `"category"` and ELO Drill auto-files it with isolated per-subject Elo.
  */
-const HINT_AUTHORING_PROMPT = `Using ONLY my attached course notes as the knowledge source, generate a valid raw JSON array of MCQs for an adaptive exam trainer.
+function buildAuthoringPrompt(lang: Lang, categories: string[]): string {
+  const hasCats = categories.length > 0;
+  const catList = categories.map((c) => `"${c}"`).join(', ');
+  const exampleCat = hasCats ? categories[0] : lang === 'fr' ? 'Systèmes & C' : 'Algorithms';
 
-### Hard format rules
-- Root must be a JSON array of question objects. Every question has EXACTLY 4 options in "options" (never 5).
-- "correctIndices" holds 0-based indices (0-3); set "isMultiSelect": true when 2+ indices are correct.
-- "conceptId": shared slug for twin questions on the same concept. "topic": keep to 5-8 broad topics.
-- "elo": integer from 850 (basic) to 1550 (code/command tracing).
-- Every wrong option must be a plausible near-miss (wrong flag of the same tool, swapped syntax, closely related command), roughly equal in length to the correct one.
-
-### NEW optional fields (fill them for every question)
-- "hint": one short Socratic sentence that NEVER reveals the answer. Name the concept, the pitfall or the relevant rule; the student must still do the reasoning. Plain text or \`inline code\` only.
-- "optionExplanations": an array of EXACTLY 4 strings, in the SAME order as "options". Each string explains why that option is correct, or names the exact trap it sets. These notes are shown after submitting.
-- Both fields are optional for the parser, but a pool without them loses the hint button and the per-option reasoning UI.
-
-### Output (return ONLY valid raw JSON, no markdown commentary)
-[
-  {
-    "id": "unique-id-1a",
-    "conceptId": "same-concept-slug",
-    "topic": "Broad Topic Name",
-    "elo": 1200,
-    "isMultiSelect": false,
-    "question": "...",
-    "codeSnippet": null,
-    "options": ["...", "...", "...", "..."],
-    "correctIndices": [0],
-    "explanation": "Concise 2-sentence explanation of the correct answer.",
-    "hint": "Socratic nudge that points at the concept without revealing the answer.",
-    "optionExplanations": [
-      "Why option 1 is correct (or the exact trap it sets).",
-      "Why option 2 is a trap.",
-      "Why option 3 is a trap.",
-      "Why option 4 is a trap."
-    ]
-  }
-]`;
-
-const HINT_AUTHORING_PROMPT_FR = `En te basant UNIQUEMENT sur mes notes de cours ci-jointes, génère un tableau JSON brut valide de QCM pour un entraîneur adaptatif.
+  if (lang === 'fr') {
+    const catRule = hasCats
+      ? `- "category" : choisis EXACTEMENT une matière parmi mes catégories existantes [${catList}] si elle correspond ; sinon propose un nom court de nouvelle matière.`
+      : `- "category" : nom court de la matière du cours (ex. "Systèmes & C", "Algorithmique", "Bases de données") pour classer automatiquement le deck et isoler son Elo.`;
+    return `En te basant UNIQUEMENT sur mes notes de cours ci-jointes, génère un objet JSON brut valide de QCM pour un entraîneur adaptatif.
 
 ### Règles strictes
-- La racine doit être un tableau JSON d'objets (ou { "chapterNotes": {...}, "questions": [...] }). Chaque question a EXACTEMENT 4 choix dans "options".
+- La racine doit être un objet JSON : { "category": "...", "questions": [...] } (tu peux aussi ajouter "chapterNotes": { "Thème": ["point clé 1", ...] }).
+${catRule}
+- Chaque question a EXACTEMENT 4 choix dans "options".
 - "correctIndices" contient les indices 0-3 ; mets "isMultiSelect": true dès qu'il y a 2+ bonnes réponses.
 - "conceptId" : identifiant partagé entre 2 questions jumelles reformulées sur la même notion. "topic" : garde 5 à 7 thèmes larges.
 - "elo" : entier entre 850 (bases) et 1550 (traçage de code / cas limites).
@@ -121,22 +109,71 @@ const HINT_AUTHORING_PROMPT_FR = `En te basant UNIQUEMENT sur mes notes de cours
 - "optionExplanations" : tableau d'EXACTEMENT 4 phrases (même ordre que "options") expliquant pourquoi chaque choix est juste ou quel piège il tend.
 
 ### Sortie (UNIQUEMENT du JSON brut valide, aucun texte autour)
-[
-  {
-    "id": "notion-1a",
-    "conceptId": "notion-cle",
-    "topic": "Thème large",
-    "elo": 1200,
-    "isMultiSelect": false,
-    "question": "...",
-    "codeSnippet": null,
-    "options": ["...", "...", "...", "..."],
-    "correctIndices": [0],
-    "explanation": "Explication claire en 2 phrases.",
-    "hint": "Indice court sans dévoiler la réponse.",
-    "optionExplanations": ["...", "...", "...", "..."]
+{
+  "category": "${exampleCat}",
+  "questions": [
+    {
+      "id": "notion-1a",
+      "conceptId": "notion-cle",
+      "topic": "Thème large",
+      "elo": 1200,
+      "isMultiSelect": false,
+      "question": "...",
+      "codeSnippet": null,
+      "options": ["...", "...", "...", "..."],
+      "correctIndices": [0],
+      "explanation": "Explication claire en 2 phrases.",
+      "hint": "Indice court sans dévoiler la réponse.",
+      "optionExplanations": ["...", "...", "...", "..."]
+    }
+  ]
+}`;
   }
-]`;
+
+  const catRule = hasCats
+    ? `- "category": pick an EXACT match from my existing subjects [${catList}] if it fits; otherwise propose a short new subject name.`
+    : `- "category": a short subject name for this course (e.g. "Algorithms", "Operating Systems", "Databases") so the app auto-files the deck with isolated Elo.`;
+  return `Using ONLY my attached course notes as the knowledge source, generate a valid raw JSON object of MCQs for an adaptive exam trainer.
+
+### Hard format rules
+- Root must be a JSON object: { "category": "...", "questions": [...] } (you may also include "chapterNotes": { "Topic": ["key point 1", ...] }).
+${catRule}
+- Every question has EXACTLY 4 options in "options" (never 5).
+- "correctIndices" holds 0-based indices (0-3); set "isMultiSelect": true when 2+ indices are correct.
+- "conceptId": shared slug for twin questions on the same concept. "topic": keep to 5-8 broad topics.
+- "elo": integer from 850 (basic) to 1550 (code/command tracing).
+- Every wrong option must be a plausible near-miss (wrong flag of the same tool, swapped syntax, closely related command), roughly equal in length to the correct one.
+
+### Pedagogical fields (fill them for every question)
+- "hint": one short Socratic sentence that NEVER reveals the answer. Name the concept, the pitfall or the relevant rule; the student must still do the reasoning. Plain text or \`inline code\` only.
+- "optionExplanations": an array of EXACTLY 4 strings, in the SAME order as "options". Each string explains why that option is correct, or names the exact trap it sets.
+
+### Output (return ONLY valid raw JSON, no markdown commentary)
+{
+  "category": "${exampleCat}",
+  "questions": [
+    {
+      "id": "unique-id-1a",
+      "conceptId": "same-concept-slug",
+      "topic": "Broad Topic Name",
+      "elo": 1200,
+      "isMultiSelect": false,
+      "question": "...",
+      "codeSnippet": null,
+      "options": ["...", "...", "...", "..."],
+      "correctIndices": [0],
+      "explanation": "Concise 2-sentence explanation of the correct answer.",
+      "hint": "Socratic nudge that points at the concept without revealing the answer.",
+      "optionExplanations": [
+        "Why option 1 is correct (or the exact trap it sets).",
+        "Why option 2 is a trap.",
+        "Why option 3 is a trap.",
+        "Why option 4 is a trap."
+      ]
+    }
+  ]
+}`;
+}
 
 function summarizeQuestions(questions: PoolQuestion[]) {
   const elos = questions.map((q) => q.elo);
@@ -182,16 +219,28 @@ export function PoolManagerModal({
   onClearPool,
   onExportBackup,
   onImportBackup,
+  categories = [],
+  deckProgressSummaries = {},
+  onAddCategory,
+  onDeleteCategory,
+  onAssignDeckCategory,
   lang,
   storageWarning = null,
 }: PoolManagerModalProps) {
   const t = UI_TEXT[lang];
-  const authoringPrompt = lang === 'fr' ? HINT_AUTHORING_PROMPT_FR : HINT_AUTHORING_PROMPT;
+  const authoringPrompt = useMemo(
+    () => buildAuthoringPrompt(lang, categories),
+    [lang, categories]
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<'community' | 'saved' | 'upload' | 'paste'>(
     savedDecks.length > 0 ? 'saved' : 'community'
   );
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('__all__');
+  const [newCategoryInput, setNewCategoryInput] = useState('');
+  const [importTargetCategory, setImportTargetCategory] = useState<string>('__auto__');
+  const [importMode, setImportMode] = useState<'isolated' | 'merge'>('isolated');
   const [communityPools, setCommunityPools] = useState<CommunityPoolMeta[]>([]);
   const [communityLoading, setCommunityLoading] = useState<boolean>(false);
   const [busyCommunityId, setBusyCommunityId] = useState<string | null>(null);
@@ -263,6 +312,24 @@ export function PoolManagerModal({
     }));
   }, [pool, seenQuestionIds, topicStats]);
 
+  const filteredSavedDecks = useMemo(() => {
+    if (selectedCategoryFilter === '__all__') return savedDecks;
+    if (selectedCategoryFilter === '__uncategorized__') {
+      return savedDecks.filter((d) => !d.category);
+    }
+    return savedDecks.filter(
+      (d) => d.category?.toLowerCase() === selectedCategoryFilter.toLowerCase()
+    );
+  }, [savedDecks, selectedCategoryFilter]);
+
+  const handleAddSubjectSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newCategoryInput.trim();
+    if (!trimmed || !onAddCategory) return;
+    onAddCategory(trimmed);
+    setNewCategoryInput('');
+  };
+
   if (mode === 'modal' && !isOpen) return null;
 
   const handleFiles = async (fileList: FileList | File[]) => {
@@ -271,6 +338,7 @@ export function PoolManagerModal({
 
     let totalAdded = 0;
     let totalUpdated = 0;
+    let lastRoutedCategory: string | undefined;
     const allErrors: string[] = [];
     let storageWarning: string | undefined;
 
@@ -293,10 +361,35 @@ export function PoolManagerModal({
         }
 
         if (parsed.questions.length > 0) {
-          const res = onImportQuestions(parsed.questions, file.name, true, parsed.chapterNotes);
-          totalAdded += res.added;
-          totalUpdated += res.updated;
-          if (res.storageWarning) storageWarning = res.storageWarning;
+          const resolvedCategory =
+            importTargetCategory !== '__auto__'
+              ? importTargetCategory
+              : resolveMatchingCategory(parsed.category, categories);
+          if (resolvedCategory) lastRoutedCategory = resolvedCategory;
+
+          if (importMode === 'isolated' || pool.length === 0) {
+            const res = onLoadDeck(
+              parsed.questions,
+              file.name,
+              true,
+              undefined,
+              parsed.chapterNotes,
+              resolvedCategory
+            );
+            totalAdded += parsed.questions.length;
+            if (res.storageWarning) storageWarning = res.storageWarning;
+          } else {
+            const res = onImportQuestions(
+              parsed.questions,
+              file.name,
+              true,
+              parsed.chapterNotes,
+              resolvedCategory
+            );
+            totalAdded += res.added;
+            totalUpdated += res.updated;
+            if (res.storageWarning) storageWarning = res.storageWarning;
+          }
         }
       } catch (err) {
         allErrors.push(
@@ -309,6 +402,7 @@ export function PoolManagerModal({
 
     if (totalAdded > 0 || totalUpdated > 0) {
       const details: string[] = [];
+      if (lastRoutedCategory) details.push(t.routedToSubject(lastRoutedCategory));
       if (storageWarning) details.push(storageWarning);
       if (allErrors.length > 0) details.push(...allErrors);
       setStatusNotice({
@@ -338,19 +432,49 @@ export function PoolManagerModal({
       return;
     }
 
-    const label = `Pasted JSON (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
-    const res = onImportQuestions(parsed.questions, label, true, parsed.chapterNotes);
-    const details: string[] = [];
-    if (res.storageWarning) details.push(res.storageWarning);
-    if (parsed.errors.length > 0) {
-      details.push(...parsed.errors.slice(0, 5));
-    }
+    const resolvedCategory =
+      importTargetCategory !== '__auto__'
+        ? importTargetCategory
+        : resolveMatchingCategory(parsed.category, categories);
+    const label = resolvedCategory
+      ? `${resolvedCategory} (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+      : `Pasted JSON (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
 
-    setStatusNotice({
-      kind: 'success',
-      title: t.mergedSuccess(res.added, res.updated),
-      details,
-    });
+    const details: string[] = [];
+    if (resolvedCategory) details.push(t.routedToSubject(resolvedCategory));
+
+    if (importMode === 'isolated' || pool.length === 0) {
+      const res = onLoadDeck(
+        parsed.questions,
+        label,
+        true,
+        undefined,
+        parsed.chapterNotes,
+        resolvedCategory
+      );
+      if (res.storageWarning) details.push(res.storageWarning);
+      if (parsed.errors.length > 0) details.push(...parsed.errors.slice(0, 5));
+      setStatusNotice({
+        kind: 'success',
+        title: t.loadedPoolSuccess(label, parsed.questions.length),
+        details,
+      });
+    } else {
+      const res = onImportQuestions(
+        parsed.questions,
+        label,
+        true,
+        parsed.chapterNotes,
+        resolvedCategory
+      );
+      if (res.storageWarning) details.push(res.storageWarning);
+      if (parsed.errors.length > 0) details.push(...parsed.errors.slice(0, 5));
+      setStatusNotice({
+        kind: 'success',
+        title: t.mergedSuccess(res.added, res.updated),
+        details,
+      });
+    }
     setPasteText('');
   };
 
@@ -649,16 +773,112 @@ export function PoolManagerModal({
         ) : activeTab === 'saved' ? (
           <div className="space-y-3">
             <p className="text-xs text-[#94A3B8]">{t.savedSubtitle}</p>
-            {savedDecks.length === 0 ? (
+
+            {/* Subject Categories Bar */}
+            {onAddCategory && (
+              <div className="space-y-2 rounded-lg border border-[#1B2434] bg-[#090D15] p-2.5">
+                <form onSubmit={handleAddSubjectSubmit} className="flex items-center gap-2">
+                  <FolderPlus className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                  <input
+                    type="text"
+                    value={newCategoryInput}
+                    onChange={(e) => setNewCategoryInput(e.target.value)}
+                    placeholder={t.addSubjectPlaceholder}
+                    maxLength={60}
+                    className="min-w-0 flex-1 rounded border border-[#1E293B] bg-[#0D1320] px-2.5 py-1 text-xs text-[#F8FAFC] placeholder-[#475569] focus:border-[#38BDF8] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={newCategoryInput.trim().length === 0}
+                    className="rounded border border-[#38BDF8]/40 bg-[#0E1E30] px-2.5 py-1 text-xs font-semibold text-[#7DD3FC] transition-colors hover:bg-[#132942] disabled:opacity-40"
+                  >
+                    {t.addSubjectBtn}
+                  </button>
+                </form>
+
+                {(categories.length > 0 || savedDecks.some((d) => !d.category)) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategoryFilter('__all__')}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        selectedCategoryFilter === '__all__'
+                          ? 'border-[#38BDF8]/60 bg-[#0E1E30] text-[#7DD3FC]'
+                          : 'border-[#1E293B] bg-[#111827] text-[#94A3B8] hover:text-[#E2E8F0]'
+                      }`}
+                    >
+                      {t.allSubjects} ({savedDecks.length})
+                    </button>
+                    {categories.map((cat) => {
+                      const count = savedDecks.filter(
+                        (d) => d.category?.toLowerCase() === cat.toLowerCase()
+                      ).length;
+                      const active =
+                        selectedCategoryFilter.toLowerCase() === cat.toLowerCase();
+                      return (
+                        <span
+                          key={cat}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            active
+                              ? 'border-[#38BDF8]/60 bg-[#0E1E30] text-[#7DD3FC]'
+                              : 'border-[#1E293B] bg-[#111827] text-[#CBD5E1] hover:border-[#334155]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCategoryFilter(cat)}
+                            className="inline-flex items-center gap-1"
+                          >
+                            <Tag className="h-2.5 w-2.5 opacity-70" />
+                            <span>
+                              {cat} ({count})
+                            </span>
+                          </button>
+                          {onDeleteCategory && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (active) setSelectedCategoryFilter('__all__');
+                                onDeleteCategory(cat);
+                              }}
+                              className="ml-0.5 rounded text-[#64748B] hover:text-[#F87171]"
+                              aria-label={`Remove ${cat}`}
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                    {categories.length > 0 && savedDecks.some((d) => !d.category) && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryFilter('__uncategorized__')}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          selectedCategoryFilter === '__uncategorized__'
+                            ? 'border-[#38BDF8]/60 bg-[#0E1E30] text-[#7DD3FC]'
+                            : 'border-[#1E293B] bg-[#111827] text-[#64748B] hover:text-[#CBD5E1]'
+                        }`}
+                      >
+                        {t.uncategorizedLabel} ({savedDecks.filter((d) => !d.category).length})
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {filteredSavedDecks.length === 0 ? (
               <div className="rounded-lg border border-dashed border-[#243247] bg-[#090D15] px-4 py-6 text-center text-xs text-[#64748B]">
                 {t.savedEmpty}
               </div>
             ) : (
               <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
-                {savedDecks.map((deck) => {
+                {filteredSavedDecks.map((deck) => {
                   const stats = summarizeQuestions(deck.questions);
                   const diff = getDifficultyBadge(stats.eloAvg, t);
                   const isActive = activeDeckId === deck.id;
+                  const progSummary = deckProgressSummaries[deck.id];
                   return (
                     <div
                       key={deck.id}
@@ -680,6 +900,12 @@ export function PoolManagerModal({
                                 {t.activeBadge}
                               </span>
                             )}
+                            {deck.category && (
+                              <span className="inline-flex items-center gap-1 rounded border border-[#38BDF8]/30 bg-[#0E1E30] px-1.5 py-0.5 text-[10px] font-medium text-[#7DD3FC]">
+                                <Tag className="h-2.5 w-2.5" />
+                                {deck.category}
+                              </span>
+                            )}
                             <span className="rounded bg-[#112238] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#7DD3FC]">
                               {t.questionsShort(deck.questions.length)}
                             </span>
@@ -688,6 +914,37 @@ export function PoolManagerModal({
                             >
                               {diff.label}
                             </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            {progSummary && progSummary.answered > 0 && (
+                              <span className="font-mono text-[10.5px] text-[#94A3B8] tabular-nums">
+                                {t.deckProgressBadge(
+                                  progSummary.avgElo,
+                                  progSummary.answered,
+                                  progSummary.accuracyPct
+                                )}
+                              </span>
+                            )}
+                            {onAssignDeckCategory && categories.length > 0 && (
+                              <select
+                                value={deck.category ?? ''}
+                                onChange={(e) =>
+                                  onAssignDeckCategory(
+                                    deck.id,
+                                    e.target.value || undefined
+                                  )
+                                }
+                                aria-label={`Subject for ${deck.name}`}
+                                className="rounded border border-[#1E293B] bg-[#0D1320] px-1.5 py-0.5 text-[10px] text-[#94A3B8] focus:border-[#38BDF8] focus:outline-none"
+                              >
+                                <option value="">{t.uncategorizedLabel}</option>
+                                {categories.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                           <div className="mt-1.5 hidden flex-wrap gap-1 group-hover:flex">
                             {stats.topics.map((tp) => (
@@ -709,7 +966,8 @@ export function PoolManagerModal({
                                 deck.name,
                                 false,
                                 deck.id,
-                                deck.chapterNotes
+                                deck.chapterNotes,
+                                deck.category
                               );
                               setStatusNotice({
                                 kind: 'success',
@@ -725,7 +983,13 @@ export function PoolManagerModal({
                             <button
                               type="button"
                               onClick={() => {
-                                const res = onImportQuestions(deck.questions, deck.name, false);
+                                const res = onImportQuestions(
+                                  deck.questions,
+                                  deck.name,
+                                  false,
+                                  deck.chapterNotes,
+                                  deck.category
+                                );
                                 setStatusNotice({
                                   kind: 'success',
                                   title: t.mergedSuccess(res.added, res.updated),
@@ -754,49 +1018,140 @@ export function PoolManagerModal({
             )}
           </div>
         ) : activeTab === 'upload' ? (
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-            className={`rounded-lg border border-dashed px-6 py-8 text-center transition-colors ${
-              isDragging
-                ? 'border-[#38BDF8] bg-[#38BDF8]/10'
-                : 'border-[#29384F] bg-[#090D15] hover:border-[#3B5070]'
-            }`}
-          >
-            <FileJson className="mx-auto h-7 w-7 text-[#38BDF8]" />
-            <p className="mt-3 font-display text-sm font-semibold text-[#F8FAFC]">
-              {t.dropTitle}
-            </p>
-            <p className="mt-1 text-xs text-[#94A3B8]">
-              {t.dropSubtitle}
-            </p>
-            <div className="mt-4">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC]"
-              >
-                {t.chooseFilesBtn}
-              </button>
+          <div className="space-y-3">
+            {/* Subject routing + Elo isolation controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1B2434] bg-[#090D15] px-3 py-2 text-xs">
+              <label className="flex items-center gap-2 text-[#94A3B8]">
+                <span>{t.targetSubjectLabel}:</span>
+                <select
+                  value={importTargetCategory}
+                  onChange={(e) => setImportTargetCategory(e.target.value)}
+                  className="rounded border border-[#243247] bg-[#0D1320] px-2 py-1 text-xs text-[#E2E8F0] focus:border-[#38BDF8] focus:outline-none"
+                >
+                  <option value="__auto__">{t.autoFromJson}</option>
+                  {categories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {pool.length > 0 && (
+                <div className="flex items-center gap-1 rounded border border-[#1E293B] bg-[#0D1320] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('isolated')}
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      importMode === 'isolated'
+                        ? 'bg-[#172133] text-[#7DD3FC]'
+                        : 'text-[#64748B] hover:text-[#CBD5E1]'
+                    }`}
+                  >
+                    {t.importIsolatedLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('merge')}
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      importMode === 'merge'
+                        ? 'bg-[#172133] text-[#7DD3FC]'
+                        : 'text-[#64748B] hover:text-[#CBD5E1]'
+                    }`}
+                  >
+                    {t.importMergeLabel}
+                  </button>
+                </div>
+              )}
             </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,application/json"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) void handleFiles(e.target.files);
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
               }}
-            />
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              className={`rounded-lg border border-dashed px-6 py-8 text-center transition-colors ${
+                isDragging
+                  ? 'border-[#38BDF8] bg-[#38BDF8]/10'
+                  : 'border-[#29384F] bg-[#090D15] hover:border-[#3B5070]'
+              }`}
+            >
+              <FileJson className="mx-auto h-7 w-7 text-[#38BDF8]" />
+              <p className="mt-3 font-display text-sm font-semibold text-[#F8FAFC]">
+                {t.dropTitle}
+              </p>
+              <p className="mt-1 text-xs text-[#94A3B8]">
+                {t.dropSubtitle}
+              </p>
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC]"
+                >
+                  {t.chooseFilesBtn}
+                </button>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) void handleFiles(e.target.files);
+                }}
+              />
+            </div>
           </div>
         ) : (
           /* Paste Raw JSON Panel */
           <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1B2434] bg-[#090D15] px-3 py-2 text-xs">
+              <label className="flex items-center gap-2 text-[#94A3B8]">
+                <span>{t.targetSubjectLabel}:</span>
+                <select
+                  value={importTargetCategory}
+                  onChange={(e) => setImportTargetCategory(e.target.value)}
+                  className="rounded border border-[#243247] bg-[#0D1320] px-2 py-1 text-xs text-[#E2E8F0] focus:border-[#38BDF8] focus:outline-none"
+                >
+                  <option value="__auto__">{t.autoFromJson}</option>
+                  {categories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {pool.length > 0 && (
+                <div className="flex items-center gap-1 rounded border border-[#1E293B] bg-[#0D1320] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('isolated')}
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      importMode === 'isolated'
+                        ? 'bg-[#172133] text-[#7DD3FC]'
+                        : 'text-[#64748B] hover:text-[#CBD5E1]'
+                    }`}
+                  >
+                    {t.importIsolatedLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('merge')}
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      importMode === 'merge'
+                        ? 'bg-[#172133] text-[#7DD3FC]'
+                        : 'text-[#64748B] hover:text-[#CBD5E1]'
+                    }`}
+                  >
+                    {t.importMergeLabel}
+                  </button>
+                </div>
+              )}
+            </div>
+
             <textarea
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
@@ -815,7 +1170,9 @@ export function PoolManagerModal({
                 onClick={handlePasteImport}
                 className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC] disabled:cursor-not-allowed disabled:bg-[#1E293B] disabled:text-[#64748B]"
               >
-                {t.mergeBtn}
+                {importMode === 'isolated' || pool.length === 0
+                  ? t.importBtnIsolated
+                  : t.mergeBtn}
               </button>
             </div>
           </div>
