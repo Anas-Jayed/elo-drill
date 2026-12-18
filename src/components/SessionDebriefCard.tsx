@@ -9,6 +9,10 @@ export interface SessionDebriefSummary {
   correct: number;
   eloDeltaSum: number;
   fluentCount: number;
+  /** Sum of Wise & Kong (2005) × Baker (2004) continuous RTE focus scores (0..1 per item). */
+  rteFocusSum?: number;
+  /** Sum of Maris & van der Maas (2012) Signed Residual Time scores (-1..+1 per item). */
+  srtSum?: number;
   rescuedConcepts: number;
   missedTopics: string[];
 }
@@ -30,9 +34,21 @@ export function SessionDebriefCard({
 }: SessionDebriefCardProps) {
   const t = UI_TEXT[lang];
   const accuracyPct = summary.total > 0 ? Math.round((summary.correct / summary.total) * 100) : 0;
-  const focusPct = summary.total > 0 ? Math.round((summary.fluentCount / summary.total) * 100) : 0;
+  const focusPct =
+    summary.total > 0
+      ? Math.round(
+          ((summary.rteFocusSum !== undefined ? summary.rteFocusSum : summary.fluentCount) /
+            summary.total) *
+            100
+        )
+      : 0;
+  const isValidEffort = summary.total > 0 && focusPct >= 90;
   const gradeOutOf20 =
     summary.total > 0 ? ((summary.correct / summary.total) * 20).toFixed(1).replace(/\.0$/, '') : '0';
+  const srtFormatted =
+    typeof summary.srtSum === 'number'
+      ? `${summary.srtSum >= 0 ? '+' : ''}${summary.srtSum.toFixed(1)}`
+      : null;
 
   const title =
     summary.mode === 'exam_sim'
@@ -74,6 +90,18 @@ export function SessionDebriefCard({
             </div>
           </div>
         )}
+
+        {summary.mode === 'code_blitz' && srtFormatted !== null && (
+          <div className="rounded-xl border border-[#38BDF8]/40 bg-[#0E1E30] px-4 py-2 text-right">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
+              {t.debriefSrtLabel}
+            </div>
+            <div className="font-mono text-2xl font-bold text-[#F0F9FF] tabular-nums">
+              {srtFormatted}
+              <span className="text-sm font-medium text-[#7DD3FC]"> / {summary.total}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* KPI Row */}
@@ -97,8 +125,22 @@ export function SessionDebriefCard({
             <Target className="h-3.5 w-3.5 text-[#FBBF24]" />
             <span>{t.debriefFocusLabel}</span>
           </div>
-          <div className="mt-1 font-mono text-xl font-bold text-[#F8FAFC] tabular-nums">
-            {focusPct}%
+          <div className="mt-1 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-xl font-bold tabular-nums ${
+                isValidEffort ? 'text-[#34D399]' : 'text-[#F8FAFC]'
+              }`}
+            >
+              {focusPct}%
+            </span>
+            {isValidEffort && (
+              <span className="rounded border border-[#10B981]/35 bg-[#0B2620] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[#6EE7B7]">
+                RTE ≥ 90%
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 font-mono text-[10px] text-[#64748B] tabular-nums">
+            {t.debriefFluentSub(summary.fluentCount, summary.total)}
           </div>
         </div>
 

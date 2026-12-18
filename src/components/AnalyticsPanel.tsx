@@ -16,6 +16,10 @@ import {
 import { computeMasteryDiagnostics } from '../engine/eloEngine';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
 import {
+  computeCalibrationMetrics,
+  computeExamReadinessPrediction,
+} from '../engine/psychometrics';
+import {
   PRETRAINED_SOURCE_REAL,
   REPLAY_BUFFER_CAP,
   type CalibrationMetrics,
@@ -128,6 +132,16 @@ export function AnalyticsPanel({
     [pool, progress]
   );
 
+  const examPrediction = useMemo(
+    () => computeExamReadinessPrediction(pool, progress, 0),
+    [pool, progress]
+  );
+
+  const eceMetrics = useMemo(
+    () => computeCalibrationMetrics(progress.answerHistory),
+    [progress.answerHistory]
+  );
+
   const overallAccuracy =
     progress.totalAnswered > 0
       ? (progress.totalCorrect / progress.totalAnswered) * 100
@@ -140,6 +154,25 @@ export function AnalyticsPanel({
     }
     return sum;
   }, [diagnostics.behaviorBreakdown]);
+
+  const rteFocusPct = useMemo(() => {
+    if (progress.answerHistory.length === 0) return null;
+    let sum = 0;
+    for (const entry of progress.answerHistory) {
+      if (typeof entry.behavior.rteFocusScore === 'number') {
+        sum += entry.behavior.rteFocusScore;
+      } else {
+        // Fallback for older history records without rteFocusScore
+        sum +=
+          entry.behavior.state === 'rushed_guess'
+            ? 0.15
+            : entry.behavior.state === 'distracted_away'
+              ? 0.35
+              : 1.0;
+      }
+    }
+    return (sum / progress.answerHistory.length) * 100;
+  }, [progress.answerHistory]);
 
   const fluentPct =
     behaviorTotal > 0
@@ -278,8 +311,15 @@ export function AnalyticsPanel({
       {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard title={t.kpiReadiness} icon={<Target className="h-3.5 w-3.5 text-[#38BDF8]" />}>
-          <div className="font-mono text-2xl font-bold text-[#F8FAFC] tabular-nums">
-            {progress.totalAnswered > 0 ? `${Math.round(diagnostics.readiness)}%` : '—'}
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="font-mono text-2xl font-bold text-[#F8FAFC] tabular-nums">
+              {progress.totalAnswered > 0 ? `${Math.round(diagnostics.readiness)}%` : '—'}
+            </div>
+            {progress.totalAnswered > 0 && (
+              <div className="font-mono text-xs font-semibold text-[#6EE7B7] tabular-nums">
+                {examPrediction.expectedGrade20.toFixed(1)}/20
+              </div>
+            )}
           </div>
           <div className="mt-2">
             <MasteryBar
@@ -293,6 +333,11 @@ export function AnalyticsPanel({
               }
             />
           </div>
+          {progress.totalAnswered > 0 && (
+            <div className="mt-1 font-mono text-[10px] text-[#64748B] tabular-nums">
+              95% CI: {examPrediction.ci95Low20.toFixed(1)}–{examPrediction.ci95High20.toFixed(1)} / 20
+            </div>
+          )}
         </KpiCard>
 
         <KpiCard
@@ -343,6 +388,19 @@ export function AnalyticsPanel({
                 <span className="font-semibold text-[#F8FAFC]">
                   {Math.round(calibration.accuracy * 100)}%
                 </span>
+                {eceMetrics.sampleCount >= 5 && (
+                  <>
+                    {' · '}
+                    {t.eceLabel}:{' '}
+                    <span
+                      className={`font-semibold ${
+                        eceMetrics.ece <= 0.08 ? 'text-[#34D399]' : 'text-[#FBBF24]'
+                      }`}
+                    >
+                      {(eceMetrics.ece * 100).toFixed(1)}%
+                    </span>
+                  </>
+                )}
               </div>
               <div>
                 {t.samplesTrained}:{' '}
@@ -425,15 +483,31 @@ export function AnalyticsPanel({
           title={t.kpiFocus}
           icon={<Crosshair className="h-3.5 w-3.5 text-[#F59E0B]" />}
         >
-          <div className="font-mono text-2xl font-bold text-[#F8FAFC] tabular-nums">
-            {fluentPct !== null ? `${Math.round(fluentPct)}%` : '—'}
+          <div className="flex items-baseline gap-2">
+            <div className="font-mono text-2xl font-bold text-[#F8FAFC] tabular-nums">
+              {rteFocusPct !== null ? `${Math.round(rteFocusPct)}%` : '—'}
+            </div>
+            {rteFocusPct !== null && rteFocusPct >= 90 && (
+              <span className="rounded border border-[#10B981]/35 bg-[#0B2620] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[#6EE7B7]">
+                RTE ≥ 90%
+              </span>
+            )}
           </div>
           <div className="mt-2">
-            <MasteryBar pct={fluentPct ?? 0} color="bg-[#38BDF8]" />
+            <MasteryBar
+              pct={rteFocusPct ?? 0}
+              color={
+                rteFocusPct !== null && rteFocusPct >= 90
+                  ? 'bg-[#10B981]'
+                  : rteFocusPct !== null && rteFocusPct >= 75
+                    ? 'bg-[#38BDF8]'
+                    : 'bg-[#F59E0B]'
+              }
+            />
           </div>
           <div className="mt-1 font-mono text-[10px] text-[#64748B]">
             {fluentPct !== null
-              ? `${t.focusFluentPct} ${Math.round(fluentPct)}% · ${t.focusNoisyPct} ${Math.round(100 - fluentPct)}%`
+              ? `${t.focusFluentPct} ${Math.round(fluentPct)}% · RTE ${Math.round(rteFocusPct ?? 0)}%`
               : `${t.attemptsLabel}: 0`}
           </div>
         </KpiCard>
@@ -454,8 +528,8 @@ export function AnalyticsPanel({
             <div className="space-y-2.5">
               {weakTopics.map((tp) => {
                 const tier = tierOf(tp.elo, lang);
-                const rd = Math.round(
-                  progress.topicStats[tp.topic]?.rd ?? 220
+                const seElo = Math.round(
+                  tp.eapSeElo ?? progress.topicStats[tp.topic]?.rd ?? 220
                 );
                 const mastery = eloToMasteryPct(tp.elo);
                 return (
@@ -470,9 +544,9 @@ export function AnalyticsPanel({
                         </span>
                         <span
                           className="font-mono text-[10px] text-[#64748B] tabular-nums"
-                          title={`${t.uncertaintyLabel}: ±${rd}`}
+                          title={`${t.eapUncertaintyTitle}: ±${seElo}`}
                         >
-                          ±{rd}
+                          ±{seElo}
                         </span>
                         <button
                           type="button"

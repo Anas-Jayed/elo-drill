@@ -23,6 +23,7 @@ import {
   createDefaultTelemetry,
   estimateExpectedTimeMs,
   getDifficultyTier,
+  updatePersonalSpeedTau,
 } from './behaviorTelemetry';
 import {
   computeIrtPriorProb,
@@ -36,12 +37,20 @@ import {
   type NeuralPrediction,
 } from './neuralPredictor';
 import {
-  fsrsInitialState,
-  fsrsNextState,
-  fsrsRetrievability,
+  fsrs6InitialState,
+  fsrs6NextState,
+  fsrs6Retrievability,
   mapBehaviorToFsrsRating,
   type FsrsRating,
 } from './fsrs';
+import {
+  computeKlInformation,
+  createEapPriorLogPost,
+  diffuseEapPosterior,
+  eloToTheta,
+  summarizeEapPosterior,
+  updateEapPosterior,
+} from './psychometrics';
 
 // ============================================================================
 // Shared helpers
@@ -118,7 +127,7 @@ export function createDefaultConceptStats(conceptId: string, topic: string): Con
 }
 
 /**
- * FSRS-5 power-law retrievability of a concept (0..1).
+ * FSRS-6 power-law retrievability of a concept (0..1).
  *
  * `elapsedUnits` combines intra-session and cross-day forgetting:
  * question-steps since the last review divided by 6 (6 questions ≈ 1 short
@@ -138,7 +147,7 @@ export function conceptRetrievability(
   ) {
     elapsedUnits += Math.max(0, (Date.now() - stats.lastSeenTimestamp) / 86_400_000);
   }
-  return fsrsRetrievability(elapsedUnits, stats.stability);
+  return fsrs6Retrievability(elapsedUnits, stats.stability);
 }
 
 // ============================================================================
@@ -974,11 +983,19 @@ export function applyAnswerToProgress(
         neutral.uniqueOptionsHovered = 2;
         return neutral;
       })();
+  const now = Date.now();
   const behavior: BehavioralAnalysis = analyzeBehavior(
     source,
     effectiveTelemetry,
     isCorrect,
-    rendered.expectedTimeMs
+    rendered.expectedTimeMs,
+    p.personalSpeedTau ?? 0
+  );
+  const nextPersonalSpeedTau = updatePersonalSpeedTau(
+    p.personalSpeedTau ?? 0,
+    effectiveTelemetry.activeTimeMs,
+    behavior.expectedTimeMs,
+    behavior.rteFocusScore ?? 1
   );
 
   // --- Neural prediction bookkeeping (pre-update) ---
@@ -1019,6 +1036,26 @@ export function applyAnswerToProgress(
       : actual;
   const recentAccuracy = 0.8 * prevRecentAcc + 0.2 * actual;
 
+  // --- 3PL-IRT Bayesian EAP posterior update (41-node Gauss-Hermite grid) ---
+  const baseEapLogPost =
+    Array.isArray(prevTopicStat.eapLogPost) && prevTopicStat.eapLogPost.length > 0
+      ? prevTopicStat.eapLogPost
+      : createEapPriorLogPost(eloToTheta(prevTopicStat.elo));
+  const daysSinceTopic =
+    typeof prevTopicStat.lastAnsweredTimestamp === 'number' &&
+    prevTopicStat.lastAnsweredTimestamp > 0
+      ? Math.max(0, (now - prevTopicStat.lastAnsweredTimestamp) / 86_400_000)
+      : 0;
+  const diffusedLogPost =
+    daysSinceTopic > 0.05 ? diffuseEapPosterior(baseEapLogPost, daysSinceTopic) : baseEapLogPost;
+  const nextEapLogPost = updateEapPosterior(
+    diffusedLogPost,
+    source.elo,
+    isCorrect,
+    behavior.rteFocusScore ?? 1,
+    source.isMultiSelect ? 0.1 : 0.25
+  );
+
   const updatedTopicStats: Record<string, TopicStats> = {
     ...p.topicStats,
     [topic]: {
@@ -1029,6 +1066,8 @@ export function applyAnswerToProgress(
       rd: topicRd,
       stability: topicStability,
       recentAccuracy,
+      eapLogPost: nextEapLogPost,
+      lastAnsweredTimestamp: now,
     },
   };
 
@@ -1039,7 +1078,7 @@ export function applyAnswerToProgress(
   const newConceptElo = prevConceptStat.elo + conceptK * (actual - conceptExpected);
   const conceptStreak = isCorrect ? prevConceptStat.streak + 1 : 0;
 
-  // --- FSRS-5 human memory model: stability & difficulty updates ---
+  // --- FSRS-6 human memory model: stability & difficulty updates ---
   const fsrsRating: FsrsRating = mapBehaviorToFsrsRating(
     isCorrect,
     behavior.state,
@@ -1049,7 +1088,7 @@ export function applyAnswerToProgress(
   let stability: number;
   let fsrsDifficulty: number;
   if (prevConceptStat.attempts === 0) {
-    const initial = fsrsInitialState(fsrsRating);
+    const initial = fsrs6InitialState(fsrsRating);
     stability = initial.stability;
     fsrsDifficulty = initial.difficulty;
   } else {
@@ -1059,7 +1098,17 @@ export function applyAnswerToProgress(
       Number.isFinite(prevConceptStat.fsrsDifficulty)
         ? prevConceptStat.fsrsDifficulty
         : 5;
-    const next = fsrsNextState(prevConceptStat.stability, prevDifficulty, retrievability, fsrsRating);
+    const isSameDay =
+      typeof prevConceptStat.lastSeenTimestamp === 'number' &&
+      prevConceptStat.lastSeenTimestamp > 0 &&
+      now - prevConceptStat.lastSeenTimestamp < 86_400_000;
+    const next = fsrs6NextState(
+      prevConceptStat.stability,
+      prevDifficulty,
+      retrievability,
+      fsrsRating,
+      isSameDay
+    );
     stability = next.stability;
     fsrsDifficulty = next.difficulty;
   }
@@ -1089,7 +1138,7 @@ export function applyAnswerToProgress(
         prevConceptStat.struggleCount + (behavior.state === 'struggling_engaged' ? 1 : 0),
       avgTimeRatio: nextAvgTimeRatio,
       fsrsDifficulty,
-      lastSeenTimestamp: Date.now(),
+      lastSeenTimestamp: now,
     },
   };
 
@@ -1218,6 +1267,7 @@ export function applyAnswerToProgress(
     neuralModel: trainedNeuralModel,
     currentStreak,
     bestStreak,
+    personalSpeedTau: nextPersonalSpeedTau,
   };
 
   const previousConceptMastery = Math.round(
@@ -1262,6 +1312,10 @@ export interface TopicDiagnostic {
   elo: number;
   answered: number;
   accuracy: number;
+  /** Bayesian 3PL-IRT EAP ability estimate on the Elo scale. */
+  eapElo?: number;
+  /** Bayesian 3PL-IRT posterior standard error on the Elo scale. */
+  eapSeElo?: number;
 }
 
 export interface ConceptDiagnostic {
@@ -1292,7 +1346,7 @@ export interface MasteryDiagnostics {
   /** Weight provenance ('assistments-2009-real' or 'random-init') */
   pretrainedSource: string;
   /** Version of the human memory model driving spaced repetition */
-  fsrsVersion: 'FSRS-5';
+  fsrsVersion: 'FSRS-6';
 }
 
 export function computeMasteryDiagnostics(
@@ -1306,11 +1360,17 @@ export function computeMasteryDiagnostics(
     const stat = p.topicStats[topic];
     const answered = stat?.answered ?? 0;
     const correct = stat?.correct ?? 0;
+    const eapSummary =
+      stat?.eapLogPost && stat.eapLogPost.length > 0
+        ? summarizeEapPosterior(stat.eapLogPost)
+        : null;
     return {
       topic,
       elo: stat?.elo ?? INITIAL_TOPIC_ELO,
       answered,
       accuracy: answered > 0 ? correct / answered : 0,
+      eapElo: eapSummary?.elo,
+      eapSeElo: eapSummary?.eloSe,
     };
   });
 
@@ -1375,7 +1435,7 @@ export function computeMasteryDiagnostics(
     irtLogLoss: calibration.irtLogLoss,
     driftGate: calibration.driftGate,
     pretrainedSource: calibration.pretrainedSource,
-    fsrsVersion: 'FSRS-5',
+    fsrsVersion: 'FSRS-6',
   };
 }
 
@@ -1484,7 +1544,10 @@ export function selectBoundedSessionQuestion(
   }
 
   if (mode === 'exam_sim') {
-    // Stratify across all topics: prioritize topics least represented so far in this exam.
+    // Stratify across all topics, then pick the item with maximum Chang & Ying
+    // (1996) Kullback-Leibler Information over the topic's 3PL-IRT EAP posterior.
+    const p = ensureProgressShape(progress);
+    const seenSet = new Set(p.seenQuestionIds);
     const topics = extractTopics(candidates);
     const askedByTopic = new Map<string, number>();
     for (const q of pool) {
@@ -1502,7 +1565,36 @@ export function selectBoundedSessionQuestion(
       focusTopic && topics.includes(focusTopic)
         ? focusTopic
         : underRepresented[Math.floor(Math.random() * underRepresented.length)] ?? null;
-    return selectNextQuestion(candidates, progress, targetTopic, 'adaptive');
+
+    const topicPool = targetTopic
+      ? candidates.filter((q) => q.topic === targetTopic)
+      : candidates;
+    const activeSlice = topicPool.length > 0 ? topicPool : candidates;
+    const topicStat = targetTopic ? p.topicStats[targetTopic] : undefined;
+    const logPost =
+      topicStat?.eapLogPost && topicStat.eapLogPost.length > 0
+        ? topicStat.eapLogPost
+        : createEapPriorLogPost(eloToTheta(topicStat?.elo ?? INITIAL_TOPIC_ELO));
+
+    let bestQuestion = activeSlice[0];
+    let bestScore = -Infinity;
+    for (const q of activeSlice) {
+      const kl = computeKlInformation(logPost, q.elo, q.isMultiSelect ? 0.1 : 0.25);
+      const unseenBoost = seenSet.has(q.id) ? 0 : 0.08;
+      const score = kl + unseenBoost;
+      if (score > bestScore) {
+        bestScore = score;
+        bestQuestion = q;
+      }
+    }
+    const candidate = scoreCandidate(bestQuestion, p, seenSet, DIFFICULTY_TARGET_PROB.adaptive, 'adaptive');
+    const rendered = shuffleQuestionForRender(bestQuestion, 'adaptive', null);
+    return attachNeuralMetadata(
+      rendered,
+      candidate,
+      'calibration_probe',
+      'Selected via Chang & Ying (1996) Kullback-Leibler Information for exam diagnostics.'
+    );
   }
 
   // 'sprint': highest-ROI adaptive draw from remaining session questions

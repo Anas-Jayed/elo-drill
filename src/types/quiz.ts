@@ -83,6 +83,12 @@ export interface BehavioralAnalysis {
   /** Multiplier applied to skill/neural updates (e.g. 0.25..1.25) */
   learningWeight: number;
   summaryKey: BehavioralState;
+  /** Wise & Kong (2005) RTE × Baker et al. (2004) on-task effort in [0, 1] */
+  rteFocusScore?: number;
+  /** van der Linden (2006) lognormal response-time z-score */
+  logTimeZ?: number;
+  /** Maris & van der Maas (2012) Signed Residual Time in [-1, 1] */
+  srtScore?: number;
 }
 
 export interface ConceptStats {
@@ -191,6 +197,10 @@ export interface TopicStats {
   stability?: number;
   /** Phase 1 (optional, backward compatible): exponential moving average of recent accuracy */
   recentAccuracy?: number;
+  /** SOTA Psychometrics (optional): 41-node 3PL-IRT EAP log-posterior (Bock & Mislevy, 1982) */
+  eapLogPost?: number[];
+  /** SOTA Psychometrics (optional): wall-clock ms of last topic answer for Glicko-2 RD drift */
+  lastAnsweredTimestamp?: number;
 }
 
 export interface QuestionHistoryStat {
@@ -238,6 +248,8 @@ export interface UserProgress {
   difficultyMode: DifficultyMode;
   currentStreak: number;
   bestStreak: number;
+  /** van der Linden (2006) online personal reading/working speed tau_j (positive = faster) */
+  personalSpeedTau?: number;
 }
 
 export interface PersistedPool {

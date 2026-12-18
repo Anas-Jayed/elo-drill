@@ -74,6 +74,77 @@ export function estimateExpectedTimeMs(
   return clamp(expectedMs, 5000, 90000);
 }
 
+/**
+ * Wise & Kong (2005) Response Time Effort × Baker et al. (2004) On-Task Attention.
+ * Returns a continuous effortful focus score in [0, 1]:
+ *   e_i = (1 - guessScore) * (1 - distractionScore)
+ * Hard thinking (`struggling_engaged`, `hesitant_uncertain`) stays near 1.0;
+ * rapid guessing and tab-switching/idle drop the score cleanly.
+ */
+export function computeItemRteFocus(guessScore: number, distractionScore: number): number {
+  const g = clamp(guessScore, 0, 1);
+  const d = clamp(distractionScore, 0, 1);
+  return clamp((1 - g) * (1 - d), 0, 1);
+}
+
+/**
+ * van der Linden (2006) Hierarchical Lognormal Response Time z-score:
+ *   z_ij = (ln(RT_ij) - (ln(expectedTime_i) - tau_j)) / sigma
+ * Positive tau_j means a faster personal reading/working speed.
+ */
+export function computeLogTimeZScore(
+  activeTimeMs: number,
+  expectedTimeMs: number,
+  personalSpeedTau = 0,
+  sigma = 0.55
+): number {
+  const safeRt = clamp(activeTimeMs, 250, 3_600_000);
+  const safeExp = clamp(expectedTimeMs, 1000, 300_000);
+  const safeTau = clamp(personalSpeedTau, -0.7, 0.7);
+  const safeSigma = Math.max(0.15, Number.isFinite(sigma) ? sigma : 0.55);
+  const z = (Math.log(safeRt) - (Math.log(safeExp) - safeTau)) / safeSigma;
+  return clamp(z, -4, 4);
+}
+
+/**
+ * Online EWMA estimator for personal reading/working speed tau_j
+ * (van der Linden, 2006). Updates only on effortful, non-distracted items
+ * so spam-clicks and AFK gaps never corrupt the student's speed baseline.
+ */
+export function updatePersonalSpeedTau(
+  prevTau: number,
+  activeTimeMs: number,
+  expectedTimeMs: number,
+  rteFocusScore: number
+): number {
+  const safePrev = clamp(prevTau, -0.7, 0.7);
+  if (rteFocusScore < 0.7 || activeTimeMs < 1500) return safePrev;
+  const observedTau = clamp(
+    Math.log(clamp(expectedTimeMs, 1000, 300_000)) - Math.log(clamp(activeTimeMs, 1000, 300_000)),
+    -0.8,
+    0.8
+  );
+  const alpha = 0.15;
+  return clamp((1 - alpha) * safePrev + alpha * observedTau, -0.7, 0.7);
+}
+
+/**
+ * Maris & van der Maas (2012) / Klinkenberg et al. (2011) Signed Residual Time (SRT)
+ * scoring rule (Math Garden):
+ *   S_ij = (2 * X_ij - 1) * max(0, 1 - t_ij / d_i)  in [-1, +1]
+ * Rewards fast accurate solves and maximally penalizes fast guesses.
+ */
+export function computeSignedResidualTime(
+  isCorrect: boolean,
+  activeTimeMs: number,
+  deadlineMs: number
+): number {
+  const safeDeadline = Math.max(1000, Number.isFinite(deadlineMs) ? deadlineMs : 25_000);
+  const safeTime = clamp(activeTimeMs, 0, safeDeadline * 4);
+  const residual = Math.max(0, 1 - safeTime / safeDeadline);
+  return clamp((isCorrect ? 1 : -1) * residual, -1, 1);
+}
+
 /** Neutral telemetry with a given active time (defaults to 0). */
 export function createDefaultTelemetry(activeTimeMs = 0): QuestionTelemetry {
   const safeActive = clamp(activeTimeMs, 0, 3_600_000);
@@ -103,12 +174,16 @@ export function analyzeBehavior(
   question: PoolQuestion,
   telemetry: QuestionTelemetry,
   isCorrect: boolean,
-  predictedTimeMs?: number
+  predictedTimeMs?: number,
+  personalSpeedTau = 0
 ): BehavioralAnalysis {
-  const expectedTimeMs =
+  const baseExpectedTimeMs =
     typeof predictedTimeMs === 'number' && Number.isFinite(predictedTimeMs) && predictedTimeMs > 0
       ? clamp(predictedTimeMs, 1000, 300_000)
       : estimateExpectedTimeMs(question);
+  // Adjust expected time by van der Linden personal speed tau_j (exp(-tau_j))
+  const safeTau = clamp(personalSpeedTau, -0.7, 0.7);
+  const expectedTimeMs = clamp(baseExpectedTimeMs * Math.exp(-safeTau), 1000, 300_000);
 
   const activeTimeMs = clamp(telemetry.activeTimeMs, 0, 3_600_000);
   const totalWallTimeMs = clamp(
@@ -117,6 +192,7 @@ export function analyzeBehavior(
     7_200_000
   );
   const timeRatio = clamp(activeTimeMs / expectedTimeMs, 0, 10);
+  const logTimeZ = computeLogTimeZScore(activeTimeMs, baseExpectedTimeMs, safeTau);
 
   const tabBlurCount = Math.max(0, Math.floor(telemetry.tabBlurCount) || 0);
   const idleMs = clamp(telemetry.idleMs, 0, 3_600_000);
@@ -217,6 +293,9 @@ export function analyzeBehavior(
       ? clamp(0.55 + (1 - scores[0]) * 0.4, 0, 1) // clean run = confident fluency
       : clamp(0.45 + scores[0] * 0.35 + margin * 0.3, 0, 1);
 
+  const rteFocusScore = computeItemRteFocus(guessScore, distractionScore);
+  const srtScore = computeSignedResidualTime(isCorrect, activeTimeMs, expectedTimeMs * 1.5);
+
   return {
     state,
     confidence,
@@ -228,5 +307,8 @@ export function analyzeBehavior(
     guessScore,
     learningWeight,
     summaryKey: state,
+    rteFocusScore,
+    logTimeZ,
+    srtScore,
   };
 }

@@ -67,6 +67,8 @@ interface BoundedSessionTracker {
   results: boolean[];
   eloDeltaSum: number;
   fluentCount: number;
+  rteFocusSum: number;
+  srtSum: number;
   rescuedConcepts: number;
   missedTopics: string[];
   completedSummary: SessionDebriefSummary | null;
@@ -80,6 +82,8 @@ function createFreeSession(): BoundedSessionTracker {
     results: [],
     eloDeltaSum: 0,
     fluentCount: 0,
+    rteFocusSum: 0,
+    srtSum: 0,
     rescuedConcepts: 0,
     missedTopics: [],
     completedSummary: null,
@@ -555,6 +559,8 @@ export default function App() {
         results: [],
         eloDeltaSum: 0,
         fluentCount: 0,
+        rteFocusSum: 0,
+        srtSum: 0,
         rescuedConcepts: 0,
         missedTopics: [],
         completedSummary: null,
@@ -628,6 +634,8 @@ export default function App() {
           eloDeltaSum: prev.eloDeltaSum + result.eloDelta,
           fluentCount:
             prev.fluentCount + (result.behavior?.state === 'mastered_fluent' ? 1 : 0),
+          rteFocusSum: prev.rteFocusSum + (result.behavior?.rteFocusScore ?? 1),
+          srtSum: prev.srtSum + (result.behavior?.srtScore ?? 0),
           rescuedConcepts: prev.rescuedConcepts + (result.breakthrough ? 1 : 0),
           missedTopics: nextMissed,
         };
@@ -648,6 +656,8 @@ export default function App() {
           correct: prev.results.filter(Boolean).length,
           eloDeltaSum: prev.eloDeltaSum,
           fluentCount: prev.fluentCount,
+          rteFocusSum: prev.rteFocusSum,
+          srtSum: prev.srtSum,
           rescuedConcepts: prev.rescuedConcepts,
           missedTopics: prev.missedTopics,
         },
