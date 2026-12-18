@@ -5,6 +5,7 @@ import { CourseMapPanel } from './components/CourseMapPanel';
 import { HistoryPanel } from './components/HistoryPanel';
 import { PoolManagerModal } from './components/PoolManagerModal';
 import { QuestionCard } from './components/QuestionCard';
+import { ScratchpadDrawer } from './components/ScratchpadDrawer';
 import {
   SessionDebriefCard,
   type SessionDebriefSummary,
@@ -194,6 +195,7 @@ export default function App() {
   const [session, setSession] = useState<BoundedSessionTracker>(() => createFreeSession());
 
   const [hintUsed, setHintUsed] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [lastTelemetry, setLastTelemetry] = useState<QuestionTelemetry | null>(null);
   const deepLinkAttemptedRef = useRef(false);
 
@@ -916,6 +918,12 @@ export default function App() {
 
       if (view !== 'quiz' || !currentQuestion || session.completedSummary) return;
 
+      if (key === 'b' || key === 'B') {
+        e.preventDefault();
+        setScratchpadOpen((prev) => !prev);
+        return;
+      }
+
       if (key === 's' || key === 'S') {
         if (!submitted) {
           e.preventDefault();
@@ -1052,39 +1060,47 @@ export default function App() {
             />
           </div>
         ) : (
-          <div className="my-auto w-full">
-            <SessionModeBar
-              session={{
-                mode: session.mode,
-                targetCount: session.targetCount,
-                results: session.results,
-                liveSeconds: telemetry.liveActiveSeconds,
-                parSeconds,
-              }}
-              hasCodeQuestions={hasCodeQuestions}
-              onSelectMode={(m) => handleStartSessionMode(m)}
+          <div className="mx-auto my-auto flex w-full max-w-[1440px] items-start justify-center gap-5">
+            <div className="min-w-0 flex-1">
+              <SessionModeBar
+                session={{
+                  mode: session.mode,
+                  targetCount: session.targetCount,
+                  results: session.results,
+                  liveSeconds: telemetry.liveActiveSeconds,
+                  parSeconds,
+                }}
+                hasCodeQuestions={hasCodeQuestions}
+                onSelectMode={(m) => handleStartSessionMode(m)}
+                lang={lang}
+              />
+              <QuestionCard
+                rendered={currentQuestion}
+                questionNumber={Math.max(
+                  1,
+                  submitted ? progress.questionNumber - 1 : progress.questionNumber
+                )}
+                selectedIndices={selectedIndices}
+                submitted={submitted}
+                feedback={feedback}
+                onSelectOption={handleSelectOption}
+                onSubmit={handleSubmit}
+                onNext={handleNext}
+                onSkipFlag={handleSkipFlag}
+                lang={lang}
+                liveActiveSeconds={telemetry.liveActiveSeconds}
+                onOptionHoverStart={telemetry.onOptionHoverStart}
+                onOptionHoverEnd={telemetry.onOptionHoverEnd}
+                telemetry={lastTelemetry}
+                onHintRevealed={handleHintRevealed}
+                hintsDisabled={session.mode === 'exam_sim'}
+              />
+            </div>
+
+            <ScratchpadDrawer
+              isOpen={scratchpadOpen}
+              onToggle={() => setScratchpadOpen((prev) => !prev)}
               lang={lang}
-            />
-            <QuestionCard
-              rendered={currentQuestion}
-              questionNumber={Math.max(
-                1,
-                submitted ? progress.questionNumber - 1 : progress.questionNumber
-              )}
-              selectedIndices={selectedIndices}
-              submitted={submitted}
-              feedback={feedback}
-              onSelectOption={handleSelectOption}
-              onSubmit={handleSubmit}
-              onNext={handleNext}
-              onSkipFlag={handleSkipFlag}
-              lang={lang}
-              liveActiveSeconds={telemetry.liveActiveSeconds}
-              onOptionHoverStart={telemetry.onOptionHoverStart}
-              onOptionHoverEnd={telemetry.onOptionHoverEnd}
-              telemetry={lastTelemetry}
-              onHintRevealed={handleHintRevealed}
-              hintsDisabled={session.mode === 'exam_sim'}
             />
           </div>
         )}

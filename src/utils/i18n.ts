@@ -274,6 +274,15 @@ export const UI_TEXT = {
     routedToSubject: (cat: string) => `Filed under "${cat}" with isolated Elo.`,
     deckProgressBadge: (elo: number, answered: number, acc: number) =>
       `Elo ${elo} · ${answered} ans (${acc}%)`,
+    scratchpadTitle: 'Scratchpad',
+    scratchpadTextTool: 'Text',
+    scratchpadPenTool: 'Pen',
+    scratchpadEraserTool: 'Eraser',
+    scratchpadUndo: 'Undo',
+    scratchpadClear: 'Clear',
+    scratchpadHide: 'Collapse scratchpad',
+    scratchpadResize: 'Drag to resize',
+    scratchpadPlaceholder: 'Write rough work, trace variables, or switch to Pen to draw...',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -521,5 +530,14 @@ export const UI_TEXT = {
     routedToSubject: (cat: string) => `Classé dans « ${cat} » avec Elo isolé.`,
     deckProgressBadge: (elo: number, answered: number, acc: number) =>
       `Elo ${elo} · ${answered} rép (${acc}%)`,
+    scratchpadTitle: 'Brouillon',
+    scratchpadTextTool: 'Texte',
+    scratchpadPenTool: 'Stylo',
+    scratchpadEraserTool: 'Gomme',
+    scratchpadUndo: 'Annuler',
+    scratchpadClear: 'Effacer',
+    scratchpadHide: 'Replier le brouillon',
+    scratchpadResize: 'Glisser pour redimensionner',
+    scratchpadPlaceholder: 'Écris tes calculs, trace des variables ou passe au Stylo pour dessiner...',
   },
 } as const;
