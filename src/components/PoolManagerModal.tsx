@@ -79,100 +79,87 @@ interface PoolManagerModalProps {
   storageWarning?: string | null;
 }
 
+const FOLLOW_UP_PROMPT_EN =
+  'Generate the next batch on remaining concepts only. Increment the batch prefix, keep the same category and topic spellings, and return a new complete JSON object only.';
+
+const FOLLOW_UP_PROMPT_FR =
+  'Génère le lot suivant uniquement sur les notions restantes. Incrémente le préfixe du lot, conserve la matière et l’orthographe des thèmes, et renvoie uniquement un nouvel objet JSON complet.';
+
 /**
  * Dynamic copyable authoring prompt. Injects the student's existing subject
  * categories so any LLM (ChatGPT, Gemini, Claude, Qwen, ...) tags the JSON
- * with `"category"` and ELO Drill auto-files it with isolated per-subject Elo.
+ * with `"category"`, generates real conceptual twins, fills `chapterNotes`,
+ * and avoids truncation by targeting 10 questions (5 pairs) per batch.
  */
 function buildAuthoringPrompt(lang: Lang, categories: string[]): string {
-  const hasCats = categories.length > 0;
-  const catList = categories.map((c) => `"${c}"`).join(', ');
-  const exampleCat = hasCats ? categories[0] : lang === 'fr' ? 'Systèmes & C' : 'Algorithms';
+  const catList = categories.map((name) => JSON.stringify(name)).join(', ');
+
+  const categoryLine =
+    lang === 'fr'
+      ? categories.length > 0
+        ? `"category" : reprends à l’identique une matière de [${catList}] si elle convient ; sinon, propose un nom de matière court.`
+        : '"category" : déduis du cours un nom de matière court et général, pas un titre de chapitre.'
+      : categories.length > 0
+        ? `"category": copy an exact subject name from [${catList}] if one fits; otherwise propose a short new subject name.`
+        : '"category": infer a short, broad subject name from the notes, not a chapter title.';
 
   if (lang === 'fr') {
-    const catRule = hasCats
-      ? `- "category" : choisis EXACTEMENT une matière parmi mes catégories existantes [${catList}] si elle correspond ; sinon propose un nom court de nouvelle matière.`
-      : `- "category" : nom court de la matière du cours (ex. "Systèmes & C", "Algorithmique", "Bases de données") pour classer automatiquement le deck et isoler son Elo.`;
-    return `En te basant UNIQUEMENT sur mes notes de cours ci-jointes, génère un objet JSON brut valide de QCM pour un entraîneur adaptatif.
+    return `À partir du seul cours fourni, rédige en français des QCM de niveau examen. Tu peux inventer des exemples si le cours permet d’en déduire les réponses. Écarte les points ambigus ou insuffisamment documentés.
 
-### Règles strictes
-- La racine doit être un objet JSON : { "category": "...", "questions": [...] } (tu peux aussi ajouter "chapterNotes": { "Thème": ["point clé 1", ...] }).
-${catRule}
-- Chaque question a EXACTEMENT 4 choix dans "options".
-- "correctIndices" contient les indices 0-3 ; mets "isMultiSelect": true dès qu'il y a 2+ bonnes réponses.
-- "conceptId" : identifiant partagé entre 2 questions jumelles reformulées sur la même notion. "topic" : garde 5 à 7 thèmes larges.
-- "elo" : entier entre 850 (bases) et 1550 (traçage de code / cas limites).
-- Chaque distracteur doit être crédible et de longueur similaire à la bonne réponse.
+Renvoie UNIQUEMENT un objet JSON brut valide, sans bloc Markdown ni commentaire :
+{"category":"...","chapterNotes":{"Thème":["..."]},"questions":[...]}
+${categoryLine}
 
-### Champs pédagogiques (à remplir pour chaque question)
-- "hint" : une courte piste socratique qui ne révèle JAMAIS la réponse.
-- "optionExplanations" : tableau d'EXACTEMENT 4 phrases (même ordre que "options") expliquant pourquoi chaque choix est juste ou quel piège il tend.
+LOT
+Vise 10 questions : 5 paires sur des notions importantes et distinctes. S’il en reste moins, fournis moins de paires, toujours complètes. S’il n’en reste aucune, conserve category et renvoie chapterNotes et questions vides ({} et []).
+Dans chaque paire, teste la même règle précise à difficulté comparable. Change le contexte et la tâche (ex. : prédire un résultat puis diagnostiquer une erreur), pas seulement la formulation, les noms ou les nombres. Chaque question doit se comprendre seule.
+Utilise des thèmes larges et stables (vise 5 à 8 pour l’ensemble du cours, pas par lot). Pour chaque thème du lot, ajoute 1 à 3 points clés dans chapterNotes en reprenant exactement la valeur de topic comme clé. Aucune autre clé dans chapterNotes.
 
-### Sortie (UNIQUEMENT du JSON brut valide, aucun texte autour)
-{
-  "category": "${exampleCat}",
-  "questions": [
-    {
-      "id": "notion-1a",
-      "conceptId": "notion-cle",
-      "topic": "Thème large",
-      "elo": 1200,
-      "isMultiSelect": false,
-      "question": "...",
-      "codeSnippet": null,
-      "options": ["...", "...", "...", "..."],
-      "correctIndices": [0],
-      "explanation": "Explication claire en 2 phrases.",
-      "hint": "Indice court sans dévoiler la réponse.",
-      "optionExplanations": ["...", "...", "...", "..."]
-    }
-  ]
-}`;
+CHAMPS OBLIGATOIRES DE CHAQUE QUESTION
+- conceptId : identifiant commun en minuscules avec traits d’union, ex. b01-borne-boucle. id : ajoute -a ou -b au conceptId. Un conceptId par paire, sans réutilisation.
+- topic : identique pour les deux questions de la paire.
+- elo : entier. Vise 1 paire facile (850–1074, restitution), 3 moyennes (1075–1259, application ou comparaison), 1 difficile (1260–1550, suivi d’exécution ou raisonnement en plusieurs étapes). Évalue le raisonnement, pas la présence de code.
+- question : consigne claire avec toutes les hypothèses utiles. codeSnippet : code ou texte de terminal brut si nécessaire, sinon null.
+- options : exactement 4 chaînes distinctes et plausibles, de longueur et de formulation comparables. Chaque distracteur correspond à une erreur précise. Les choix sont mélangés : aucune référence aux positions, aux lettres ou aux autres choix, même dans les explications. Pas de « toutes/aucune des réponses ci-dessus ».
+- correctIndices : tous les indices corrects et eux seuls, entiers distincts de 0 à 3 dans l’ordre initial. isMultiSelect : true si au moins 2 réponses sont justes, false sinon. Si plusieurs réponses sont justes, précise « Cochez toutes les réponses correctes. »
+- hint : une courte question qui guide sans révéler la réponse ni les choix à éliminer.
+- explanation : le raisonnement décisif en 1 ou 2 phrases.
+- optionExplanations : exactement 4 chaînes courtes dans l’ordre de options, chacune justifiant le choix ou expliquant l’erreur précise.
+
+Dans question, options, hint, explanation et optionExplanations, entoure les identifiants, options de commande et commandes de simples accents graves (\`code\`). Aucun balisage Markdown dans codeSnippet.
+
+Pour tout nouveau lot dans cette conversation, incrémente b01 → b02 → b03, conserve category et l’orthographe des thèmes existants, et ne traite que des notions encore non évaluées. Ne réutilise aucun identifiant antérieur et ne renomme pas une ancienne notion pour la faire passer pour nouvelle. Renvoie uniquement le nouveau lot sous forme d’objet complet.
+
+Avant de répondre, résous chaque question en silence. Vérifie la concordance des indices, des choix et des explications, les paires, les clés de chapterNotes et l’échappement JSON (\\n pour les sauts de ligne, \\" pour les guillemets, \\\\ pour les barres obliques inverses dans les chaînes).`;
   }
 
-  const catRule = hasCats
-    ? `- "category": pick an EXACT match from my existing subjects [${catList}] if it fits; otherwise propose a short new subject name.`
-    : `- "category": a short subject name for this course (e.g. "Algorithms", "Operating Systems", "Databases") so the app auto-files the deck with isolated Elo.`;
-  return `Using ONLY my attached course notes as the knowledge source, generate a valid raw JSON object of MCQs for an adaptive exam trainer.
+  return `Using only the supplied course notes, write exam-style MCQs in English. You may invent examples whose answers follow from the notes. Skip ambiguous or unsupported material.
 
-### Hard format rules
-- Root must be a JSON object: { "category": "...", "questions": [...] } (you may also include "chapterNotes": { "Topic": ["key point 1", ...] }).
-${catRule}
-- Every question has EXACTLY 4 options in "options" (never 5).
-- "correctIndices" holds 0-based indices (0-3); set "isMultiSelect": true when 2+ indices are correct.
-- "conceptId": shared slug for twin questions on the same concept. "topic": keep to 5-8 broad topics.
-- "elo": integer from 850 (basic) to 1550 (code/command tracing).
-- Every wrong option must be a plausible near-miss (wrong flag of the same tool, swapped syntax, closely related command), roughly equal in length to the correct one.
+Return ONE valid raw JSON object only, without fences or commentary:
+{"category":"...","chapterNotes":{"Topic":["..."]},"questions":[...]}
+${categoryLine}
 
-### Pedagogical fields (fill them for every question)
-- "hint": one short Socratic sentence that NEVER reveals the answer. Name the concept, the pitfall or the relevant rule; the student must still do the reasoning. Plain text or \`inline code\` only.
-- "optionExplanations": an array of EXACTLY 4 strings, in the SAME order as "options". Each string explains why that option is correct, or names the exact trap it sets.
+BATCH
+Target 10 questions: 5 pairs on distinct, important concepts. If fewer remain, return fewer complete pairs. If none remain, keep category and return empty chapterNotes and questions ({} and []).
+Within each pair, test the same precise rule at comparable difficulty. Change the scenario and reasoning task (e.g. predict a result vs diagnose an error), not just wording, names or numbers. Each question must stand alone.
+Use stable, broad topic names (aim for 5–8 across the course, not per batch). For every topic used here, include 1–3 short recap bullets in chapterNotes under the exact topic string. No other keys in chapterNotes.
 
-### Output (return ONLY valid raw JSON, no markdown commentary)
-{
-  "category": "${exampleCat}",
-  "questions": [
-    {
-      "id": "unique-id-1a",
-      "conceptId": "same-concept-slug",
-      "topic": "Broad Topic Name",
-      "elo": 1200,
-      "isMultiSelect": false,
-      "question": "...",
-      "codeSnippet": null,
-      "options": ["...", "...", "...", "..."],
-      "correctIndices": [0],
-      "explanation": "Concise 2-sentence explanation of the correct answer.",
-      "hint": "Socratic nudge that points at the concept without revealing the answer.",
-      "optionExplanations": [
-        "Why option 1 is correct (or the exact trap it sets).",
-        "Why option 2 is a trap.",
-        "Why option 3 is a trap.",
-        "Why option 4 is a trap."
-      ]
-    }
-  ]
-}`;
+EVERY QUESTION MUST HAVE THESE FIELDS
+- conceptId: shared lowercase slug like b01-loop-boundary. id: append -a or -b to conceptId. Use each conceptId for exactly one pair.
+- topic: same for both twins.
+- elo: integer. Aim for 1 easy pair (850–1074, recall), 3 medium (1075–1259, application or comparison), 1 hard (1260–1550, tracing or multi-step reasoning). Rate the reasoning, not the presence of code.
+- question: clear task with all necessary assumptions. codeSnippet: raw code or terminal text if needed, otherwise null.
+- options: exactly 4 distinct, plausible, similarly sized strings with parallel wording. Base each distractor on a specific mistake. Options shuffle: never refer to positions, letters, other options or “all/none of the above”, even in feedback.
+- correctIndices: all and only correct positions, unique integers 0–3 in original order. isMultiSelect: true for 2+ correct, false otherwise. For multiple answers, say “Select all that apply.”
+- hint: one short guiding question that reveals neither the answer nor which options to eliminate.
+- explanation: 1–2 sentences showing the decisive reasoning.
+- optionExplanations: exactly 4 short strings in options order, each explaining why that choice works or the specific error behind it.
+
+Use single backticks for inline identifiers, flags and commands in question, options, hint, explanation and optionExplanations. No Markdown fences in codeSnippet.
+
+For another batch in this chat, increment b01 → b02 → b03, keep category and existing topic spellings, and cover only untested concepts. Never reuse earlier IDs or rename an old concept to count it as new. Return only the new batch as a complete object.
+
+Before replying, silently solve each item, check indices against options and feedback, verify pairs and recap keys, and check JSON escaping (\\n for line breaks, \\" for quotes, \\\\ for backslashes inside strings).`;
 }
 
 function summarizeQuestions(questions: PoolQuestion[]) {
@@ -278,6 +265,7 @@ export function PoolManagerModal({
   const [copiedSchema, setCopiedSchema] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedFollowUp, setCopiedFollowUp] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'progress' | 'pool' | null>(null);
 
   const topicBreakdown = useMemo(() => {
@@ -493,6 +481,18 @@ export function PoolManagerModal({
       await navigator.clipboard.writeText(authoringPrompt);
       setCopiedPrompt(true);
       setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleCopyFollowUp = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        lang === 'fr' ? FOLLOW_UP_PROMPT_FR : FOLLOW_UP_PROMPT_EN
+      );
+      setCopiedFollowUp(true);
+      setTimeout(() => setCopiedFollowUp(false), 1800);
     } catch {
       // Clipboard unavailable
     }
@@ -1252,23 +1252,42 @@ export function PoolManagerModal({
               <Sparkles className="h-3.5 w-3.5 text-[#7DD3FC]" />
               <span>{t.aiPromptHeading}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => void handleCopyPrompt()}
-              className="inline-flex shrink-0 items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
-            >
-              {copiedPrompt ? (
-                <>
-                  <Check className="h-3 w-3 text-[#34D399]" />
-                  <span className="text-[#34D399]">{t.copied}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  <span>{t.copyPrompt}</span>
-                </>
-              )}
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyFollowUp()}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+              >
+                {copiedFollowUp ? (
+                  <>
+                    <Check className="h-3 w-3 text-[#34D399]" />
+                    <span className="text-[#34D399]">{t.copied}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>{t.copyFollowUpPrompt}</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyPrompt()}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+              >
+                {copiedPrompt ? (
+                  <>
+                    <Check className="h-3 w-3 text-[#34D399]" />
+                    <span className="text-[#34D399]">{t.copied}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>{t.copyPrompt}</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
           {showPrompt && (
             <div className="border-t border-[#1B2434] p-3.5">

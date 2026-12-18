@@ -98,6 +98,31 @@ function createFreeSession(): BoundedSessionTracker {
   };
 }
 
+function mergeChapterNotes(
+  base?: Record<string, string[]>,
+  incoming?: Record<string, string[]>
+): Record<string, string[]> | undefined {
+  if (!base && !incoming) return undefined;
+  const out: Record<string, string[]> = {};
+  for (const [topic, bullets] of Object.entries(base ?? {})) {
+    out[topic] = [...bullets];
+  }
+  for (const [topic, bullets] of Object.entries(incoming ?? {})) {
+    const existing = out[topic] ?? [];
+    const seen = new Set(existing.map((b) => b.trim().toLowerCase()));
+    const combined = [...existing];
+    for (const b of bullets) {
+      const key = b.trim().toLowerCase();
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        combined.push(b);
+      }
+    }
+    if (combined.length > 0) out[topic] = combined;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function targetCountForMode(mode: StudySessionMode, poolSize: number): number {
   if (mode === 'sprint') return Math.min(10, Math.max(1, poolSize));
   if (mode === 'code_blitz') return Math.min(5, Math.max(1, poolSize));
@@ -325,7 +350,7 @@ export default function App() {
       );
       const deckId =
         existing?.id ?? `deck_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const mergedNotes = notes ?? existing?.chapterNotes;
+      const mergedNotes = mergeChapterNotes(existing?.chapterNotes, notes);
       const resolvedCategory = ensureCategory(category) ?? existing?.category;
       const entry: SavedDeck = {
         id: deckId,
@@ -354,10 +379,7 @@ export default function App() {
       incomingNotes?: Record<string, string[]>,
       category?: string
     ) => {
-      const mergedNotes =
-        incomingNotes || chapterNotes
-          ? { ...(chapterNotes ?? {}), ...(incomingNotes ?? {}) }
-          : undefined;
+      const mergedNotes = mergeChapterNotes(chapterNotes, incomingNotes);
       let deckId = activeDeckId;
       if (persistAsDeck) {
         const savedId = upsertSavedDeck(incoming, sourceName, mergedNotes, category);

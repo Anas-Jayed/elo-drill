@@ -207,6 +207,7 @@ export const UI_TEXT = {
     aiPromptDesc:
       'Paste this prompt into any LLM together with your course notes, then upload or paste the JSON output below. Rich Socratic hints and per-option trap explanations are generated right inside the JSON — no API setup, no keys.',
     copyPrompt: 'Copy Prompt',
+    copyFollowUpPrompt: 'Next Batch',
     // --- Phase 3: Keyboard shortcut hints ---
     kbdHintSkip: 'Skip',
     kbdHintAnalytics: 'Analytics',
@@ -463,6 +464,7 @@ export const UI_TEXT = {
     aiPromptDesc:
       'Collez cette invite dans n’importe quelle IA avec vos notes de cours, puis importez ou collez le JSON obtenu ci-dessous. Les indices socratiques et les explications par option sont générés directement dans le JSON — aucune configuration API, aucune clé.',
     copyPrompt: 'Copier l’invite',
+    copyFollowUpPrompt: 'Lot suivant',
     // --- Phase 3: Keyboard shortcut hints ---
     kbdHintSkip: 'Passer',
     kbdHintAnalytics: 'Analytique',
