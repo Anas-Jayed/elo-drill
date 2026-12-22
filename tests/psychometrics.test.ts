@@ -17,24 +17,50 @@ import {
   updatePersonalSpeedTau,
 } from '../src/engine/behaviorTelemetry';
 import {
+  allocateExamQuotas,
+  binaryEntropy,
+  binomialPmf,
+  clearItemCurveCache,
   computeCalibrationMetrics,
+  computeConceptOffset,
+  computeConceptScoreAndInfo,
+  computeEdgeMass,
   computeExamReadinessPrediction,
   computeKlInformation,
+  computeMutualInformation,
+  CONCEPT_EVIDENCE,
+  convolvePmfs,
   createEapPriorLogPost,
   diffuseEapPosterior,
   eloToTheta,
+  evaluateItemCurve,
+  EXAM_PREDICTION,
+  fisher3plInfo,
+  fsrs6IncrementalDecay,
+  getItemCurve,
+  guessingFloor,
   irt3plProb,
+  isValidLogPosterior,
+  logPostToProbs,
   optimalLearningTargetProb,
+  posteriorPredictiveProb,
+  PSYCHOMETRICS,
   summarizeEapPosterior,
   thetaToElo,
+  updateConceptEvidence,
   updateEapPosterior,
 } from '../src/engine/psychometrics';
 import {
   applyAnswerToProgress,
+  computeExpectedScore,
+  computeMasteryDiagnostics,
+  conceptRetrievability,
+  createDefaultConceptStats,
   createInitialProgress,
   selectBoundedSessionQuestion,
+  shuffleQuestionForRender,
 } from '../src/engine/adaptiveEngine';
-import type { AnswerHistoryEntry, PoolQuestion } from '../src/types/quiz';
+import type { AnswerHistoryEntry, PoolQuestion, UserProgress } from '../src/types/quiz';
 
 function makeQuestion(overrides: Partial<PoolQuestion> = {}): PoolQuestion {
   return {
@@ -272,3 +298,712 @@ test('ECE and Murphy (1973) Brier decomposition satisfy Brier ≈ Rel - Res + Un
     `Murphy identity mismatch: brier=${m.brier}, rel-res+unc=${reconstructed}`
   );
 });
+
+// ============================================================================
+// 7. Regression tests for audit bug fixes
+// ============================================================================
+
+test('FSRS-6 same-day exponent, passing-grade clamp (G>=2), difficulty damping & lapse cap', () => {
+  // Same-day Again at S=30: exact formula S * exp(w17*(-2 + w18)) * S^(-w19) ≈ 8.51
+  const sAgain = fsrs6SameDayStability(30, 1);
+  assert.ok(sAgain > 8.0 && sAgain < 9.0, `Expected ~8.51, got ${sAgain}`);
+
+  // Same-day Hard & Good at mature S=30 must NEVER decrease stability (py-fsrs / ts-fsrs)
+  assert.ok(fsrs6SameDayStability(30, 2) >= 30);
+  assert.ok(fsrs6SameDayStability(30, 3) >= 30);
+  assert.ok(fsrs6SameDayStability(30, 4) >= 30);
+
+  // Difficulty linear damping at D=6 on Again: ~8.67 instead of slamming straight to 10
+  const afterMiss = fsrs6NextState(10, 6, 0.85, 1, false);
+  assert.ok(
+    afterMiss.difficulty > 8.4 && afterMiss.difficulty < 8.9,
+    `Expected damped D≈8.67, got ${afterMiss.difficulty}`
+  );
+
+  // Cross-day lapse stability respects exact cap S * exp(-w17 * w18)
+  const cap = 10 * Math.exp(-FSRS6_WEIGHTS[17] * FSRS6_WEIGHTS[18]);
+  assert.ok(afterMiss.stability <= cap + 1e-9);
+});
+
+test('FSRS-6 retrievability uses real wall-clock days only (no artificial question-step decay)', () => {
+  const now = Date.now();
+  const stat = {
+    conceptId: 'c1',
+    topic: 'Algorithms',
+    elo: 1100,
+    rd: 150,
+    attempts: 1,
+    correct: 1,
+    streak: 1,
+    stability: 2,
+    lastSeenAt: 1,
+    struggleCount: 0,
+    avgTimeRatio: 1,
+    lastSeenTimestamp: now,
+  };
+  // 100 unrelated answers with 0 real time elapsed must cause ~0 decay
+  const r = conceptRetrievability(stat, 101);
+  assert.ok(r > 0.999, `Expected no step-based decay, got R=${r}`);
+});
+
+test('personalSpeedTau converges toward true ln(2) speed (not half) when RT = 0.5 * B', () => {
+  const q = makeQuestion();
+  let prog = createInitialProgress(['Algorithms']);
+  const baseMs = 20_000;
+  for (let i = 0; i < 40; i++) {
+    const rendered = {
+      ...shuffleQuestionForRender(q, 'adaptive', null),
+      expectedTimeMs: baseMs,
+    };
+    const tel = { ...createDefaultTelemetry(baseMs * 0.5), hoverCount: 3, uniqueOptionsHovered: 2 };
+    prog = applyAnswerToProgress(prog, rendered, rendered.correctIndices, tel).nextProgress;
+  }
+  const tau = prog.personalSpeedTau ?? 0;
+  assert.ok(
+    tau > 0.62 && tau <= 0.7,
+    `Expected tau to converge near ln(2)≈0.693 (not 0.347), got ${tau}`
+  );
+});
+
+test('readiness never awards predictor-accuracy points to an always-wrong student', () => {
+  const pool = Array.from({ length: 20 }, (_, i) =>
+    makeQuestion({ id: `q-${i + 1}`, conceptId: `c-${i + 1}`, elo: 950 })
+  );
+  let prog = createInitialProgress(['Algorithms']);
+  for (let i = 0; i < 20; i++) {
+    const rendered = shuffleQuestionForRender(pool[i], 'adaptive', null);
+    const wrongIdx = [0, 1, 2, 3].find((idx) => !rendered.correctIndices.includes(idx))!;
+    const tel = { ...createDefaultTelemetry(12_000), hoverCount: 3, uniqueOptionsHovered: 2 };
+    prog = applyAnswerToProgress(prog, rendered, [wrongIdx], tel).nextProgress;
+  }
+  const diag = computeMasteryDiagnostics(pool, prog);
+  // Step 4: headline readiness = expected exam correctness (bounded below by the 0.25 guessing floor);
+  // the chance-adjusted knowledge index must collapse far below a neutral-prior student's (~50%).
+  // (Not exactly 0: the N(0, 1.25^2) prior + 3PL guessing floor leave the posterior near theta ~ -3.)
+  const neutralDiag = computeMasteryDiagnostics(pool, createInitialProgress(['Algorithms']));
+  assert.ok(diag.knowledgeIndex < 15, `Expected low knowledge index after 0/20, got ${diag.knowledgeIndex}`);
+  assert.ok(diag.knowledgeIndex < neutralDiag.knowledgeIndex / 3);
+  // All-single-select bank: expected correctness = c + (1 - c) * knowledge, exactly.
+  assert.ok(
+    Math.abs(diag.readiness - (25 + 0.75 * diag.knowledgeIndex)) < 1e-9,
+    `Expected readiness = 25 + 0.75 * knowledge, got ${diag.readiness} vs ${diag.knowledgeIndex}`
+  );
+  assert.ok(diag.readiness < neutralDiag.readiness);
+  assert.ok(
+    diag.examPrediction.passProb < 0.15,
+    `Expected low pass probability after 0/20, got ${diag.examPrediction.passProb}`
+  );
+  assert.ok(diag.examPrediction.passProb < neutralDiag.examPrediction.passProb / 4);
+});
+
+test('variance-preserving EAP diffusion injects exact interior variance for 1-day idle gap', () => {
+  // Narrow interior spike at theta = 0 (index 20)
+  const spike = Array.from({ length: 41 }, (_, k) => (k === 20 ? 0 : -60));
+  const after1d = diffuseEapPosterior(spike, 1, 0.08);
+  const summary = summarizeEapPosterior(after1d);
+  const variance = summary.se * summary.se;
+  assert.ok(
+    Math.abs(variance - 0.0064) < 0.0005,
+    `Expected interior 1-day variance ≈ 0.0064, got ${variance}`
+  );
+  assert.ok(Math.abs(summary.theta) < 1e-6, `Symmetric interior diffusion must preserve mean`);
+});
+
+test('3PL Fisher info, unified guessing floor, and incremental decay behave accurately', () => {
+  assert.equal(guessingFloor(false), 0.25);
+  assert.equal(guessingFloor(true), 0.1);
+  assert.ok(Math.abs(computeExpectedScore(1000, 1000, true) - 0.55) < 1e-9);
+  assert.equal(fisher3plInfo(0.25, 0.25), 0);
+  // At c=0.25, P=0.90 is far more informative than near-guessing P=0.26
+  assert.ok(fisher3plInfo(0.9, 0.25) > fisher3plInfo(0.26, 0.25) * 100);
+  // Incremental decay equals 1.0 at daysAhead=0 and decays strictly for daysAhead>0
+  assert.equal(fsrs6IncrementalDecay(5, 0, 10), 1);
+  assert.ok(fsrs6IncrementalDecay(5, 7, 10) < 1);
+});
+
+// ============================================================================
+// 8. Step 1 (v2) — Canonical Bayesian 3PL Core, Lazy Curve Cache & MI
+// ============================================================================
+
+test('PSYCHOMETRICS canonical 3PL matches base-10 Elo exactly across single/multi, fractional & extreme Elos', () => {
+  assert.equal(PSYCHOMETRICS.ELO_CENTER, 1200);
+  assert.equal(PSYCHOMETRICS.ELO_SCALE, 200);
+  assert.equal(PSYCHOMETRICS.DISCRIMINATION, Math.LN10 / 2);
+  assert.equal(PSYCHOMETRICS.GUESS_SINGLE, 0.25);
+  assert.equal(PSYCHOMETRICS.GUESS_MULTI, 0.1);
+
+  const elos = [200, 400, 850, 1000.5, 1200, 1347.25, 1550, 2000, 2400];
+  for (const studentElo of elos) {
+    for (const qElo of elos) {
+      for (const isMulti of [false, true]) {
+        const c = guessingFloor(isMulti);
+        const pIrt = irt3plProb(
+          eloToTheta(studentElo),
+          eloToTheta(qElo),
+          PSYCHOMETRICS.DISCRIMINATION,
+          c
+        );
+        const pElo = computeExpectedScore(qElo, studentElo, isMulti);
+        assert.ok(
+          Math.abs(pIrt - pElo) < 1e-12,
+          `Mismatch at E=${studentElo}, q=${qElo}, multi=${isMulti}: irt=${pIrt} vs elo=${pElo}`
+        );
+      }
+    }
+  }
+});
+
+test('Known-point 3PL fixtures and +400 Elo 10:1 latent odds convention', () => {
+  const cases: Array<[number, number, boolean, number]> = [
+    [1200, 1200, false, 0.625],
+    [1200, 1200, true, 0.55],
+    [1600, 1200, false, 10.25 / 11], // 0.93181818...
+    [800, 1200, false, 3.5 / 11], // 0.31818182...
+    [1600, 1200, true, 10.1 / 11], // 0.91818182...
+    [800, 1200, true, 2.0 / 11], // 0.18181818...
+  ];
+  for (const [studentElo, qElo, isMulti, expected] of cases) {
+    const p = irt3plProb(
+      eloToTheta(studentElo),
+      eloToTheta(qElo),
+      PSYCHOMETRICS.DISCRIMINATION,
+      guessingFloor(isMulti)
+    );
+    assert.ok(
+      Math.abs(p - expected) < 1e-12,
+      `Fixture E=${studentElo}, q=${qElo}, multi=${isMulti}: got ${p}, expected ${expected}`
+    );
+  }
+
+  // +400 Elo yields exact 10:1 guessing-adjusted latent odds u / (1 - u) = 10
+  for (const isMulti of [false, true]) {
+    const c = guessingFloor(isMulti);
+    const p = irt3plProb(eloToTheta(1600), eloToTheta(1200), PSYCHOMETRICS.DISCRIMINATION, c);
+    const u = (p - c) / (1 - c);
+    assert.ok(Math.abs(u / (1 - u) - 10) < 1e-12);
+  }
+});
+
+test('Neutral EAP prior defaults, zero-weight update no-op, and edge-mass diagnostic', () => {
+  const defaultPrior = createEapPriorLogPost();
+  const sDefault = summarizeEapPosterior(defaultPrior);
+  const sUndefined = summarizeEapPosterior(undefined);
+  assert.equal(sDefault.elo, 1200);
+  assert.ok(Math.abs(sDefault.theta) < 1e-12);
+  assert.ok(Math.abs(sDefault.se - 1.25) < 0.02);
+  assert.deepEqual(sUndefined, sDefault);
+
+  // Zero evidence weight must leave posterior bit-for-bit unchanged
+  const updatedZero = updateEapPosterior(defaultPrior, 1550, false, 0);
+  assert.deepEqual(updatedZero, defaultPrior);
+
+  // Neutral prior has low edge mass; extreme all-correct history piles up at right edge
+  assert.ok(computeEdgeMass(defaultPrior) < 0.05);
+  let extreme = defaultPrior;
+  for (let i = 0; i < 25; i++) {
+    extreme = updateEapPosterior(extreme, 1550, true, 1.0, 0.25);
+  }
+  assert.ok(
+    computeEdgeMass(extreme) >= 0.05,
+    `Expected edge pile-up >= 0.05 after 25 wins at 1550, got ${computeEdgeMass(extreme)}`
+  );
+});
+
+test('Lazy ItemCurve cache, 3-point Gauss-Hermite difficulty quadrature, posteriorPredictiveProb & MI', () => {
+  clearItemCurveCache();
+  const c1 = getItemCurve(1234.5, false, 0);
+  const c2 = getItemCurve(1234.5, false, 0);
+  assert.strictEqual(c1, c2, 'identical parameters must reuse cached ItemCurve');
+
+  const cMulti = getItemCurve(1234.5, true, 0);
+  assert.notStrictEqual(c1, cMulti);
+
+  // 3-point Gauss-Hermite (sigmaB = 0.40) preserves symmetry at theta=b and flattens off-center
+  const cExact = getItemCurve(1200, false, 0);
+  const cUncertain = getItemCurve(1200, false, 0.4);
+  assert.ok(Math.abs(cUncertain.p[20] - 0.625) < 1e-12);
+  assert.ok(cUncertain.p[30] < cExact.p[30]);
+  assert.ok(cUncertain.p[10] > cExact.p[10]);
+
+  // Degenerate spike at theta=0: posteriorPredictiveProb === pointwise 3PL and MI === 0
+  const spike = Array.from({ length: 41 }, (_, k) => (k === 20 ? 0 : -60));
+  const pSpike = posteriorPredictiveProb(spike, 1400, false);
+  const pPoint = irt3plProb(0, eloToTheta(1400), PSYCHOMETRICS.DISCRIMINATION, 0.25);
+  assert.ok(Math.abs(pSpike - pPoint) < 1e-12);
+  assert.ok(computeMutualInformation(spike, 1200, false) < 1e-12);
+
+  // Under uncertain neutral prior, MI is bounded by ln(2) and peaks near prior ability
+  const prior = createEapPriorLogPost();
+  const miNear = computeMutualInformation(prior, 1200, false);
+  const miEasy = computeMutualInformation(prior, 500, false);
+  const miHard = computeMutualInformation(prior, 1900, false);
+  assert.ok(miNear > 0 && miNear <= Math.LN2);
+  assert.ok(miNear > miEasy && miNear > miHard);
+
+  // Marginalized curve MI also works smoothly and stays in [0, ln 2]
+  const miUncertain = computeMutualInformation(prior, 1200, false, 0.4);
+  assert.ok(miUncertain > 0 && miUncertain < miNear);
+
+  // Endpoint-safe binary entropy
+  assert.equal(binaryEntropy(0), 0);
+  assert.equal(binaryEntropy(1), 0);
+  assert.ok(Math.abs(binaryEntropy(0.5) - Math.LN2) < 1e-12);
+
+  // Fisher scaling: a = ln(10)/2 yields a^2 ≈ 1.32547x information of a = 1 at same p
+  const ratio = fisher3plInfo(0.72, 0.25) / fisher3plInfo(0.72, 0.25, 1.0);
+  assert.ok(Math.abs(ratio - PSYCHOMETRICS.DISCRIMINATION ** 2) < 1e-12);
+});
+
+test('Astra Step 1 remarks: corrupted posterior fallback & exact two-node MI identity', () => {
+  // 1) Corrupted log-posterior (NaN, null, wrong length) falls back safely to neutral prior
+  const neutralSummary = summarizeEapPosterior(createEapPriorLogPost());
+  const withNaN = createEapPriorLogPost();
+  withNaN[10] = Number.NaN;
+  const withNull = createEapPriorLogPost() as unknown as number[];
+  (withNull as unknown[])[5] = null;
+
+  assert.equal(isValidLogPosterior(withNaN), false);
+  assert.equal(isValidLogPosterior(withNull), false);
+  assert.equal(isValidLogPosterior([0, 0, 0]), false);
+  assert.deepEqual(summarizeEapPosterior(withNaN), neutralSummary);
+  assert.deepEqual(summarizeEapPosterior(withNull), neutralSummary);
+
+  const probsFromCorrupt = logPostToProbs(withNaN);
+  let probSum = 0;
+  for (let k = 0; k < probsFromCorrupt.length; k++) {
+    assert.ok(Number.isFinite(probsFromCorrupt[k]) && probsFromCorrupt[k] >= 0);
+    probSum += probsFromCorrupt[k];
+  }
+  assert.ok(Math.abs(probSum - 1) < 1e-12);
+
+  // 2) Exact two-node equal-mass Mutual Information identity:
+  //    H((p1 + p2) / 2) - (H(p1) + H(p2)) / 2 === 0.5 * KL(p1 || pbar) + 0.5 * KL(p2 || pbar)
+  const idx1 = 10; // theta = -2.0
+  const idx2 = 30; // theta = +2.0
+  const twoNodeProbs = new Float64Array(41);
+  twoNodeProbs[idx1] = 0.5;
+  twoNodeProbs[idx2] = 0.5;
+
+  const curve = getItemCurve(1250, false, 0);
+  const p1 = curve.p[idx1];
+  const p2 = curve.p[idx2];
+  const pBar = 0.5 * (p1 + p2);
+
+  const kl = (p: number, q: number): number =>
+    p * Math.log(p / q) + (1 - p) * Math.log((1 - p) / (1 - q));
+  const expectedMiFromEntropy = binaryEntropy(pBar) - 0.5 * (binaryEntropy(p1) + binaryEntropy(p2));
+  const expectedMiFromKl = 0.5 * kl(p1, pBar) + 0.5 * kl(p2, pBar);
+
+  const { meanP, mutualInformation } = evaluateItemCurve(twoNodeProbs, curve);
+  assert.ok(Math.abs(meanP - pBar) < 1e-12);
+  assert.ok(Math.abs(mutualInformation - expectedMiFromEntropy) < 1e-12);
+  assert.ok(Math.abs(mutualInformation - expectedMiFromKl) < 1e-12);
+
+  // Also check via log-posterior wrapper
+  const twoNodeLogPost = Array.from({ length: 41 }, (_, k) =>
+    k === idx1 || k === idx2 ? Math.log(0.5) : -60
+  );
+  const miViaWrapper = computeMutualInformation(twoNodeLogPost, 1250, false);
+  assert.ok(Math.abs(miViaWrapper - expectedMiFromKl) < 1e-12);
+});
+
+// ============================================================================
+// 9. Step 3 (v2) — Regularized Concept Evidence (rho = 0.85, lambda = 2.0)
+// ============================================================================
+
+test('Step 3: concept evidence decay matches exact numerical fixture and stays bounded', () => {
+  assert.equal(CONCEPT_EVIDENCE.DECAY_RHO, 0.85);
+  assert.equal(CONCEPT_EVIDENCE.REGULARIZATION_LAMBDA, 2.0);
+
+  // Exact Astra §5.2 C fixture: G=2, I=1, rho=0.85, score=-0.5, info=0.1 -> G'=1.2, I'=0.95
+  const updated = updateConceptEvidence({ scoreSum: 2, informationSum: 1 }, -0.5, 0.1, 1.0, 0.85);
+  assert.ok(Math.abs(updated.scoreSum - 1.2) < 1e-12);
+  assert.ok(Math.abs(updated.informationSum - 0.95) < 1e-12);
+
+  // Regularization lambda is never decayed
+  const expectedOffset = 1.2 / (2.0 + 0.95);
+  assert.ok(Math.abs(computeConceptOffset(updated.scoreSum, updated.informationSum) - expectedOffset) < 1e-12);
+
+  // Zero weight is an exact no-op (never decays on assisted retries or invalid attempts)
+  const unchanged = updateConceptEvidence({ scoreSum: 2, informationSum: 1 }, -0.5, 0.1, 0, 0.85);
+  assert.deepEqual(unchanged, { scoreSum: 2, informationSum: 1 });
+
+  // Infinite-history boundedness under rho = 0.85
+  let acc = { scoreSum: 0, informationSum: 0 };
+  for (let i = 0; i < 200; i++) {
+    const { score, information } = computeConceptScoreAndInfo(0, 1200, true, false);
+    acc = updateConceptEvidence(acc, score, information, 1.0, 0.85);
+  }
+  const singleStep = computeConceptScoreAndInfo(0, 1200, true, false);
+  const geometricLimitG = singleStep.score / (1 - 0.85);
+  const geometricLimitI = singleStep.information / (1 - 0.85);
+  assert.ok(Number.isFinite(acc.scoreSum) && Math.abs(acc.scoreSum - geometricLimitG) < 1e-9);
+  assert.ok(Number.isFinite(acc.informationSum) && Math.abs(acc.informationSum - geometricLimitI) < 1e-9);
+});
+
+test('Step 3: pointwise 3PL concept gradient matches numerical log-likelihood derivative & E[g^2] = I', () => {
+  const eps = 1e-6;
+  const thetas = [-1.5, 0, 1.2];
+  const itemElos = [900, 1200, 1500];
+
+  for (const theta of thetas) {
+    for (const qElo of itemElos) {
+      for (const isMulti of [false, true]) {
+        const c = guessingFloor(isMulti);
+        const b = eloToTheta(qElo);
+        const a = PSYCHOMETRICS.DISCRIMINATION;
+
+        const res1 = computeConceptScoreAndInfo(theta, qElo, true, isMulti);
+        const res0 = computeConceptScoreAndInfo(theta, qElo, false, isMulti);
+
+        // Numerical derivative of log P(theta) and log(1 - P(theta))
+        const pPlus = irt3plProb(theta + eps, b, a, c);
+        const pMinus = irt3plProb(theta - eps, b, a, c);
+        const numGrad1 = (Math.log(pPlus) - Math.log(pMinus)) / (2 * eps);
+        const numGrad0 = (Math.log(1 - pPlus) - Math.log(1 - pMinus)) / (2 * eps);
+
+        assert.ok(
+          Math.abs(res1.score - numGrad1) < 1e-6,
+          `grad(y=1) mismatch at theta=${theta}, q=${qElo}, multi=${isMulti}: ${res1.score} vs ${numGrad1}`
+        );
+        assert.ok(
+          Math.abs(res0.score - numGrad0) < 1e-6,
+          `grad(y=0) mismatch at theta=${theta}, q=${qElo}, multi=${isMulti}: ${res0.score} vs ${numGrad0}`
+        );
+
+        // Bartlett's second identity: E[g^2] = p * g(1)^2 + (1 - p) * g(0)^2 === Fisher Info I
+        const expectedSq = res1.p * res1.score * res1.score + (1 - res1.p) * res0.score * res0.score;
+        assert.ok(
+          Math.abs(expectedSq - res1.information) < 1e-12,
+          `Bartlett identity mismatch: E[g^2]=${expectedSq} vs I=${res1.information}`
+        );
+        assert.equal(res1.information, res0.information);
+      }
+    }
+  }
+});
+
+
+// ============================================================================
+// 10. Step 4 (v2) — Blueprint Quotas, Exact Exam Predictive PMF & +7d Imputation
+// ============================================================================
+
+const STEP4_NOW = Date.UTC(2026, 11, 18, 12, 0, 0);
+
+function buildStratifiedPool(
+  topicCount: number,
+  conceptsPerTopic: number,
+  twinsPerConcept = 2,
+  eloFor: (t: number, c: number, k: number) => number = (_t, c, k) => 1000 + 100 * ((c + k) % 4)
+): PoolQuestion[] {
+  const pool: PoolQuestion[] = [];
+  for (let t = 0; t < topicCount; t++) {
+    for (let c = 0; c < conceptsPerTopic; c++) {
+      for (let k = 0; k < twinsPerConcept; k++) {
+        pool.push(
+          makeQuestion({
+            id: `t${t}-c${c}-q${k}`,
+            topic: `Topic ${String(t).padStart(2, '0')}`,
+            conceptId: `t${t}-c${c}`,
+            elo: eloFor(t, c, k),
+            isMultiSelect: (c + k) % 5 === 0,
+          })
+        );
+      }
+    }
+  }
+  return pool;
+}
+
+function withTopicPosterior(
+  progress: UserProgress,
+  topic: string,
+  logPost: number[],
+  answered = 10
+): UserProgress {
+  const s = summarizeEapPosterior(logPost);
+  return {
+    ...progress,
+    topicStats: {
+      ...progress.topicStats,
+      [topic]: {
+        elo: s.elo,
+        rd: s.eloSe,
+        answered,
+        correct: Math.round(answered / 2),
+        lastAskedAt: 0,
+        eapLogPost: logPost,
+        eapModelVersion: 2,
+      },
+    },
+  };
+}
+
+function pmfMoments(pmf: readonly number[]): { sum: number; mean: number; variance: number } {
+  let sum = 0;
+  let mean = 0;
+  for (let x = 0; x < pmf.length; x++) {
+    sum += pmf[x];
+    mean += x * pmf[x];
+  }
+  let variance = 0;
+  for (let x = 0; x < pmf.length; x++) variance += pmf[x] * (x - mean) ** 2;
+  return { sum, mean, variance };
+}
+
+test('Step 4: capacity-constrained largest-remainder quotas (6 topics, 25 topics, 16 concepts, saturation)', () => {
+  // 6 equal topics with ample capacity -> [4,4,3,3,3,3]
+  const six = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const caps6 = Object.fromEntries(six.map((t) => [t, 10]));
+  const a6 = allocateExamQuotas(six, caps6, 20);
+  assert.deepEqual(six.map((t) => a6.quotas[t]), [4, 4, 3, 3, 3, 3]);
+  assert.equal(a6.actualN, 20);
+  assert.equal(a6.isShortened, false);
+
+  // Rotating tie-break moves the two extra seats without changing the multiset
+  const a6rot = allocateExamQuotas(six, caps6, 20, { tieBreakOffset: 2 });
+  assert.deepEqual(six.map((t) => a6rot.quotas[t]), [3, 3, 4, 4, 3, 3]);
+
+  // Historically underrepresented topics win remainder ties first
+  const a6exp = allocateExamQuotas(six, caps6, 20, { priorExposureCounts: { A: 3, B: 3 } });
+  assert.equal(a6exp.quotas.A, 3);
+  assert.equal(a6exp.quotas.B, 3);
+  assert.equal(a6exp.quotas.C + a6exp.quotas.D, 8);
+
+  // 25 equal topics -> exactly 20 distinct topics with 1 item each, no forced minimum for all 25
+  const t25 = Array.from({ length: 25 }, (_, i) => `T${i}`);
+  const a25 = allocateExamQuotas(t25, Object.fromEntries(t25.map((t) => [t, 3])), 20);
+  const q25 = t25.map((t) => a25.quotas[t]);
+  assert.equal(q25.filter((q) => q === 1).length, 20);
+  assert.equal(q25.filter((q) => q === 0).length, 5);
+  assert.equal(a25.actualN, 20);
+
+  // 16 distinct concepts total -> shortened 16-item form, every concept used once
+  const t4 = ['A', 'B', 'C', 'D'];
+  const a16 = allocateExamQuotas(t4, { A: 4, B: 4, C: 4, D: 4 }, 20);
+  assert.equal(a16.actualN, 16);
+  assert.equal(a16.isShortened, true);
+  assert.deepEqual(t4.map((t) => a16.quotas[t]), [4, 4, 4, 4]);
+
+  // Capacity saturation redistributes excess: A has 1 concept, B/C share remaining 19
+  const aSat = allocateExamQuotas(['A', 'B', 'C'], { A: 1, B: 30, C: 30 }, 20);
+  assert.equal(aSat.quotas.A, 1);
+  assert.equal(aSat.quotas.B + aSat.quotas.C, 19);
+  assert.ok(Math.abs(aSat.quotas.B - aSat.quotas.C) <= 1);
+
+  // Explicit blueprint weights are honored (2:1:1 -> 10/5/5)
+  const aW = allocateExamQuotas(['A', 'B', 'C'], { A: 20, B: 20, C: 20 }, 20, {
+    weights: { A: 2, B: 1, C: 1 },
+  });
+  assert.deepEqual([aW.quotas.A, aW.quotas.B, aW.quotas.C], [10, 5, 5]);
+
+  // Invariants across random capacity configurations
+  for (let trial = 0; trial < 50; trial++) {
+    const topics = Array.from({ length: 1 + (trial % 9) }, (_, i) => `X${i}`);
+    const caps = Object.fromEntries(topics.map((t, i) => [t, (trial * 7 + i * 3) % 6]));
+    const alloc = allocateExamQuotas(topics, caps, 20);
+    let sum = 0;
+    let capSum = 0;
+    for (const t of topics) {
+      assert.ok(alloc.quotas[t] >= 0 && alloc.quotas[t] <= caps[t]);
+      sum += alloc.quotas[t];
+      capSum += caps[t];
+    }
+    assert.equal(sum, alloc.actualN);
+    assert.equal(alloc.actualN, Math.min(20, capSum));
+  }
+});
+
+test('Step 4: exact binomial PMF & convolution primitives', () => {
+  const b = binomialPmf(20, 0.37);
+  const m = pmfMoments(Array.from(b));
+  assert.ok(Math.abs(m.sum - 1) < 1e-12);
+  assert.ok(Math.abs(m.mean - 20 * 0.37) < 1e-10);
+  assert.ok(Math.abs(m.variance - 20 * 0.37 * 0.63) < 1e-10);
+  assert.deepEqual(Array.from(binomialPmf(5, 0)), [1, 0, 0, 0, 0, 0]);
+  assert.deepEqual(Array.from(binomialPmf(5, 1)), [0, 0, 0, 0, 0, 1]);
+  assert.deepEqual(Array.from(binomialPmf(0, 0.4)), [1]);
+
+  // Bin(3, p) * Bin(4, p) = Bin(7, p)
+  const conv = convolvePmfs(binomialPmf(3, 0.6), binomialPmf(4, 0.6));
+  const direct = binomialPmf(7, 0.6);
+  for (let x = 0; x <= 7; x++) assert.ok(Math.abs(conv[x] - direct[x]) < 1e-12);
+});
+
+test('Step 4: exam PMF sums to 1, quantiles in [0, 20], moments & pass probability consistent', () => {
+  const pool = buildStratifiedPool(6, 5);
+  let prog = createInitialProgress(extractTopicsLocal(pool));
+  prog = withTopicPosterior(prog, 'Topic 00', createEapPriorLogPost(0.8, 0.5), 12);
+  prog = withTopicPosterior(prog, 'Topic 03', createEapPriorLogPost(-0.6, 0.7), 9);
+
+  const pred = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+  assert.equal(pred.examLength, 20);
+  assert.equal(pred.pmf.length, 21);
+  const m = pmfMoments(pred.pmf);
+  assert.ok(Math.abs(m.sum - 1) < 1e-9, `PMF mass ${m.sum}`);
+  assert.ok(Math.abs(pred.expectedGrade20 - Number(m.mean.toFixed(1))) < 0.051);
+  assert.ok(Math.abs(pred.std20 - Number(Math.sqrt(m.variance).toFixed(2))) < 0.006);
+  assert.ok(pred.rangeLow20 >= 0 && pred.rangeHigh20 <= 20);
+  assert.ok(pred.rangeLow20 <= pred.median20 && pred.median20 <= pred.rangeHigh20);
+  assert.equal(pred.ci95Low20, pred.rangeLow20);
+  assert.equal(pred.ci95High20, pred.rangeHigh20);
+
+  let pass = 0;
+  for (let x = 10; x <= 20; x++) pass += pred.pmf[x];
+  assert.ok(Math.abs(pred.passProb - pass) < 1e-12);
+  assert.ok(pred.knowledgeIndexPct <= pred.estimatedScorePct + 1e-9);
+  assert.deepEqual(Object.values(pred.topicQuotas).sort(), [3, 3, 3, 3, 4, 4]);
+});
+
+test('Step 4: single-topic PMF reproduces law of total variance over the 41-node posterior', () => {
+  const pool = buildStratifiedPool(1, 25, 1);
+  const logPost = createEapPriorLogPost(0.3, 0.9);
+  let prog = createInitialProgress(['Topic 00']);
+  prog = withTopicPosterior(prog, 'Topic 00', logPost);
+  const pred = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+  assert.equal(pred.examLength, 20);
+
+  // Reference: X | theta_k ~ Bin(20, q_k), q_k = mean over 25 distinct concepts
+  const probs = logPostToProbs(logPost);
+  let mu = 0;
+  let second = 0;
+  for (let k = 0; k < 41; k++) {
+    let qk = 0;
+    for (const q of pool) qk += getItemCurve(q.elo, q.isMultiSelect).p[k] / pool.length;
+    const muK = 20 * qk;
+    const vK = 20 * qk * (1 - qk);
+    mu += probs[k] * muK;
+    second += probs[k] * (vK + muK * muK);
+  }
+  const V = second - mu * mu;
+  const m = pmfMoments(pred.pmf);
+  assert.ok(Math.abs(m.mean - mu) < 1e-9);
+  assert.ok(Math.abs(m.variance - V) < 1e-9);
+
+  // Shared ability uncertainty strictly widens the distribution vs a plug-in binomial
+  const pBar = mu / 20;
+  assert.ok(V > 20 * pBar * (1 - pBar));
+});
+
+test('Step 4: duplicating every question in the bank does NOT change or narrow the forecast', () => {
+  const pool = buildStratifiedPool(5, 6, 2);
+  const duplicated = [
+    ...pool,
+    ...pool.map((q) => ({ ...q, id: `${q.id}-dup` })),
+    ...pool.map((q) => ({ ...q, id: `${q.id}-dup2` })),
+  ];
+  let prog = createInitialProgress(extractTopicsLocal(pool));
+  prog = withTopicPosterior(prog, 'Topic 01', createEapPriorLogPost(0.5, 0.6));
+
+  const base = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+  const dup = computeExamReadinessPrediction(duplicated, prog, 0, { nowMs: STEP4_NOW });
+  assert.equal(dup.examLength, base.examLength);
+  assert.equal(dup.expectedGrade20, base.expectedGrade20);
+  assert.equal(dup.rangeLow20, base.rangeLow20);
+  assert.equal(dup.rangeHigh20, base.rangeHigh20);
+  assert.equal(dup.std20, base.std20);
+  for (let x = 0; x < base.pmf.length; x++) {
+    assert.ok(Math.abs(dup.pmf[x] - base.pmf[x]) < 1e-12);
+  }
+
+  // Bank size no longer drives the interval: a 10x larger bank of the same item mix keeps N = 20
+  const bigPool = buildStratifiedPool(5, 60, 2);
+  const big = computeExamReadinessPrediction(bigPool, createInitialProgress(extractTopicsLocal(bigPool)), 0, {
+    nowMs: STEP4_NOW,
+  });
+  assert.equal(big.examLength, 20);
+  assert.ok(big.rangeHigh20 - big.rangeLow20 >= 4, 'A 20-item exam cannot become near-deterministic');
+});
+
+test('Step 4: certain all-correct probabilities give exactly 20.0/20 with zero variance', () => {
+  const pool = buildStratifiedPool(2, 12, 1, () => -6000);
+  const spikeTop = Array.from({ length: 41 }, (_, k) => (k === 40 ? 0 : -60));
+  let prog = createInitialProgress(extractTopicsLocal(pool));
+  prog = withTopicPosterior(prog, 'Topic 00', spikeTop);
+  prog = withTopicPosterior(prog, 'Topic 01', spikeTop);
+  const pred = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+  assert.equal(pred.expectedGrade20, 20);
+  assert.equal(pred.std20, 0);
+  assert.equal(pred.rangeLow20, 20);
+  assert.equal(pred.rangeHigh20, 20);
+  assert.ok(Math.abs(pred.passProb - 1) < 1e-9);
+  assert.ok(pred.pmf[20] > 1 - 1e-9);
+});
+
+test('Step 4: 16-concept bank yields a 16-item short form scored out of 20', () => {
+  const pool = buildStratifiedPool(4, 4, 3);
+  const pred = computeExamReadinessPrediction(pool, createInitialProgress(extractTopicsLocal(pool)), 0, {
+    nowMs: STEP4_NOW,
+  });
+  assert.equal(pred.examLength, 16);
+  assert.equal(pred.isShortened, true);
+  assert.equal(pred.pmf.length, 17);
+  assert.ok(pred.rangeHigh20 <= 20 && pred.rangeLow20 >= 0);
+});
+
+test('Step 4: equal retention gives coverage-invariant +7d decline (no low-coverage paradox)', () => {
+  const pool = buildStratifiedPool(3, 10, 2);
+  const topics = extractTopicsLocal(pool);
+  const conceptIds = [...new Set(pool.map((q) => q.conceptId))];
+  const S = EXAM_PREDICTION.RETENTION_PRIOR_STABILITY_DAYS;
+
+  const withCoverage = (fraction: number): UserProgress => {
+    let prog = createInitialProgress(topics);
+    for (const t of topics) prog = withTopicPosterior(prog, t, createEapPriorLogPost(0.4, 0.6), 20);
+    const conceptStats = { ...prog.conceptStats };
+    // Seen concepts spread evenly across topics, identical stability & review time
+    const seen = conceptIds.filter((_, i) => i % 10 < Math.round(fraction * 10));
+    for (const cid of seen) {
+      const topic = pool.find((q) => q.conceptId === cid)!.topic;
+      conceptStats[cid] = {
+        ...createDefaultConceptStats(cid, topic),
+        attempts: 1,
+        correct: 1,
+        stability: S,
+        lastSeenTimestamp: STEP4_NOW,
+        status: 'promising',
+      };
+    }
+    return { ...prog, conceptStats };
+  };
+
+  const results = [0.2, 0.5, 1.0].map((f) => {
+    const prog = withCoverage(f);
+    return {
+      today: computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW }),
+      in7d: computeExamReadinessPrediction(pool, prog, 7, { nowMs: STEP4_NOW }),
+    };
+  });
+
+  for (const r of results) {
+    assert.ok(r.in7d.meanProb < r.today.meanProb, '+7d forecast must decline without study');
+  }
+  const declines = results.map((r) => r.today.meanProb - r.in7d.meanProb);
+  assert.ok(Math.abs(declines[0] - declines[1]) < 1e-12, `declines ${declines}`);
+  assert.ok(Math.abs(declines[1] - declines[2]) < 1e-12, `declines ${declines}`);
+
+  // Today's forecast is unaffected by the retention model
+  assert.ok(Math.abs(results[0].today.meanProb - results[2].today.meanProb) < 1e-12);
+  assert.equal(results[0].today.insufficientRetentionData, false);
+});
+
+test('Step 4: insufficient evidence gating, sparse retention flag & honest readiness', () => {
+  const pool = buildStratifiedPool(3, 6, 2);
+  const fresh = createInitialProgress(extractTopicsLocal(pool));
+  const predFresh = computeExamReadinessPrediction(pool, fresh, 7, { nowMs: STEP4_NOW });
+  assert.equal(predFresh.evidenceQuality, 'insufficient');
+  assert.equal(predFresh.insufficientRetentionData, true);
+
+  const diagFresh = computeMasteryDiagnostics(pool, fresh);
+  assert.equal(diagFresh.readinessAvailable, false);
+  assert.ok(Math.abs(diagFresh.readiness - diagFresh.examPrediction.estimatedScorePct) < 1e-12);
+
+  // Empty pool is safe
+  const empty = computeExamReadinessPrediction([], fresh, 0);
+  assert.equal(empty.examLength, 0);
+  assert.deepEqual(empty.pmf, [1]);
+});
+
+function extractTopicsLocal(pool: PoolQuestion[]): string[] {
+  return [...new Set(pool.map((q) => q.topic))];
+}

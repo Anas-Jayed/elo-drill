@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import {
   mergeQuestionPools,
@@ -338,4 +340,63 @@ test('resolveMatchingCategory matches existing subjects case- and accent-insensi
   assert.equal(resolveMatchingCategory('  BASES DE DONNEES ', existing), 'Bases de données');
   assert.equal(resolveMatchingCategory('Réseaux', existing), 'Réseaux');
   assert.equal(resolveMatchingCategory('   ', existing), undefined);
+});
+
+// ---------------------------------------------------------------------------
+// 7. Authoring-prompt hardening (4-of-4 rejection, prose around root object, raw prompt integrity)
+// ---------------------------------------------------------------------------
+
+test('parseQuestionsJson rejects 4-of-4 correctIndices (breaks c=0.10 structural prior)', () => {
+  const result = parseQuestionsJson(
+    jsonOf(
+      questionJson({
+        id: 'all-four',
+        isMultiSelect: true,
+        correctIndices: [0, 1, 2, 3],
+      })
+    )
+  );
+  assert.equal(result.questions.length, 0);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /cannot mark all 4 options as correct/);
+});
+
+test('parseQuestionsJson recovers a root object wrapped in prose or json fences', () => {
+  const obj = JSON.stringify({
+    category: 'Algorithms',
+    chapterNotes: { Sorting: ['Merge sort is O(n log n) worst case.'] },
+    questions: [questionJson({ id: 'prose-1', topic: 'Sorting' })],
+  });
+
+  const withProse = parseQuestionsJson(`Here is your batch:\n${obj}\nHope this helps!`);
+  assert.equal(withProse.errors.length, 0);
+  assert.equal(withProse.category, 'Algorithms');
+  assert.equal(withProse.questions.length, 1);
+  assert.equal(withProse.questions[0].id, 'prose-1');
+  assert.deepEqual(withProse.chapterNotes?.Sorting, ['Merge sort is O(n log n) worst case.']);
+
+  const withFences = parseQuestionsJson(`Sure!\n\`\`\`json\n${obj}\n\`\`\`\nDone.`);
+  assert.equal(withFences.errors.length, 0);
+  assert.equal(withFences.questions.length, 1);
+  assert.equal(withFences.questions[0].id, 'prose-1');
+});
+
+test('raw authoring prompt files preserve literal escapes, placeholders, fences, and sentinel', () => {
+  const promptsDir = path.resolve(process.cwd(), 'src/prompts');
+  for (const name of ['authoring-en.txt', 'authoring-fr.txt']) {
+    const content = fs.readFileSync(path.join(promptsDir, name), 'utf8');
+    assert.ok(content.includes('${categoryLine}'), `${name} must contain \${categoryLine}`);
+    assert.ok(content.includes('${poolSeed}'), `${name} must contain \${poolSeed}`);
+    assert.ok(content.includes('```json'), `${name} must contain fenced \`\`\`json`);
+    assert.ok(content.includes('ELO_DRILL_DONE'), `${name} must contain ELO_DRILL_DONE sentinel`);
+    assert.ok(content.includes('\\n'), `${name} must contain literal \\n escape example`);
+    assert.ok(content.includes('\\"'), `${name} must contain literal \\" escape example`);
+    assert.ok(content.includes('`\\\\d+`'), `${name} must contain literal \`\\\\d+\``);
+    assert.ok(content.includes('`C:\\\\Users`'), `${name} must contain literal \`C:\\\\Users\``);
+  }
+  for (const name of ['followup-en.txt', 'followup-fr.txt']) {
+    const content = fs.readFileSync(path.join(promptsDir, name), 'utf8');
+    assert.ok(content.includes('```json'), `${name} must contain fenced \`\`\`json`);
+    assert.ok(content.includes('ELO_DRILL_DONE'), `${name} must contain ELO_DRILL_DONE sentinel`);
+  }
 });

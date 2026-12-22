@@ -133,3 +133,74 @@ test('checkIndexMetadata catches mismatched counts and leading slashes', () => {
   );
   assert.equal(badIssues.length, 3);
 });
+
+test('analyzePoolText rejects 4-of-4 correct as a strict error', () => {
+  const allFour = JSON.stringify([
+    {
+      id: 'all4-1',
+      conceptId: 'c-all4',
+      topic: 'Basics',
+      elo: 1100,
+      isMultiSelect: true,
+      question: 'Which statements are true?',
+      options: ['A', 'B', 'C', 'D'],
+      correctIndices: [0, 1, 2, 3],
+      explanation: 'All four.',
+    },
+  ]);
+
+  const report = analyzePoolText(allFour, 'all4.json');
+  assert.equal(report.validCount, 0);
+  assert.ok(report.errors.some((e) => e.includes('cannot mark all 4 options as correct')));
+  assert.equal(hasStrictFailure(report), true);
+});
+
+test('analyzePoolText warns on single-index multi-select, raw Markdown/LaTeX, and prefixed bullets', () => {
+  const noisy = JSON.stringify({
+    category: 'Algorithms',
+    chapterNotes: {
+      Complexity: ['- Note with dash prefix', 'Complexity is **quadratic** ($n^2$).'],
+    },
+    questions: [
+      {
+        id: 'warn-1',
+        conceptId: 'c-warn',
+        topic: 'Complexity',
+        elo: 1150,
+        isMultiSelect: true,
+        question: 'What is the runtime when using `arr` with $x^2$ steps?',
+        options: ['**O(n)**', 'O(log n)', 'O(n²)', 'O(1)'],
+        correctIndices: [0],
+        explanation: 'Uses `\\frac{1}{2}`? No, plain text only.',
+      },
+      {
+        id: 'shell-ok',
+        conceptId: 'c-shell',
+        topic: 'Complexity',
+        elo: 1100,
+        isMultiSelect: false,
+        question: 'What does `$HOME` expand to compared to $PATH?',
+        options: ['Home dir', 'Binary path', 'Temp dir', 'Working dir'],
+        correctIndices: [0],
+        explanation:
+          'Shell variable $HOME points to the user directory. $^ lists all dependencies while $@ is the target and $(wildcard src/*.c) matches files.',
+      },
+    ],
+  });
+
+  const report = analyzePoolText(noisy, 'noisy.json');
+  assert.equal(report.validCount, 2);
+  assert.equal(report.errors.length, 0);
+  assert.ok(
+    report.warnings.some((w) => w.includes('isMultiSelect=true with only 1 correct index')),
+    `Expected single-index multi-select warning, got: ${report.warnings.join(' | ')}`
+  );
+  assert.ok(
+    report.warnings.some((w) => w.startsWith('2 item(s)/note(s) contain raw Markdown bold')),
+    `Expected exactly 2 raw markup hits (warn-1 + chapterNotes, not shell-ok), got: ${report.warnings.join(' | ')}`
+  );
+  assert.ok(
+    report.warnings.some((w) => w.includes('chapterNotes bullet(s) start with')),
+    `Expected prefixed bullet warning, got: ${report.warnings.join(' | ')}`
+  );
+});

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -6,8 +6,6 @@ import {
   Crosshair,
   EyeOff,
   HelpCircle,
-  RotateCcw,
-  ShieldCheck,
   Sparkles,
   Target,
   TrendingUp,
@@ -15,24 +13,15 @@ import {
 } from 'lucide-react';
 import { computeMasteryDiagnostics } from '../engine/eloEngine';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
-import {
-  computeCalibrationMetrics,
-  computeExamReadinessPrediction,
-} from '../engine/psychometrics';
-import {
-  PRETRAINED_SOURCE_REAL,
-  REPLAY_BUFFER_CAP,
-  type CalibrationMetrics,
-} from '../engine/neuralPredictor';
+import { computeEligibleCalibrationMetrics } from '../engine/psychometrics';
 import type {
   BehavioralState,
+  ConceptStatus,
   DifficultyTier,
   PoolQuestion,
   UserProgress,
 } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
-
-const IRT_WARMUP_SAMPLE_THRESHOLD = 40;
 
 interface AnalyticsPanelProps {
   pool: PoolQuestion[];
@@ -40,13 +29,6 @@ interface AnalyticsPanelProps {
   lang: Lang;
   onBack: () => void;
   onDrillTopic: (topic: string) => void;
-  /** Restores the pristine ASSISTments-09 human-prior neural weights. */
-  onResetNeuralModel: () => void;
-}
-
-/** True once the model has enough online samples for a meaningful A/B read. */
-function hasCalibrationSignal(calibration: CalibrationMetrics): boolean {
-  return calibration.samples > 0;
 }
 
 function clampPct(v: number): number {
@@ -58,8 +40,27 @@ function eloToMasteryPct(elo: number): number {
   return clampPct(((elo - 850) / 650) * 100);
 }
 
-function conceptMasteryPct(elo: number): number {
-  return clampPct(((elo - 850) / 700) * 100);
+function conceptStatusBadge(
+  status: ConceptStatus,
+  t: (typeof UI_TEXT)[Lang]
+): { label: string; classes: string } {
+  const label = t.conceptStatusLabels[status];
+  switch (status) {
+    case 'retained':
+      return { label, classes: 'border-[#10B981]/45 bg-[#0B2620] text-[#34D399]' };
+    case 'recovered':
+      return { label, classes: 'border-[#14B8A6]/45 bg-[#0A2524] text-[#5EEAD4]' };
+    case 'promising':
+      return { label, classes: 'border-[#38BDF8]/40 bg-[#0E1E30] text-[#7DD3FC]' };
+    case 'recovered_assisted':
+      return { label, classes: 'border-[#6366F1]/40 bg-[#151833] text-[#A5B4FC]' };
+    case 'needs_review':
+      return { label, classes: 'border-[#F59E0B]/45 bg-[#261B0A] text-[#FBBF24]' };
+    case 'priority_review':
+      return { label, classes: 'border-[#EF4444]/45 bg-[#2A1215] text-[#FCA5A5]' };
+    default:
+      return { label, classes: 'border-[#243247] bg-[#0F1522] text-[#94A3B8]' };
+  }
 }
 
 function tierOf(elo: number, lang: Lang): { label: string; classes: string } {
@@ -115,30 +116,19 @@ export function AnalyticsPanel({
   lang,
   onBack,
   onDrillTopic,
-  onResetNeuralModel,
 }: AnalyticsPanelProps) {
   const t = UI_TEXT[lang];
-  // Transient confirmation shown after "Reset to Human Prior".
-  const [resetNotice, setResetNotice] = useState(false);
-
-  useEffect(() => {
-    if (!resetNotice) return;
-    const timer = setTimeout(() => setResetNotice(false), 2600);
-    return () => clearTimeout(timer);
-  }, [resetNotice]);
 
   const diagnostics = useMemo(
     () => computeMasteryDiagnostics(pool, progress),
     [pool, progress]
   );
 
-  const examPrediction = useMemo(
-    () => computeExamReadinessPrediction(pool, progress, 0),
-    [pool, progress]
-  );
+  const examPrediction = diagnostics.examPrediction;
+  const showReadiness = progress.totalAnswered > 0 && diagnostics.readinessAvailable;
 
   const eceMetrics = useMemo(
-    () => computeCalibrationMetrics(progress.answerHistory),
+    () => computeEligibleCalibrationMetrics(progress.answerHistory),
     [progress.answerHistory]
   );
 
@@ -180,20 +170,8 @@ export function AnalyticsPanel({
       : null;
 
   const calibration = diagnostics.calibration;
-  const hasCalibration = hasCalibrationSignal(calibration);
-  const isHumanPrior = calibration.pretrainedSource === PRETRAINED_SOURCE_REAL;
-  const effectiveWarmupTarget = isHumanPrior ? 30 : IRT_WARMUP_SAMPLE_THRESHOLD;
-  const neuralWarm = calibration.samples < effectiveWarmupTarget;
-  const driftGate = calibration.driftGate;
-  const driftGuardActive = driftGate >= 0.85;
-  const driftPct = Math.round(Math.max(0.15, Math.min(1, driftGate)) * 100);
-  const neuralBeatsIrt =
-    hasCalibration && calibration.brier <= calibration.irtBrier;
-
-  const handleResetNeural = () => {
-    onResetNeuralModel();
-    setResetNotice(true);
-  };
+  const hasCalibration = calibration.samples > 0;
+  const biasPp = (calibration.bias * 100).toFixed(1);
 
   const behaviorRows: Array<{
     state: BehavioralState;
@@ -274,18 +252,14 @@ export function AnalyticsPanel({
   const weakTopics = diagnostics.weakestTopics.slice(0, 6);
   const strongTopics = diagnostics.strongestTopics.slice(0, 6);
   const weakConcepts = useMemo(() => {
-    // Top 8 concepts by lowest mastery, boost by struggle count.
-    return [...diagnostics.weakestConcepts]
-      .map((c) => {
-        const struggleCount = progress.conceptStats[c.conceptId]?.struggleCount ?? 0;
-        return { ...c, struggleCount };
-      })
-      .sort((a, b) => {
-        const aScore = a.elo - a.struggleCount * 25;
-        const bScore = b.elo - b.struggleCount * 25;
-        return aScore - bScore;
-      })
-      .slice(0, 8);
+    // Diagnostics already sort by status-aware remediationPriority (validated recovery suppressed)
+    // -> regularized concept offset -> FSRS-6 retrievability. Show attempted concepts first.
+    const attempted = diagnostics.weakestConcepts.filter((c) => c.attempts > 0);
+    const list = attempted.length > 0 ? attempted : diagnostics.weakestConcepts;
+    return list.slice(0, 8).map((c) => ({
+      ...c,
+      struggleCount: progress.conceptStats[c.conceptId]?.struggleCount ?? 0,
+    }));
   }, [diagnostics.weakestConcepts, progress.conceptStats]);
 
   return (
@@ -313,30 +287,48 @@ export function AnalyticsPanel({
         <KpiCard title={t.kpiReadiness} icon={<Target className="h-3.5 w-3.5 text-[#38BDF8]" />}>
           <div className="flex items-baseline justify-between gap-2">
             <div className="font-mono text-2xl font-bold text-[#F8FAFC] tabular-nums">
-              {progress.totalAnswered > 0 ? `${Math.round(diagnostics.readiness)}%` : '—'}
+              {showReadiness ? `${examPrediction.expectedGrade20.toFixed(1)}/20` : '—'}
             </div>
-            {progress.totalAnswered > 0 && (
-              <div className="font-mono text-xs font-semibold text-[#6EE7B7] tabular-nums">
-                {examPrediction.expectedGrade20.toFixed(1)}/20
+            {showReadiness && (
+              <div
+                className="font-mono text-xs font-semibold text-[#6EE7B7] tabular-nums"
+                title={t.examExpectedCorrectness}
+              >
+                {Math.round(diagnostics.readiness)}%
               </div>
             )}
           </div>
           <div className="mt-2">
             <MasteryBar
-              pct={progress.totalAnswered > 0 ? diagnostics.readiness : 0}
+              pct={showReadiness ? diagnostics.readiness : 0}
               color={
-                diagnostics.readiness >= 70
+                examPrediction.passProb >= 0.8
                   ? 'bg-[#10B981]'
-                  : diagnostics.readiness >= 45
+                  : examPrediction.passProb >= 0.5
                     ? 'bg-[#F59E0B]'
                     : 'bg-[#EF4444]'
               }
             />
           </div>
-          {progress.totalAnswered > 0 && (
-            <div className="mt-1 font-mono text-[10px] text-[#64748B] tabular-nums">
-              95% CI: {examPrediction.ci95Low20.toFixed(1)}–{examPrediction.ci95High20.toFixed(1)} / 20
+          {showReadiness ? (
+            <div className="mt-1 space-y-0.5 font-mono text-[10px] text-[#64748B] tabular-nums">
+              <div>
+                {t.examModelRangeLabel}: {examPrediction.rangeLow20.toFixed(1)}–
+                {examPrediction.rangeHigh20.toFixed(1)} / 20
+              </div>
+              <div>
+                {t.examPassChanceLabel(Math.round(examPrediction.passProb * 100))} ·{' '}
+                {t.examEvidenceLabel}: {t.examEvidenceQuality[examPrediction.evidenceQuality]}
+              </div>
+              <div title={t.examKnowledgeIndexLabel}>
+                {t.examKnowledgeIndexLabel}: {Math.round(diagnostics.knowledgeIndex)}% ·{' '}
+                {t.examCoverageLabel(examPrediction.seenConcepts, examPrediction.totalConcepts)}
+              </div>
             </div>
+          ) : (
+            progress.totalAnswered > 0 && (
+              <div className="mt-1 text-[10px] text-[#64748B]">{t.examInsufficientEvidence}</div>
+            )
           )}
         </KpiCard>
 
@@ -354,41 +346,46 @@ export function AnalyticsPanel({
         </KpiCard>
 
         <KpiCard
-          title={t.kpiNeural}
+          title={lang === 'fr' ? 'Calibration des prédictions' : 'Prediction Calibration'}
           icon={<Brain className="h-3.5 w-3.5 text-[#7DD3FC]" />}
         >
-          {/* Weight provenance */}
-          <div
-            className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-              isHumanPrior
-                ? 'border-[#38BDF8]/40 bg-[#0E1E30] text-[#7DD3FC]'
-                : 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FBBF24]'
-            }`}
-          >
-            {isHumanPrior ? t.neuralHumanPriorBadge : t.neuralRandomInitBadge}
+          <div className="inline-flex items-center rounded border border-[#38BDF8]/40 bg-[#0E1E30] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#7DD3FC]">
+            {lang === 'fr' ? 'Modèle bayésien 3PL-IRT' : 'Bayesian 3PL-IRT'}
           </div>
 
-          {hasCalibration ? (
+          {hasCalibration && calibration.samples >= 30 ? (
             <div className="mt-2 space-y-1 font-mono text-[11px] text-[#CBD5E1] tabular-nums">
-              {/* Live neural vs IRT-only Brier on this student's own session */}
               <div>
-                <span className="text-[#94A3B8]">{t.neuralVsIrtBrier}:</span>{' '}
-                <span
-                  className={`font-semibold ${neuralBeatsIrt ? 'text-[#34D399]' : 'text-[#FBBF24]'}`}
-                >
-                  {t.neuralBrierShort}: {calibration.brier.toFixed(3)}
+                <span className="text-[#94A3B8]">
+                  {lang === 'fr' ? 'Prédit vs Réel' : 'Pred vs Actual'}:
+                </span>{' '}
+                <span className="font-semibold text-[#7DD3FC]">
+                  {(calibration.meanPredicted * 100).toFixed(1)}%
                 </span>{' '}
                 <span className="text-[#64748B]">vs</span>{' '}
-                <span className="font-semibold text-[#7DD3FC]">
-                  {t.irtBrierShort}: {calibration.irtBrier.toFixed(3)}
+                <span className="font-semibold text-[#F8FAFC]">
+                  {(calibration.meanActual * 100).toFixed(1)}%
                 </span>
               </div>
               <div>
-                {t.predAccuracy}:{' '}
+                <span className="text-[#94A3B8]">
+                  {lang === 'fr' ? 'Biais' : 'Bias'}:
+                </span>{' '}
                 <span className="font-semibold text-[#F8FAFC]">
-                  {Math.round(calibration.accuracy * 100)}%
+                  {calibration.bias >= 0 ? `+${biasPp}` : biasPp} pp
                 </span>
-                {eceMetrics.sampleCount >= 5 && (
+                {' · '}
+                {t.irtBrierShort}:{' '}
+                <span className="font-semibold text-[#7DD3FC]">
+                  {calibration.brier.toFixed(3)}
+                </span>
+              </div>
+              <div>
+                {lang === 'fr' ? 'Essais indépendants' : 'Independent samples'}:{' '}
+                <span className="font-semibold text-[#F8FAFC]">
+                  {calibration.samples}
+                </span>
+                {eceMetrics.sampleCount >= 100 && (
                   <>
                     {' · '}
                     {t.eceLabel}:{' '}
@@ -402,80 +399,15 @@ export function AnalyticsPanel({
                   </>
                 )}
               </div>
-              <div>
-                {t.samplesTrained}:{' '}
-                <span className="font-semibold text-[#F8FAFC]">
-                  {calibration.samples}
-                </span>
-              </div>
             </div>
           ) : (
-            <div className="mt-2 font-mono text-[11px] text-[#64748B]">
-              {t.samplesTrained}: 0
+            <div className="mt-2 space-y-1 font-mono text-[11px] text-[#64748B] tabular-nums">
+              <div>
+                {lang === 'fr'
+                  ? `Données insuffisantes (${calibration.samples}/30)`
+                  : `Insufficient calibration data (${calibration.samples}/30)`}
+              </div>
             </div>
-          )}
-
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <div
-              className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                neuralWarm
-                  ? 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FBBF24]'
-                  : 'border-[#10B981]/40 bg-[#0B2620] text-[#34D399]'
-              }`}
-              title={t.warmupStatus}
-            >
-              {isHumanPrior
-                ? neuralWarm
-                  ? t.adaptingStatus(calibration.samples, effectiveWarmupTarget)
-                  : t.personalizedStatus
-                : neuralWarm
-                  ? t.warmupActive
-                  : t.neuralFullMode}
-            </div>
-
-            {/* Self-healing IRT-vs-neural drift guard */}
-            <div
-              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                driftGuardActive
-                  ? 'border-[#10B981]/40 bg-[#0B2620] text-[#34D399]'
-                  : 'border-[#F59E0B]/45 bg-[#261B0A] text-[#FBBF24]'
-              }`}
-              title={
-                driftGuardActive
-                  ? `${t.driftGuardLabel}: ${t.driftGuardActive(driftPct)}`
-                  : `${t.driftGuardLabel}: ${t.driftGuardDampening(driftPct)}`
-              }
-            >
-              <ShieldCheck className="h-3 w-3" />
-              <span>
-                {t.driftGuardLabel}:{' '}
-                {driftGuardActive
-                  ? t.driftGuardActive(driftPct)
-                  : t.driftGuardDampening(driftPct)}
-              </span>
-            </div>
-
-            <div
-              className="inline-flex items-center rounded border border-[#1E293B] bg-[#0F1522] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#94A3B8]"
-              title={t.replayBufferLabel}
-            >
-              {t.replayBufferLabel}: {calibration.replaySize}/{REPLAY_BUFFER_CAP}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleResetNeural}
-            className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-[#243247] bg-[#0D1420] px-2 py-1 text-[10px] font-semibold text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#7DD3FC]"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>{t.resetNeuralModel}</span>
-          </button>
-
-          {resetNotice && (
-            <p className="mt-1.5 font-sans text-[10px] font-medium text-[#6EE7B7]">
-              {t.resetNeuralDone}
-            </p>
           )}
         </KpiCard>
 
@@ -634,7 +566,7 @@ export function AnalyticsPanel({
                     {t.attemptsLabel}
                   </th>
                   <th className="px-2 py-1.5 text-right font-medium">
-                    {t.masteryLabel}
+                    {t.colConceptStatus}
                   </th>
                   <th className="px-2 py-1.5 text-right font-medium">
                     {t.recallLabel}
@@ -644,7 +576,7 @@ export function AnalyticsPanel({
               </thead>
               <tbody className="divide-y divide-[#141C2B] font-mono tabular-nums">
                 {weakConcepts.map((c) => {
-                  const mastery = conceptMasteryPct(c.elo);
+                  const statusMeta = conceptStatusBadge(c.status, t);
                   const recallPct = Math.round(c.retrievability * 100);
                   return (
                     <tr key={c.conceptId} className="text-[#CBD5E1]">
@@ -659,17 +591,20 @@ export function AnalyticsPanel({
                       <td className="px-2 py-1.5 font-sans text-[#94A3B8]">
                         {c.topic}
                       </td>
-                      <td className="px-2 py-1.5 text-right">{c.attempts}</td>
-                      <td
-                        className={`px-2 py-1.5 text-right font-semibold ${
-                          mastery < 35
-                            ? 'text-[#F87171]'
-                            : mastery < 60
-                              ? 'text-[#FBBF24]'
-                              : 'text-[#34D399]'
-                        }`}
-                      >
-                        {Math.round(mastery)}%
+                      <td className="px-2 py-1.5 text-right">
+                        {c.attempts}
+                        {c.independentAttempts !== c.attempts && (
+                          <span className="ml-1 text-[10px] text-[#64748B]">
+                            ({c.independentAttempts})
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-2 py-1.5 text-right font-sans">
+                        <span
+                          className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${statusMeta.classes}`}
+                        >
+                          {statusMeta.label}
+                        </span>
                       </td>
                       <td className="px-2 py-1.5 text-right text-[#94A3B8]">
                         {recallPct}%

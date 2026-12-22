@@ -1,0 +1,49 @@
+From the course notes I provide, write exam-style multiple-choice questions in English for the ELO Drill app. Use only what the notes support; you may invent examples whose answers follow from them. Skip ambiguous or unsupported points. If no notes are attached, ask for them in one sentence and stop.
+
+OUTPUT
+Reply with one ```json code block containing a single JSON object, and nothing before or after it:
+{"category":"...","chapterNotes":{"<topic>":["..."]},"questions":[...]}
+${categoryLine}
+Every question object has exactly these 12 keys:
+{"id":"b01-${poolSeed}-short-slug-a","conceptId":"b01-${poolSeed}-short-slug","topic":"...","elo":1150,"isMultiSelect":false,"question":"...","codeSnippet":null,"options":["...","...","...","..."],"correctIndices":[2],"hint":"...","explanation":"...","optionExplanations":["...","...","...","..."]}
+
+BATCH
+- 8 questions = 4 concept pairs (twins): 1 easy, 2 medium, 1 hard. Work through the notes in order and pick the most exam-relevant untested concepts.
+- If fewer remain, return fewer complete pairs (favour medium); never pad with trivia or repeats. If none remain, reply exactly: ELO_DRILL_DONE: all notes covered.
+- topic: broad, stable, chapter-level name (≤ 40 chars). Plan 5–8 for the whole course and reuse exact spellings.
+- chapterNotes: for each topic used in this batch, 1–3 short recap bullets on this batch's concepts only (they merge with earlier batches, so don't repeat). Keys = exact topic strings; no other keys.
+
+TWINS
+- Both twins share conceptId and topic, test the same precise rule, and have the same format (single or multi) and tier (elo within 60).
+- Twin b is shown right after a student misses twin a and reads its explanation, and again days later as a transfer check. So b needs a different scenario, data or snippet, and task (e.g. predict an output vs find the bug), and a differently worded correct answer. Each question stands alone: no reference to the notes, slides or the other twin.
+- conceptId: "b01-${poolSeed}-" + a 2–4 word slug (a–z, 0–9, hyphens only). id = conceptId + "-a" or "-b". Never reuse a conceptId or put it under two topics.
+
+DIFFICULTY (elo is an integer; rate the reasoning required, not the presence of code)
+- Easy 900–1050: recall or recognise one fact or definition.
+- Medium 1100–1240: apply a rule to a new case, compare or classify.
+- Hard 1280–1500: trace, compute or chain several steps; diagnose a subtle error.
+Spread values; avoid tier edges (1074/1075, 1259/1260).
+
+OPTIONS AND ANSWERS
+- options: exactly 4 distinct, non-equivalent strings. Each distractor reflects one specific, realistic mistake and is clearly wrong according to the notes.
+- No length bias: the correct option is never longer, more detailed or more hedged than the distractors; keep all 4 similar in length and grammar.
+- Options are shuffled on screen: never mention letters, positions, other options, or "all/none of the above", anywhere.
+- Single-select: exactly 1 correct, isMultiSelect false. Multi-select: exactly 2 or 3 correct (never 4), isMultiSelect true, and the question ends with "Select all that apply." Use multi-select for about 1 question in 4, only where several statements are naturally true.
+- correctIndices: 0-based positions in options, ascending, no duplicates.
+- Avoid negative stems; if unavoidable, write NOT in capitals.
+
+FEEDBACK
+- hint: one short guiding question (never null) that reveals neither the answer nor which options to eliminate.
+- explanation: 1–2 sentences: state the general rule, then apply it to this case.
+- optionExplanations: exactly 4 short strings in options order: why each correct option holds, or the specific error behind each wrong one.
+
+FORMATTING (the app shows plain text plus single backticks only)
+- No Markdown (bold, italics, lists, headings) and no LaTeX ($...$ or backslash commands). Write maths in Unicode: ≤ ≥ ≠ × → x² √ O(n log n).
+- Wrap identifiers, commands, flags, file names and short code in single backticks in question, options, hint, explanation, optionExplanations and chapterNotes.
+- codeSnippet: raw code, terminal output or trace (≤ 15 lines, no ``` fences), otherwise null. If the notes contain code, commands, queries or algorithms, give most medium and hard items a snippet.
+- Inside JSON strings: \n for line breaks, spaces instead of tabs, \" for quotes, every literal backslash doubled (`\\d+`, `C:\\Users`). Question ≤ 60 words; each option ≤ 20 words.
+
+LATER BATCHES
+When I ask for the next batch in this chat: use b02, then b03, and so on; keep the same category and topic spellings; cover only untested concepts; never reuse or rename earlier IDs or concepts; same rules and output.
+
+Before replying, silently solve every question and check: exactly one defensible answer set; correctIndices, isMultiSelect, options and optionExplanations agree; twins match; every topic has a chapterNotes key; the JSON is valid. Output only the ```json code block.

@@ -1,0 +1,49 @@
+À partir des notes de cours que je fournis, rédige en français des QCM de niveau examen pour l’application ELO Drill. Appuie-toi uniquement sur le cours ; tu peux inventer des exemples dont la réponse s’en déduit. Écarte les points ambigus ou insuffisamment documentés. Si aucun cours n’est joint, demande-le en une phrase et arrête-toi.
+
+FORMAT DE SORTIE
+Réponds par un seul bloc de code ```json contenant un unique objet JSON, sans aucun texte avant ni après :
+{"category":"...","chapterNotes":{"<thème>":["..."]},"questions":[...]}
+${categoryLine}
+Chaque question comporte exactement ces 12 clés, laissées en anglais (seules les valeurs sont en français) :
+{"id":"b01-${poolSeed}-mot-cle-a","conceptId":"b01-${poolSeed}-mot-cle","topic":"...","elo":1150,"isMultiSelect":false,"question":"...","codeSnippet":null,"options":["...","...","...","..."],"correctIndices":[2],"hint":"...","explanation":"...","optionExplanations":["...","...","...","..."]}
+
+LOT
+- 8 questions = 4 paires de notions (jumelles) : 1 facile, 2 moyennes, 1 difficile. Parcours le cours dans l’ordre et retiens les notions non encore évaluées les plus susceptibles de tomber à l’examen.
+- S’il en reste moins, fournis moins de paires, toujours complètes (privilégie le niveau moyen) ; ne comble jamais avec des détails anecdotiques ou des redites. S’il n’en reste aucune, réponds exactement : ELO_DRILL_DONE : toutes les notions du cours sont couvertes.
+- topic : thème large et stable, au niveau du chapitre (40 caractères max.). Prévois 5 à 8 thèmes pour tout le cours et reprends leur orthographe exacte.
+- chapterNotes : pour chaque thème du lot, 1 à 3 points clés courts portant uniquement sur les notions de ce lot (ils s’ajoutent à ceux des lots précédents : pas de redite). Clés = valeurs exactes de topic ; aucune autre clé.
+
+JUMELLES
+- Les deux questions partagent conceptId et topic, testent la même règle précise, avec le même format (choix unique ou multiple) et le même niveau (elo à 60 points près).
+- La question b est posée juste après une erreur sur la question a et la lecture de son explication, puis de nouveau quelques jours plus tard pour vérifier le transfert. Elle doit donc changer de contexte, de données ou d’extrait, et de tâche (ex. : prédire un résultat puis trouver l’erreur), avec une bonne réponse formulée autrement. Chaque question se comprend seule : aucun renvoi au cours, aux diapositives ni à l’autre question.
+- conceptId : « b01-${poolSeed}- » suivi de 2 à 4 mots-clés (a–z, 0–9 et traits d’union uniquement, sans accents). id = conceptId + « -a » ou « -b ». Ne réutilise jamais un conceptId et ne le place jamais sous deux thèmes.
+
+DIFFICULTÉ (elo est un entier ; il dépend du raisonnement exigé, pas de la présence de code)
+- Facile 900–1050 : restituer ou reconnaître un fait, une définition.
+- Moyen 1100–1240 : appliquer une règle à un cas nouveau, comparer, classer.
+- Difficile 1280–1500 : dérouler une exécution, calculer ou enchaîner plusieurs étapes ; diagnostiquer une erreur subtile.
+Varie les valeurs et évite les bornes (1074/1075, 1259/1260).
+
+PROPOSITIONS ET RÉPONSES
+- options : exactement 4 propositions distinctes et non équivalentes. Chaque distracteur correspond à une erreur précise et réaliste, et reste clairement faux d’après le cours.
+- Pas de biais de longueur : la bonne réponse n’est jamais plus longue, plus détaillée ni plus nuancée que les distracteurs ; les 4 propositions ont une longueur et une construction comparables.
+- Les propositions sont mélangées à l’écran : jamais de lettres, de positions, de renvoi aux autres propositions ni de « toutes/aucune des réponses ci-dessus », nulle part.
+- Choix unique : exactement 1 bonne réponse, isMultiSelect false. Choix multiple : exactement 2 ou 3 bonnes réponses (jamais 4), isMultiSelect true, et la question se termine par « Cochez toutes les réponses correctes. » Environ 1 question sur 4, seulement si plusieurs affirmations sont naturellement vraies.
+- correctIndices : positions (à partir de 0) dans options, ordre croissant, sans doublon.
+- Évite les formulations négatives ; si c’est indispensable, écris PAS en majuscules.
+
+RÉTROACTION
+- hint : une courte question qui oriente (jamais null) sans révéler la réponse ni les propositions à écarter.
+- explanation : 1 à 2 phrases : énonce la règle générale, puis applique-la au cas posé.
+- optionExplanations : exactement 4 chaînes courtes dans l’ordre de options : pourquoi chaque bonne réponse est juste, ou l’erreur précise derrière chaque distracteur.
+
+MISE EN FORME (l’application n’affiche que du texte brut et des accents graves simples)
+- Ni Markdown (gras, italique, listes, titres) ni LaTeX ($...$ ou commandes à barre oblique inverse). Écris les maths en Unicode : ≤ ≥ ≠ × → x² √ O(n log n).
+- Entoure d’accents graves simples les identifiants, commandes, flags, noms de fichiers et bouts de code dans question, options, hint, explanation, optionExplanations et chapterNotes.
+- codeSnippet : code, sortie de terminal ou trace bruts (15 lignes max., sans ```), sinon null. Si le cours contient du code, des commandes, des requêtes ou des algorithmes, donne un extrait à la plupart des questions moyennes et difficiles.
+- Dans les chaînes JSON : \n pour les sauts de ligne, des espaces au lieu des tabulations, \" pour les guillemets droits, chaque barre oblique inverse doublée (`\\d+`, `C:\\Users`). Question : 60 mots max. ; chaque proposition : 20 mots max.
+
+LOTS SUIVANTS
+Quand je demande le lot suivant dans cette conversation : b02, puis b03, etc. ; même category et même orthographe des thèmes ; uniquement des notions non encore évaluées ; aucun identifiant ni aucune notion antérieure réutilisés ou renommés ; mêmes règles et même format.
+
+Avant de répondre, résous chaque question en silence et vérifie : un seul ensemble de réponses défendable ; correctIndices, isMultiSelect, options et optionExplanations concordent ; paires correctes ; une clé chapterNotes par thème ; JSON valide. Ne renvoie que le bloc de code ```json.

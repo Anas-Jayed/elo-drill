@@ -33,6 +33,10 @@ import {
   type TopicStats,
 } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import authoringPromptEnRaw from '../prompts/authoring-en.txt?raw';
+import authoringPromptFrRaw from '../prompts/authoring-fr.txt?raw';
+import followUpPromptEnRaw from '../prompts/followup-en.txt?raw';
+import followUpPromptFrRaw from '../prompts/followup-fr.txt?raw';
 
 interface PoolManagerModalProps {
   mode: 'inline' | 'modal';
@@ -79,87 +83,51 @@ interface PoolManagerModalProps {
   storageWarning?: string | null;
 }
 
-const FOLLOW_UP_PROMPT_EN =
-  'Generate the next batch on remaining concepts only. Increment the batch prefix, keep the same category and topic spellings, and return a new complete JSON object only.';
+const POOL_SEED_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
-const FOLLOW_UP_PROMPT_FR =
-  'Génère le lot suivant uniquement sur les notions restantes. Incrémente le préfixe du lot, conserve la matière et l’orthographe des thèmes, et renvoie uniquement un nouvel objet JSON complet.';
+function generatePoolSeed(): string {
+  let out = '';
+  for (let i = 0; i < 3; i++) {
+    out += POOL_SEED_ALPHABET[Math.floor(Math.random() * POOL_SEED_ALPHABET.length)];
+  }
+  return out;
+}
+
+function normalizePromptText(raw: string): string {
+  return raw.replace(/\r\n/g, '\n').trim();
+}
+
+function buildFixPrompt(lang: Lang, errorSummary: string): string {
+  if (lang === 'fr') {
+    return `Ton dernier JSON n’a pas pu être importé dans ELO Drill avec cette erreur :\n${errorSummary}\n\nRenvoie le même lot corrigé dans un seul bloc de code \`\`\`json uniquement (aucun texte avant ni après).`;
+  }
+  return `Your last JSON failed to import into ELO Drill with this error:\n${errorSummary}\n\nReturn the same batch, corrected, as one \`\`\`json code block only (nothing before or after).`;
+}
 
 /**
- * Dynamic copyable authoring prompt. Injects the student's existing subject
- * categories so any LLM (ChatGPT, Gemini, Claude, Qwen, ...) tags the JSON
- * with `"category"`, generates real conceptual twins, fills `chapterNotes`,
- * and avoids truncation by targeting 10 questions (5 pairs) per batch.
+ * Dynamic copyable authoring prompt loaded from raw `.txt` files (avoiding TS
+ * template-literal escape corruption). Injects the student's existing subject
+ * categories (`JSON.stringify`-quoted) and a 3-char random `poolSeed` to stop
+ * ID collisions across separate chats.
  */
-function buildAuthoringPrompt(lang: Lang, categories: string[]): string {
+function buildAuthoringPrompt(lang: Lang, categories: string[], poolSeed: string): string {
   const catList = categories.map((name) => JSON.stringify(name)).join(', ');
 
   const categoryLine =
     lang === 'fr'
       ? categories.length > 0
-        ? `"category" : reprends à l’identique une matière de [${catList}] si elle convient ; sinon, propose un nom de matière court.`
-        : '"category" : déduis du cours un nom de matière court et général, pas un titre de chapitre.'
+        ? `- category : si le cours relève de l’une de ces matières enregistrées, recopie son nom à l’identique : ${catList}. Sinon, indique un nom de matière court et général (40 caractères max. ; un intitulé de cours, pas un titre de chapitre).`
+        : '- category : un nom de matière court et général déduit du cours (40 caractères max. ; un intitulé de cours, pas un titre de chapitre). Garde-le identique dans les lots suivants.'
       : categories.length > 0
-        ? `"category": copy an exact subject name from [${catList}] if one fits; otherwise propose a short new subject name.`
-        : '"category": infer a short, broad subject name from the notes, not a chapter title.';
+        ? `- category: if the notes belong to one of these saved subjects, copy its name exactly: ${catList}. Otherwise write a short, broad subject name (≤ 40 chars; a course name, not a chapter title).`
+        : '- category: a short, broad subject name inferred from the notes (≤ 40 chars; a course name, not a chapter title). Keep it identical in later batches.';
 
-  if (lang === 'fr') {
-    return `À partir du seul cours fourni, rédige en français des QCM de niveau examen. Tu peux inventer des exemples si le cours permet d’en déduire les réponses. Écarte les points ambigus ou insuffisamment documentés.
-
-Renvoie UNIQUEMENT un objet JSON brut valide, sans bloc Markdown ni commentaire :
-{"category":"...","chapterNotes":{"Thème":["..."]},"questions":[...]}
-${categoryLine}
-
-LOT
-Vise 10 questions : 5 paires sur des notions importantes et distinctes. S’il en reste moins, fournis moins de paires, toujours complètes. S’il n’en reste aucune, conserve category et renvoie chapterNotes et questions vides ({} et []).
-Dans chaque paire, teste la même règle précise à difficulté comparable. Change le contexte et la tâche (ex. : prédire un résultat puis diagnostiquer une erreur), pas seulement la formulation, les noms ou les nombres. Chaque question doit se comprendre seule.
-Utilise des thèmes larges et stables (vise 5 à 8 pour l’ensemble du cours, pas par lot). Pour chaque thème du lot, ajoute 1 à 3 points clés dans chapterNotes en reprenant exactement la valeur de topic comme clé. Aucune autre clé dans chapterNotes.
-
-CHAMPS OBLIGATOIRES DE CHAQUE QUESTION
-- conceptId : identifiant commun en minuscules avec traits d’union, ex. b01-borne-boucle. id : ajoute -a ou -b au conceptId. Un conceptId par paire, sans réutilisation.
-- topic : identique pour les deux questions de la paire.
-- elo : entier. Vise 1 paire facile (850–1074, restitution), 3 moyennes (1075–1259, application ou comparaison), 1 difficile (1260–1550, suivi d’exécution ou raisonnement en plusieurs étapes). Évalue le raisonnement, pas la présence de code.
-- question : consigne claire avec toutes les hypothèses utiles. codeSnippet : code ou texte de terminal brut si nécessaire, sinon null.
-- options : exactement 4 chaînes distinctes et plausibles, de longueur et de formulation comparables. Chaque distracteur correspond à une erreur précise. Les choix sont mélangés : aucune référence aux positions, aux lettres ou aux autres choix, même dans les explications. Pas de « toutes/aucune des réponses ci-dessus ».
-- correctIndices : tous les indices corrects et eux seuls, entiers distincts de 0 à 3 dans l’ordre initial. isMultiSelect : true si au moins 2 réponses sont justes, false sinon. Si plusieurs réponses sont justes, précise « Cochez toutes les réponses correctes. »
-- hint : une courte question qui guide sans révéler la réponse ni les choix à éliminer.
-- explanation : le raisonnement décisif en 1 ou 2 phrases.
-- optionExplanations : exactement 4 chaînes courtes dans l’ordre de options, chacune justifiant le choix ou expliquant l’erreur précise.
-
-Dans question, options, hint, explanation et optionExplanations, entoure les identifiants, options de commande et commandes de simples accents graves (\`code\`). Aucun balisage Markdown dans codeSnippet.
-
-Pour tout nouveau lot dans cette conversation, incrémente b01 → b02 → b03, conserve category et l’orthographe des thèmes existants, et ne traite que des notions encore non évaluées. Ne réutilise aucun identifiant antérieur et ne renomme pas une ancienne notion pour la faire passer pour nouvelle. Renvoie uniquement le nouveau lot sous forme d’objet complet.
-
-Avant de répondre, résous chaque question en silence. Vérifie la concordance des indices, des choix et des explications, les paires, les clés de chapterNotes et l’échappement JSON (\\n pour les sauts de ligne, \\" pour les guillemets, \\\\ pour les barres obliques inverses dans les chaînes).`;
-  }
-
-  return `Using only the supplied course notes, write exam-style MCQs in English. You may invent examples whose answers follow from the notes. Skip ambiguous or unsupported material.
-
-Return ONE valid raw JSON object only, without fences or commentary:
-{"category":"...","chapterNotes":{"Topic":["..."]},"questions":[...]}
-${categoryLine}
-
-BATCH
-Target 10 questions: 5 pairs on distinct, important concepts. If fewer remain, return fewer complete pairs. If none remain, keep category and return empty chapterNotes and questions ({} and []).
-Within each pair, test the same precise rule at comparable difficulty. Change the scenario and reasoning task (e.g. predict a result vs diagnose an error), not just wording, names or numbers. Each question must stand alone.
-Use stable, broad topic names (aim for 5–8 across the course, not per batch). For every topic used here, include 1–3 short recap bullets in chapterNotes under the exact topic string. No other keys in chapterNotes.
-
-EVERY QUESTION MUST HAVE THESE FIELDS
-- conceptId: shared lowercase slug like b01-loop-boundary. id: append -a or -b to conceptId. Use each conceptId for exactly one pair.
-- topic: same for both twins.
-- elo: integer. Aim for 1 easy pair (850–1074, recall), 3 medium (1075–1259, application or comparison), 1 hard (1260–1550, tracing or multi-step reasoning). Rate the reasoning, not the presence of code.
-- question: clear task with all necessary assumptions. codeSnippet: raw code or terminal text if needed, otherwise null.
-- options: exactly 4 distinct, plausible, similarly sized strings with parallel wording. Base each distractor on a specific mistake. Options shuffle: never refer to positions, letters, other options or “all/none of the above”, even in feedback.
-- correctIndices: all and only correct positions, unique integers 0–3 in original order. isMultiSelect: true for 2+ correct, false otherwise. For multiple answers, say “Select all that apply.”
-- hint: one short guiding question that reveals neither the answer nor which options to eliminate.
-- explanation: 1–2 sentences showing the decisive reasoning.
-- optionExplanations: exactly 4 short strings in options order, each explaining why that choice works or the specific error behind it.
-
-Use single backticks for inline identifiers, flags and commands in question, options, hint, explanation and optionExplanations. No Markdown fences in codeSnippet.
-
-For another batch in this chat, increment b01 → b02 → b03, keep category and existing topic spellings, and cover only untested concepts. Never reuse earlier IDs or rename an old concept to count it as new. Return only the new batch as a complete object.
-
-Before replying, silently solve each item, check indices against options and feedback, verify pairs and recap keys, and check JSON escaping (\\n for line breaks, \\" for quotes, \\\\ for backslashes inside strings).`;
+  const template = normalizePromptText(
+    lang === 'fr' ? authoringPromptFrRaw : authoringPromptEnRaw
+  );
+  return template
+    .replaceAll('${poolSeed}', poolSeed)
+    .replace('${categoryLine}', categoryLine);
 }
 
 function summarizeQuestions(questions: PoolQuestion[]) {
@@ -215,9 +183,10 @@ export function PoolManagerModal({
   storageWarning = null,
 }: PoolManagerModalProps) {
   const t = UI_TEXT[lang];
+  const [poolSeed] = useState<string>(() => generatePoolSeed());
   const authoringPrompt = useMemo(
-    () => buildAuthoringPrompt(lang, categories),
-    [lang, categories]
+    () => buildAuthoringPrompt(lang, categories, poolSeed),
+    [lang, categories, poolSeed]
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
@@ -260,12 +229,14 @@ export function PoolManagerModal({
     kind: 'success' | 'error';
     title: string;
     details: string[];
+    fixPrompt?: string;
   } | null>(null);
   const [showSchema, setShowSchema] = useState(false);
   const [copiedSchema, setCopiedSchema] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedFollowUp, setCopiedFollowUp] = useState(false);
+  const [copiedFixPrompt, setCopiedFixPrompt] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'progress' | 'pool' | null>(null);
 
   const topicBreakdown = useMemo(() => {
@@ -327,6 +298,7 @@ export function PoolManagerModal({
     let totalAdded = 0;
     let totalUpdated = 0;
     let lastRoutedCategory: string | undefined;
+    let doneSentinelSeen = false;
     const allErrors: string[] = [];
     let storageWarning: string | undefined;
 
@@ -338,6 +310,10 @@ export function PoolManagerModal({
 
       try {
         const text = await file.text();
+        if (text.trim().startsWith('ELO_DRILL_DONE')) {
+          doneSentinelSeen = true;
+          continue;
+        }
         const parsed = parseQuestionsJson(text);
         if (parsed.errors.length > 0) {
           allErrors.push(
@@ -398,17 +374,35 @@ export function PoolManagerModal({
         title: t.mergedSuccess(totalAdded, totalUpdated),
         details,
       });
+    } else if (doneSentinelSeen && allErrors.length === 0) {
+      setStatusNotice({
+        kind: 'success',
+        title: t.courseFullyCoveredTitle,
+        details: [t.courseFullyCoveredDesc],
+      });
     } else {
       setShowSchema(true);
       setStatusNotice({
         kind: 'error',
         title: t.importFailedTitle,
         details: [t.jsonFormatReminder, ...allErrors],
+        ...(allErrors.length > 0
+          ? { fixPrompt: buildFixPrompt(lang, allErrors.slice(0, 3).join('\n')) }
+          : {}),
       });
     }
   };
 
   const handlePasteImport = () => {
+    if (pasteText.trim().startsWith('ELO_DRILL_DONE')) {
+      setStatusNotice({
+        kind: 'success',
+        title: t.courseFullyCoveredTitle,
+        details: [t.courseFullyCoveredDesc],
+      });
+      setPasteText('');
+      return;
+    }
     const parsed = parseQuestionsJson(pasteText);
     if (parsed.questions.length === 0) {
       setShowSchema(true);
@@ -416,6 +410,9 @@ export function PoolManagerModal({
         kind: 'error',
         title: t.pasteFailedTitle,
         details: [t.jsonFormatReminder, ...parsed.errors.slice(0, 6)],
+        ...(parsed.errors.length > 0
+          ? { fixPrompt: buildFixPrompt(lang, parsed.errors.slice(0, 3).join('\n')) }
+          : {}),
       });
       return;
     }
@@ -489,10 +486,20 @@ export function PoolManagerModal({
   const handleCopyFollowUp = async () => {
     try {
       await navigator.clipboard.writeText(
-        lang === 'fr' ? FOLLOW_UP_PROMPT_FR : FOLLOW_UP_PROMPT_EN
+        normalizePromptText(lang === 'fr' ? followUpPromptFrRaw : followUpPromptEnRaw)
       );
       setCopiedFollowUp(true);
       setTimeout(() => setCopiedFollowUp(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleCopyFixPrompt = async (prompt: string) => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedFixPrompt(true);
+      setTimeout(() => setCopiedFixPrompt(false), 1800);
     } catch {
       // Clipboard unavailable
     }
@@ -1187,13 +1194,34 @@ export function PoolManagerModal({
                 : 'border-[#EF4444]/40 bg-[#231016] text-[#FCA5A5]'
             }`}
           >
-            <div className="flex items-center gap-2 font-semibold">
-              {statusNotice.kind === 'success' ? (
-                <Check className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+              <div className="flex items-center gap-2">
+                {statusNotice.kind === 'success' ? (
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{statusNotice.title}</span>
+              </div>
+              {statusNotice.kind === 'error' && statusNotice.fixPrompt && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyFixPrompt(statusNotice.fixPrompt!)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[#EF4444]/40 bg-[#1A0C11] px-2 py-0.5 text-[11px] font-medium text-[#FCA5A5] transition-colors hover:border-[#EF4444]/70 hover:text-[#FEE2E2]"
+                >
+                  {copiedFixPrompt ? (
+                    <>
+                      <Check className="h-3 w-3 text-[#34D399]" />
+                      <span className="text-[#34D399]">{t.copied}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span>{t.copyFixPrompt}</span>
+                    </>
+                  )}
+                </button>
               )}
-              <span>{statusNotice.title}</span>
             </div>
             {statusNotice.details.length > 0 && (
               <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[11px] text-[#CBD5E1]">

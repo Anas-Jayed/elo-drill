@@ -231,16 +231,21 @@ export function fsrs6InitialState(rating: FsrsRating): { stability: number; diff
 
 /**
  * FSRS-6 same-day short-term stability update (w[17], w[18], w[19]):
- *   S'(S, G) = S * exp(w[17] * (G - 3 + w[18]) * S^(-w[19]))
- * Scales boosts for weak memories while preventing runaway stability from
- * repeated same-day cramming.
+ *   S'(S, G) = S * exp(w[17] * (G - 3 + w[18])) * S^(-w[19])
+ * Per current reference FSRS-6 implementations (py-fsrs / ts-fsrs / fsrs-rs),
+ * passing grades (Hard=2, Good=3, Easy=4) never decrease stability on a
+ * same-day review (growth >= 1).
  */
 export function fsrs6SameDayStability(prevStability: number, rating: FsrsRating): number {
   const w = FSRS6_WEIGHTS;
   const s = Math.max(MIN_STABILITY, safeNum(prevStability));
   const r = clamp(Math.round(rating), 1, 4) as FsrsRating;
-  const exponent = safeNum(w[17]) * (r - 3 + safeNum(w[18])) * Math.pow(s, -safeNum(w[19]));
-  const next = s * Math.exp(clamp(exponent, -10, 10));
+  const expArg = clamp(safeNum(w[17]) * (r - 3 + safeNum(w[18])), -10, 10);
+  let growth = Math.exp(expArg) * Math.pow(s, -safeNum(w[19]));
+  if (r >= 2) {
+    growth = Math.max(1, growth);
+  }
+  const next = s * growth;
   if (!Number.isFinite(next)) return s;
   return clamp(r === 1 ? Math.min(next, s) : next, MIN_STABILITY, MAX_STABILITY);
 }
@@ -249,6 +254,9 @@ export function fsrs6SameDayStability(prevStability: number, rating: FsrsRating)
  * FSRS-6 full state update. When `isSameDay` is true (elapsed < 1 day),
  * uses the dedicated FSRS-6 same-day stability formula (w[17..19]); otherwise
  * uses the long-term spacing/lapse equations with FSRS-6 weights.
+ *
+ * Difficulty uses FSRS-6 linear damping `(10 - D) / 9` and mean reversion to
+ * unclamped D0(4). Stability is computed from the previous difficulty `d`.
  */
 export function fsrs6NextState(
   prevStability: number,
@@ -263,13 +271,11 @@ export function fsrs6NextState(
   const d = clamp(safeNum(prevDifficulty), MIN_DIFFICULTY, MAX_DIFFICULTY);
   const ret = clamp(safeNum(retrievability), 0.01, 1);
 
-  const d04 = clamp(
-    safeNum(w[4]) - Math.exp(safeNum(w[5]) * (4 - 1)) + 1,
-    MIN_DIFFICULTY,
-    MAX_DIFFICULTY
-  );
+  const deltaD = -safeNum(w[6]) * (r - 3);
+  const dampedD = d + (deltaD * (10 - d)) / 9;
+  const d04 = safeNum(w[4]) - Math.exp(safeNum(w[5]) * (4 - 1)) + 1;
   const newDifficulty = clamp(
-    safeNum(w[7]) * d04 + (1 - safeNum(w[7])) * (d - safeNum(w[6]) * (r - 3)),
+    safeNum(w[7]) * d04 + (1 - safeNum(w[7])) * dampedD,
     MIN_DIFFICULTY,
     MAX_DIFFICULTY
   );
@@ -283,7 +289,8 @@ export function fsrs6NextState(
       Math.pow(d, -safeNum(w[12])) *
       (Math.pow(s + 1, safeNum(w[13])) - 1) *
       Math.exp(safeNum(w[14]) * (1 - ret));
-    newStability = Math.min(Number.isFinite(lapse) ? lapse : MIN_STABILITY, s);
+    const lapseCap = s * Math.exp(-safeNum(w[17]) * safeNum(w[18]));
+    newStability = Math.min(Number.isFinite(lapse) ? lapse : MIN_STABILITY, lapseCap);
   } else {
     const hardPenalty = r === 2 ? safeNum(w[15]) : 1;
     const easyBonus = r === 4 ? safeNum(w[16]) : 1;

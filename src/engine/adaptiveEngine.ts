@@ -6,9 +6,11 @@ import {
   type BehavioralState,
   type ChapterOverview,
   type ConceptStats,
+  type ConceptStatus,
   type DifficultyMode,
   type DifficultyTier,
   type PoolQuestion,
+  type PredictionSnapshot,
   type QuestionHistoryStat,
   type QuestionTelemetry,
   type RenderedQuestion,
@@ -23,19 +25,9 @@ import {
   createDefaultTelemetry,
   estimateExpectedTimeMs,
   getDifficultyTier,
+  isInvalidSubmission,
   updatePersonalSpeedTau,
 } from './behaviorTelemetry';
-import {
-  computeIrtPriorProb,
-  computeQuestionComplexity,
-  createInitialNeuralModel,
-  getCalibrationMetrics,
-  predictQuestionOutcome,
-  trainNeuralModelStep,
-  type CalibrationMetrics,
-  type NeuralFeatureInput,
-  type NeuralPrediction,
-} from './neuralPredictor';
 import {
   fsrs6InitialState,
   fsrs6NextState,
@@ -44,13 +36,26 @@ import {
   type FsrsRating,
 } from './fsrs';
 import {
-  computeKlInformation,
+  computeConceptOffset,
+  computeConceptScoreAndInfo,
+  CONCEPT_EVIDENCE,
+  computeExamReadinessPrediction,
   createEapPriorLogPost,
-  diffuseEapPosterior,
-  eloToTheta,
+  evaluateItemCurve,
+  getItemCurve,
+  getTopicDiffusionAnchorMs,
+  getTopicLogPost,
+  getTopicPosteriorAt,
+  guessingFloor,
+  isCalibrationEligible,
+  isValidLogPosterior,
+  logPostToProbs,
+  posteriorPredictiveProb,
   summarizeEapPosterior,
+  updateConceptEvidence,
   updateEapPosterior,
 } from './psychometrics';
+import type { ExamReadinessPrediction } from './psychometrics';
 
 // ============================================================================
 // Shared helpers
@@ -75,15 +80,33 @@ const DIFFICULTY_TARGET_PROB: Record<DifficultyMode, number> = {
   hard: 0.46,
 };
 
+/** Default posterior SD on Elo scale for the discretized neutral prior N(0, 1.25^2). */
+const PRIOR_ELO_SE = summarizeEapPosterior(createEapPriorLogPost()).eloSe;
+
+// Topic posterior helpers now live in psychometrics.ts (shared with exam readiness forecasting);
+// re-exported here for backward compatibility of the engine's public API.
+export { getTopicDiffusionAnchorMs, getTopicPosteriorAt };
+
+/** Exact-match grading with duplicate-index rejection (`[1, 1]` cannot match `[1, 2]`). */
+function isExactAnswerMatch(
+  selectedIndices: number[],
+  correctIndices: number[]
+): boolean {
+  if (selectedIndices.length !== correctIndices.length) return false;
+  const uniqueSelected = new Set(selectedIndices);
+  if (uniqueSelected.size !== selectedIndices.length) return false;
+  const correctSet = new Set(correctIndices);
+  for (const idx of uniqueSelected) {
+    if (!correctSet.has(idx)) return false;
+  }
+  return true;
+}
+
 /**
- * Defensively fill in Phase-1 fields for legacy progress objects that may come
+ * Defensively fill in required fields for legacy progress objects that may come
  * from old localStorage snapshots or external callers. Never mutates input.
  */
 export function ensureProgressShape(progress: UserProgress): UserProgress {
-  const needsNeural =
-    !progress.neuralModel ||
-    !Array.isArray(progress.neuralModel.w1) ||
-    progress.neuralModel.inputDim !== 14;
   return {
     ...progress,
     conceptStats:
@@ -91,7 +114,6 @@ export function ensureProgressShape(progress: UserProgress): UserProgress {
         ? progress.conceptStats
         : {},
     answerHistory: Array.isArray(progress.answerHistory) ? progress.answerHistory : [],
-    neuralModel: needsNeural ? createInitialNeuralModel() : progress.neuralModel,
     difficultyMode:
       progress.difficultyMode === 'easy' ||
       progress.difficultyMode === 'medium' ||
@@ -114,8 +136,6 @@ export function createDefaultConceptStats(conceptId: string, topic: string): Con
   return {
     conceptId,
     topic,
-    elo: INITIAL_TOPIC_ELO,
-    rd: 220,
     attempts: 0,
     correct: 0,
     streak: 0,
@@ -123,31 +143,264 @@ export function createDefaultConceptStats(conceptId: string, topic: string): Con
     lastSeenAt: 0,
     struggleCount: 0,
     avgTimeRatio: 1,
+    scoreSum: 0,
+    informationSum: 0,
+    independentAttempts: 0,
+    independentCorrect: 0,
+    consecutiveFailures: 0,
+    separatedSuccessCount: 0,
+    status: 'unseen',
+  };
+}
+
+const VALID_CONCEPT_STATUSES = new Set<ConceptStatus>([
+  'unseen',
+  'promising',
+  'needs_review',
+  'priority_review',
+  'recovered_assisted',
+  'recovered',
+  'retained',
+]);
+
+const CONCEPT_STATUS_STRENGTH_RANK: Record<ConceptStatus, number> = {
+  retained: 6,
+  recovered: 5,
+  promising: 4,
+  recovered_assisted: 3,
+  unseen: 2,
+  needs_review: 1,
+  priority_review: 0,
+};
+
+/**
+ * Retrieve the most recent solution/feedback exposure timestamp (ms) for a concept,
+ * checking both the exposure map (covers invalid clicks & post-exam review without
+ * creating FSRS state) and valid concept stats.
+ */
+export function getConceptLastFeedbackMs(
+  progress: UserProgress,
+  conceptId: string
+): number {
+  const mapMs = progress.feedbackExposureAtMs?.[conceptId];
+  const statMs = progress.conceptStats[conceptId]?.lastFeedbackAtMs;
+  const a = typeof mapMs === 'number' && Number.isFinite(mapMs) && mapMs > 0 ? mapMs : 0;
+  const b = typeof statMs === 'number' && Number.isFinite(statMs) && statMs > 0 ? statMs : 0;
+  return Math.max(a, b);
+}
+
+/**
+ * True when the learner was exposed to this concept's solution/explanation within
+ * the feedback cooldown window (making an immediate follow-up locally dependent).
+ */
+export function hasRecentFeedbackExposure(
+  progress: UserProgress,
+  conceptId: string,
+  nowMs: number = Date.now()
+): boolean {
+  const lastMs = getConceptLastFeedbackMs(progress, conceptId);
+  if (lastMs <= 0 || !Number.isFinite(nowMs) || nowMs < lastMs) return false;
+  return nowMs - lastMs < CONCEPT_EVIDENCE.FEEDBACK_COOLDOWN_MS;
+}
+
+/**
+ * Record an explicit solution/feedback exposure (e.g., opening an explanation in
+ * deferred Exam Review) WITHOUT counting as a question attempt, updating Topic EAP,
+ * creating ConceptStats, or mutating FSRS stability.
+ */
+export function recordConceptFeedbackExposure(
+  progress: UserProgress,
+  conceptId: string,
+  nowMs: number = Date.now()
+): UserProgress {
+  const p = ensureProgressShape(progress);
+  if (!conceptId || !Number.isFinite(nowMs) || nowMs <= 0) return p;
+  const prev = p.feedbackExposureAtMs?.[conceptId] ?? 0;
+  const nextMs = Math.max(prev, nowMs);
+  if (nextMs === prev && p.feedbackExposureAtMs?.[conceptId] !== undefined) {
+    return p;
+  }
+  return {
+    ...p,
+    feedbackExposureAtMs: {
+      ...(p.feedbackExposureAtMs ?? {}),
+      [conceptId]: nextMs,
+    },
   };
 }
 
 /**
- * FSRS-6 power-law retrievability of a concept (0..1).
+ * Return the canonical student-facing ConceptStatus for a concept, with a
+ * conservative fallback for legacy v1 `ConceptStats` records lacking `status`.
+ */
+export function getConceptStatus(stat: ConceptStats | undefined): ConceptStatus {
+  if (!stat || stat.attempts <= 0) return 'unseen';
+  if (stat.status && VALID_CONCEPT_STATUSES.has(stat.status)) {
+    if (
+      stat.status === 'retained' &&
+      ((stat.independentCorrect ?? 0) < 2 ||
+        (stat.separatedSuccessCount ?? 0) < 2 ||
+        !(
+          Number.isFinite(stat.lastIndependentSuccessAtMs) &&
+          (stat.lastIndependentSuccessAtMs ?? 0) > 0
+        ))
+    ) {
+      return 'promising';
+    }
+    return stat.status;
+  }
+  const misses = Math.max(0, stat.attempts - stat.correct);
+  if (stat.correct === 0 && misses >= 2) return 'priority_review';
+  if (stat.streak === 0 && misses > 0) return 'needs_review';
+  return stat.correct > 0 ? 'promising' : 'needs_review';
+}
+
+/**
+ * Status-aware remediation priority in [0, 1].
  *
- * `elapsedUnits` combines intra-session and cross-day forgetting:
- * question-steps since the last review divided by 6 (6 questions ≈ 1 short
- * review unit) plus wall-clock days elapsed when a `lastSeenTimestamp` is
- * available on the stats.
+ * Crucially, validated delayed recovery (`recovered`) and multi-session
+ * retention (`retained`) explicitly suppress historical negative residual
+ * urgency to 0 so ordinary FSRS memory scheduling takes over — without deleting
+ * accumulated evidence or mutating FSRS stability.
+ */
+export function computeConceptRemediationPriority(
+  stat: ConceptStats | undefined
+): number {
+  if (!stat || stat.attempts <= 0) return 0;
+  const status = getConceptStatus(stat);
+  if (status === 'unseen' || status === 'recovered' || status === 'retained' || status === 'promising') {
+    return 0;
+  }
+  const hasV2Evidence =
+    typeof stat.scoreSum === 'number' &&
+    Number.isFinite(stat.scoreSum) &&
+    typeof stat.informationSum === 'number' &&
+    Number.isFinite(stat.informationSum) &&
+    (stat.independentAttempts ?? 0) > 0;
+  const rawWeakness = hasV2Evidence
+    ? clamp(-computeConceptOffset(stat.scoreSum!, stat.informationSum!) / 1.5, 0, 1)
+    : clamp(1 - stat.correct / Math.max(1, stat.attempts), 0, 1);
+
+  if (status === 'priority_review') return clamp(0.75 + 0.25 * rawWeakness, 0, 1);
+  if (status === 'needs_review') return clamp(0.45 + 0.29 * rawWeakness, 0, 1);
+  return clamp(0.25 * rawWeakness, 0, 0.25);
+}
+
+export interface ConceptStatusTransitionInput {
+  isCorrect: boolean;
+  /** True when unassisted, non-retry, unhinted, outside feedback cooldown (`measurementWeight === 1`). */
+  isCleanIndependent: boolean;
+  /** True when retry, hinted, or within recent feedback cooldown. */
+  isAssisted: boolean;
+  nowMs: number;
+  priorFeedbackAtMs: number;
+  /** Wall-clock ms when the question was presented to the learner (used for 12h separation). */
+  presentedAtMs?: number;
+}
+
+export interface ConceptStatusTransitionResult {
+  status: ConceptStatus;
+  consecutiveFailures: number;
+  separatedSuccessCount: number;
+  lastIndependentSuccessAtMs?: number;
+  lastFailureAtMs?: number;
+}
+
+/**
+ * Pure state-transition policy for student-facing ConceptStatus.
+ * Explicitly separates valid practice attempts, clean independent measurement
+ * opportunities, and recent feedback exposures. Requires a verified 12-hour
+ * gap without intervening review or feedback exposure before granting delayed
+ * recovery (`recovered`) or a new retention credit (`retained`).
+ */
+export function deriveNextConceptStatus(
+  prev: ConceptStats,
+  input: ConceptStatusTransitionInput
+): ConceptStatusTransitionResult {
+  const status = getConceptStatus(prev);
+  const failures = Math.max(0, prev.consecutiveFailures ?? 0);
+  const lastFailure = prev.lastFailureAtMs;
+  const lastSuccess = prev.lastIndependentSuccessAtMs;
+  const lastSuccessMs = lastSuccess ?? 0;
+  const separated = Math.min(
+    Math.max(0, prev.separatedSuccessCount ?? 0),
+    Math.max(0, prev.independentCorrect ?? 0)
+  );
+  const unresolved =
+    failures > 0 ||
+    status === 'needs_review' ||
+    status === 'priority_review' ||
+    (status === 'recovered_assisted' && (lastFailure ?? 0) > 0);
+
+  if (!input.isCorrect) {
+    const count = failures + 1;
+    return {
+      status: count >= 2 ? 'priority_review' : 'needs_review',
+      consecutiveFailures: count,
+      separatedSuccessCount: 0,
+      lastIndependentSuccessAtMs: lastSuccess,
+      lastFailureAtMs: input.nowMs,
+    };
+  }
+
+  if (input.isAssisted || !input.isCleanIndependent) {
+    return {
+      status: unresolved || status === 'unseen' ? 'recovered_assisted' : status,
+      consecutiveFailures: unresolved ? Math.max(1, failures) : 0,
+      separatedSuccessCount: unresolved ? 0 : separated,
+      lastIndependentSuccessAtMs: lastSuccess,
+      lastFailureAtMs: lastFailure,
+    };
+  }
+
+  const start = input.presentedAtMs ?? input.nowMs;
+  const reference = Math.max(
+    input.priorFeedbackAtMs,
+    prev.lastSeenTimestamp ?? 0,
+    lastFailure ?? 0,
+    lastSuccessMs
+  );
+  const delayed =
+    reference > 0 && start - reference >= CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS;
+
+  if (unresolved) {
+    return {
+      status: delayed ? 'recovered' : 'recovered_assisted',
+      consecutiveFailures: delayed ? 0 : Math.max(1, failures),
+      separatedSuccessCount: delayed ? 1 : 0,
+      lastIndependentSuccessAtMs: input.nowMs,
+      lastFailureAtMs: lastFailure,
+    };
+  }
+
+  const hasPriorCredit = separated >= 1 && lastSuccessMs > 0;
+  const nextCount = hasPriorCredit ? separated + Number(delayed) : 1;
+  return {
+    status: nextCount >= 2 ? 'retained' : status === 'recovered' ? 'recovered' : 'promising',
+    consecutiveFailures: 0,
+    separatedSuccessCount: nextCount,
+    lastIndependentSuccessAtMs: input.nowMs,
+    lastFailureAtMs: lastFailure,
+  };
+}
+
+/**
+ * FSRS-6 power-law retrievability of a concept (0..1) using real wall-clock
+ * elapsed days only (no artificial question-count days contaminating memory).
  */
 export function conceptRetrievability(
   stats: ConceptStats | undefined,
-  currentQuestionNumber: number
+  _currentQuestionNumber: number,
+  nowMs: number = Date.now()
 ): number {
   if (!stats || stats.attempts === 0) return 1;
-  let elapsedUnits = Math.max(0, currentQuestionNumber - stats.lastSeenAt) / 6;
-  if (
+  const elapsedDays =
     typeof stats.lastSeenTimestamp === 'number' &&
     Number.isFinite(stats.lastSeenTimestamp) &&
     stats.lastSeenTimestamp > 0
-  ) {
-    elapsedUnits += Math.max(0, (Date.now() - stats.lastSeenTimestamp) / 86_400_000);
-  }
-  return fsrs6Retrievability(elapsedUnits, stats.stability);
+      ? Math.max(0, (nowMs - stats.lastSeenTimestamp) / 86_400_000)
+      : 0;
+  return fsrs6Retrievability(elapsedDays, stats.stability);
 }
 
 // ============================================================================
@@ -156,12 +409,16 @@ export function conceptRetrievability(
 
 export function createInitialProgress(topics: string[]): UserProgress {
   const topicStats: Record<string, TopicStats> = {};
+  const neutralPrior = createEapPriorLogPost();
   for (const topic of topics) {
     topicStats[topic] = {
       elo: INITIAL_TOPIC_ELO,
+      rd: PRIOR_ELO_SE,
       answered: 0,
       correct: 0,
       lastAskedAt: 0,
+      eapLogPost: [...neutralPrior],
+      eapModelVersion: 2,
     };
   }
 
@@ -180,7 +437,7 @@ export function createInitialProgress(topics: string[]): UserProgress {
     skippedQuestionIds: [],
     conceptStats: {},
     answerHistory: [],
-    neuralModel: createInitialNeuralModel(),
+    engineStateVersion: 2,
     difficultyMode: 'adaptive',
     currentStreak: 0,
     bestStreak: 0,
@@ -209,12 +466,16 @@ export function syncProgressWithPool(
   const validTopics = new Set(topics);
 
   const nextTopicStats: Record<string, TopicStats> = {};
+  const neutralPrior = createEapPriorLogPost();
   for (const topic of topics) {
     nextTopicStats[topic] = p.topicStats[topic] ?? {
       elo: INITIAL_TOPIC_ELO,
+      rd: PRIOR_ELO_SE,
       answered: 0,
       correct: 0,
       lastAskedAt: 0,
+      eapLogPost: [...neutralPrior],
+      eapModelVersion: 2,
     };
   }
 
@@ -226,9 +487,21 @@ export function syncProgressWithPool(
   const nextSkippedIds = p.skippedQuestionIds.filter((id) => validQuestionIds.has(id));
 
   const nextConceptStats: Record<string, ConceptStats> = {};
+  const validConceptIds = new Set<string>();
   for (const q of pool) {
+    validConceptIds.add(q.conceptId);
     if (p.conceptStats[q.conceptId]) {
       nextConceptStats[q.conceptId] = p.conceptStats[q.conceptId];
+    }
+  }
+
+  let nextFeedbackExposure: Record<string, number> | undefined;
+  if (p.feedbackExposureAtMs) {
+    nextFeedbackExposure = {};
+    for (const [cid, ts] of Object.entries(p.feedbackExposureAtMs)) {
+      if (validConceptIds.has(cid) && typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+        nextFeedbackExposure[cid] = ts;
+      }
     }
   }
 
@@ -239,16 +512,22 @@ export function syncProgressWithPool(
     seenQuestionIds: nextSeenIds,
     skippedQuestionIds: nextSkippedIds,
     conceptStats: nextConceptStats,
+    ...(nextFeedbackExposure ? { feedbackExposureAtMs: nextFeedbackExposure } : {}),
     answerHistory: p.answerHistory.filter((entry) => validQuestionIds.has(entry.questionId)),
   };
 }
 
 /**
- * Standard Elo expected score with a 4-option guessing floor:
- * expected = 0.25 + 0.75 / (1 + 10^((q.elo - topicElo) / 400))
+ * Standard Elo expected score with unified guessing floor:
+ * c = 0.25 for single-select, 0.10 for multi-select.
  */
-export function computeExpectedScore(questionElo: number, topicElo: number): number {
-  return 0.25 + 0.75 / (1 + Math.pow(10, (questionElo - topicElo) / 400));
+export function computeExpectedScore(
+  questionElo: number,
+  topicElo: number,
+  isMultiSelect = false
+): number {
+  const c = guessingFloor(isMultiSelect);
+  return c + (1 - c) / (1 + Math.pow(10, (questionElo - topicElo) / 400));
 }
 
 /**
@@ -478,10 +757,7 @@ export function applyAnswerToProgressLegacy(
   selectedIndices: number[]
 ): { nextProgress: UserProgress; feedback: SubmissionFeedback } {
   const { source } = rendered;
-  const correctSet = new Set(rendered.correctIndices);
-  const isCorrect =
-    selectedIndices.length === rendered.correctIndices.length &&
-    selectedIndices.every((idx) => correctSet.has(idx));
+  const isCorrect = isExactAnswerMatch(selectedIndices, rendered.correctIndices);
 
   const topic = source.topic;
   const prevTopicStat: TopicStats = progress.topicStats[topic] ?? {
@@ -621,47 +897,13 @@ export function applySkipToProgress(
 }
 
 // ============================================================================
-// Phase 1: Neural-Hybrid Adaptive Engine
+// ELO Drill v2: Canonical Bayesian 3PL-IRT Adaptive Engine
 // ============================================================================
-
-function buildNeuralFeatureInput(
-  question: PoolQuestion,
-  progress: UserProgress,
-  topicStat: TopicStats | undefined,
-  conceptStat: ConceptStats
-): NeuralFeatureInput {
-  const topicElo = topicStat?.elo ?? INITIAL_TOPIC_ELO;
-  const conceptElo = conceptStat.attempts > 0 ? conceptStat.elo : topicElo;
-  // Student's effective ability for this question: blend topic + concept skill
-  const effectiveElo = 0.6 * topicElo + 0.4 * conceptElo;
-  const firstAsk =
-    topicStat && topicStat.answered > 0
-      ? Math.max(1, topicStat.lastAskedAt - (topicStat.answered - 1))
-      : progress.questionNumber;
-  return {
-    topicElo,
-    conceptElo,
-    questionElo: question.elo,
-    effectiveElo,
-    topicRd: clamp(topicStat?.rd ?? 220, 45, 260),
-    conceptRd: clamp(conceptStat.rd, 45, 260),
-    conceptRetrievability: conceptRetrievability(
-      conceptStat.attempts > 0 ? conceptStat : undefined,
-      progress.questionNumber
-    ),
-    isMultiSelect: question.isMultiSelect,
-    hasCode: question.codeSnippet !== null,
-    questionComplexity: computeQuestionComplexity(question),
-    recentAccuracyEma: clamp(progress.neuralModel.recentAccuracyEma, 0, 1),
-    currentStreak: progress.neuralModel.currentStreak,
-    recentFatigueEma: clamp(progress.neuralModel.recentFatigueEma, 0, 1),
-    topicAge: Math.max(0, progress.questionNumber - firstAsk),
-  };
-}
 
 interface ScoredCandidate {
   question: PoolQuestion;
-  prediction: NeuralPrediction;
+  meanP: number;
+  mutualInformation: number;
   expectedTimeMs: number;
   retrievability: number;
   components: {
@@ -670,10 +912,23 @@ interface ScoredCandidate {
     forget: number;
     weak: number;
     tier: number;
+    coverage: number;
     unseen: number;
     penalty: number;
   };
   total: number;
+}
+
+function buildTopicProbsMap(
+  topics: string[],
+  progress: UserProgress,
+  nowMs: number
+): Map<string, Float64Array> {
+  const map = new Map<string, Float64Array>();
+  for (const topic of topics) {
+    map.set(topic, logPostToProbs(getTopicPosteriorAt(progress.topicStats[topic], nowMs)));
+  }
+  return map;
 }
 
 function scoreCandidate(
@@ -681,36 +936,41 @@ function scoreCandidate(
   progress: UserProgress,
   seenSet: Set<string>,
   targetProb: number,
-  mode: DifficultyMode
+  mode: DifficultyMode,
+  topicProbs: Float64Array,
+  nowMs: number
 ): ScoredCandidate {
   const topicStat = progress.topicStats[question.topic];
   const conceptStat =
     progress.conceptStats[question.conceptId] ??
     createDefaultConceptStats(question.conceptId, question.topic);
-  const input = buildNeuralFeatureInput(question, progress, topicStat, conceptStat);
-  const prediction = predictQuestionOutcome(progress.neuralModel, input);
-  const expectedTimeMs = estimateExpectedTimeMs(question, prediction.timeMultiplier);
+
+  const curve = getItemCurve(question.elo, question.isMultiSelect);
+  const { meanP, mutualInformation } = evaluateItemCurve(topicProbs, curve);
+  const expectedTimeMs = estimateExpectedTimeMs(question);
   const retrievability = conceptRetrievability(
     conceptStat.attempts > 0 ? conceptStat : undefined,
-    progress.questionNumber
+    progress.questionNumber,
+    nowMs
   );
 
-  // 1) ZPD / difficulty probability match
-  const zpd = 1 - Math.abs(prediction.prob - targetProb) * 2.2;
+  // 1) ZPD / difficulty probability match (primary practice driver)
+  const zpd = 1 - Math.abs(meanP - targetProb) * 2.2;
 
-  // 2) Information gain / uncertainty bonus
-  const conceptRd = clamp(conceptStat.rd, 45, 260);
-  const info = prediction.prob * (1 - prediction.prob) * (1 + conceptRd / 180);
+  // 2) Posterior Mutual Information (exact expected entropy reduction, nats)
+  const info = mutualInformation * 0.45;
 
-  // 3) Spaced-repetition forgetting urgency
+  // 3) FSRS-6 spaced-repetition retention urgency (explicit target R = 0.90)
   const forget =
-    conceptStat.attempts > 0 && retrievability < 0.78 ? (0.78 - retrievability) * 2.2 : 0;
+    conceptStat.attempts > 0 && retrievability < 0.9
+      ? clamp((0.9 - retrievability) / 0.2, 0, 1) * 0.9
+      : 0;
 
-  // 4) Weak topic/concept remediation bonus
-  const conceptElo = conceptStat.attempts > 0 ? conceptStat.elo : INITIAL_TOPIC_ELO;
+  // 4) Status-aware concept remediation + weak topic bonus (validated recovery suppresses urgency)
+  const conceptUrgency = computeConceptRemediationPriority(conceptStat);
   const topicElo = topicStat?.elo ?? INITIAL_TOPIC_ELO;
-  const weak =
-    clamp((1120 - conceptElo) / 500, 0, 0.6) + clamp((1120 - topicElo) / 550, 0, 0.3);
+  const topicWeak = clamp((INITIAL_TOPIC_ELO - topicElo) / 600, 0, 0.25);
+  const weak = conceptUrgency * 0.55 + topicWeak * 0.6;
 
   // 5) Difficulty-mode tier preference
   const tier = getDifficultyTier(question.elo);
@@ -723,12 +983,11 @@ function scoreCandidate(
     tierBonus = tier === 'hard' ? 0.45 : tier === 'medium' ? 0.05 : -0.3;
   }
 
-  // 5b) Topic coverage rotation: topics not asked recently get a bonus so no
-  //     topic is starved (keeps every topic's ability estimate fresh).
+  // 5b) Topic coverage rotation: prevents topic starvation
   const sinceTopicAsked = progress.questionNumber - (topicStat?.lastAskedAt ?? 0);
   const coverage = clamp((sinceTopicAsked - 3) * 0.045, 0, 0.65);
 
-  // 6) Unseen preference + recency cooldown
+  // 6) Unseen preference + recency cooldown + feedback-exposure independence spacing
   const unseen = seenSet.has(question.id) ? 0 : 0.55;
   let penalty = 0;
   if (question.id === progress.lastQuestionId) {
@@ -742,8 +1001,12 @@ function scoreCandidate(
       penalty -= 1.4 * (1 - age / cooldown);
     }
   }
+  if (hasRecentFeedbackExposure(progress, question.conceptId, nowMs)) {
+    // Avoid serving locally dependent concepts right after showing their solution/explanation
+    penalty -= 1.2;
+  }
 
-  // 7) Monotony prevention (focusTopic overrides the topic penalty only)
+  // 7) Monotony prevention
   if (question.conceptId === progress.lastConceptId) {
     penalty -= 0.5;
   }
@@ -753,11 +1016,9 @@ function scoreCandidate(
 
   const components = {
     zpd,
-    // Information gain is kept intentionally subordinate to the ZPD match so
-    // adaptive mode stays tightly calibrated to the target success zone.
-    info: info * 0.35,
-    forget: forget * 1.2,
-    weak: weak * 1.1,
+    info,
+    forget,
+    weak,
     tier: tierBonus,
     coverage,
     unseen,
@@ -773,7 +1034,15 @@ function scoreCandidate(
     components.unseen +
     components.penalty;
 
-  return { question, prediction, expectedTimeMs, retrievability, components, total };
+  return {
+    question,
+    meanP,
+    mutualInformation,
+    expectedTimeMs,
+    retrievability,
+    components,
+    total,
+  };
 }
 
 function selectionReasonFor(
@@ -820,15 +1089,25 @@ function selectionReasonFor(
   };
 }
 
-function attachNeuralMetadata(
+function attachPredictionMetadata(
   rendered: RenderedQuestion,
   candidate: ScoredCandidate,
   code: NonNullable<RenderedQuestion['selectionReasonCode']>,
-  reason: string
+  reason: string,
+  predictedAtMs: number
 ): RenderedQuestion {
+  const snapshot: PredictionSnapshot = Object.freeze({
+    modelVersion: 2,
+    modelKind: 'irt-v2',
+    forecastOrigin: 'selection',
+    predictedAtMs,
+    predictedProb: candidate.meanP,
+    guessingFloor: guessingFloor(candidate.question.isMultiSelect),
+  });
   return {
     ...rendered,
-    predictedProb: candidate.prediction.prob,
+    predictedProb: candidate.meanP,
+    prediction: snapshot,
     expectedTimeMs: candidate.expectedTimeMs,
     difficultyTier: getDifficultyTier(candidate.question.elo),
     selectionReason: reason,
@@ -836,13 +1115,94 @@ function attachNeuralMetadata(
   };
 }
 
+function renderQueuedRetry(
+  retryItem: RetryItem,
+  usablePool: PoolQuestion[],
+  progress: UserProgress,
+  seenSet: Set<string>,
+  mode: DifficultyMode,
+  probsForTopic: (topic: string) => Float64Array,
+  selectionTimeMs: number
+): RenderedQuestion | null {
+  const conceptVariants = usablePool.filter((q) => q.conceptId === retryItem.conceptId);
+  if (conceptVariants.length === 0) return null;
+
+  const topicElo = progress.topicStats[retryItem.topic]?.elo ?? INITIAL_TOPIC_ELO;
+  const conceptStat = progress.conceptStats[retryItem.conceptId];
+  const missedQuestion = conceptVariants.find((q) => q.id === retryItem.missedQuestionId);
+  const struggleSeverity = conceptStat?.struggleCount ?? 0;
+  const targetElo =
+    struggleSeverity >= 2 && missedQuestion ? missedQuestion.elo : topicElo + 50;
+
+  const unseenTwins = conceptVariants.filter(
+    (q) => !seenSet.has(q.id) && q.id !== retryItem.missedQuestionId
+  );
+
+  if (unseenTwins.length > 0) {
+    const twin = pickClosestToTargetElo(unseenTwins, targetElo, null);
+    const lastReview = conceptStat?.lastSeenTimestamp ?? 0;
+    const reference = Math.max(
+      lastReview,
+      getConceptLastFeedbackMs(progress, retryItem.conceptId)
+    );
+    // An unseen twin queued >= 12h ago with no recent feedback exposure qualifies
+    // as a genuine delayed recovery probe ('adaptive') while keeping retryId to resolve the queue.
+    const delayedProbe =
+      lastReview > 0 &&
+      selectionTimeMs - reference >= CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS;
+    const rendered = shuffleQuestionForRender(
+      twin,
+      delayedProbe ? 'adaptive' : 'retry_twin',
+      retryItem.id
+    );
+    const candidate = scoreCandidate(
+      twin,
+      progress,
+      seenSet,
+      DIFFICULTY_TARGET_PROB[mode],
+      mode,
+      probsForTopic(twin.topic),
+      selectionTimeMs
+    );
+    return attachPredictionMetadata(
+      rendered,
+      candidate,
+      'retry_weak',
+      `Retry of missed concept "${retryItem.conceptId}" via unseen twin.`,
+      selectionTimeMs
+    );
+  }
+
+  const missedOriginal = missedQuestion ?? conceptVariants[0];
+  const rendered = shuffleQuestionForRender(missedOriginal, 'retry_shuffled', retryItem.id);
+  const candidate = scoreCandidate(
+    missedOriginal,
+    progress,
+    seenSet,
+    DIFFICULTY_TARGET_PROB[mode],
+    mode,
+    probsForTopic(missedOriginal.topic),
+    selectionTimeMs
+  );
+  return attachPredictionMetadata(
+    rendered,
+    candidate,
+    'retry_weak',
+    `Retry of missed concept "${retryItem.conceptId}" (fresh option shuffle).`,
+    selectionTimeMs
+  );
+}
+
 /**
- * PHASE 1 Neural-Hybrid Next-Question Selection.
+ * ELO Drill v2 Canonical Bayesian 3PL-IRT Next-Question Selection.
  *
- * 1. Due retry queue (concept twin preference adjusted by struggle severity).
- * 2. Utility-based pick combining ZPD match, information gain, spaced-repetition
- *    forgetting urgency, weak-concept remediation, unseen preference, cooldowns,
- *    and monotony prevention — all driven by the online residual-MLP predictor.
+ * 1. Due retry queue (capped at <= 3 retries per rolling 10-question window,
+ *    checked across the previous 9 answers + this upcoming turn, when
+ *    independent candidates exist to prevent retry starvation).
+ * 2. Exact full-pool single-pass scan over independent candidates (excluding
+ *    queued retry concepts so neither due nor scheduled twins can bypass the
+ *    retry budget or evidence-exclusion policy), reusing time-adjusted
+ *    per-topic EAP posteriors and lazy `ItemCurve` caches.
  */
 export function selectNextQuestion(
   pool: PoolQuestion[],
@@ -863,72 +1223,103 @@ export function selectNextQuestion(
   const topics = extractTopics(usablePool);
   if (topics.length === 0) return null;
 
-  // --- PRIORITY 1: RETRY QUEUE (struggle-severity adjusted twin targeting) ---
+  // Capture one consistent timestamp for this entire selection pass
+  const selectionTimeMs = Date.now();
+
+  // Normalize each time-adjusted topic posterior ONCE for this selection pass
+  const topicProbsMap = buildTopicProbsMap(topics, p, selectionTimeMs);
+  const probsForTopic = (topic: string): Float64Array =>
+    topicProbsMap.get(topic) ??
+    logPostToProbs(getTopicPosteriorAt(p.topicStats[topic], selectionTimeMs));
+
+  let scopedPool = usablePool;
+  if (focusTopic && topics.includes(focusTopic)) {
+    const inFocus = usablePool.filter((q) => q.topic === focusTopic);
+    if (inFocus.length > 0) scopedPool = inFocus;
+  }
+
+  // Exclude all queued concepts (due or not yet due) from ordinary selection
+  const queuedConceptIds = new Set(p.retryQueue.map((r) => r.conceptId));
+  const independentCandidates = scopedPool.filter(
+    (q) => !queuedConceptIds.has(q.conceptId)
+  );
+  const hasIndependentOption = independentCandidates.length > 0;
+
+  // --- PRIORITY 1: RETRY QUEUE (rolling 10-valid-turn cap: previous 9 valid + upcoming <= 3) ---
+  // Reverse scan with early termination (no temporary array allocation); skips invalid rapid
+  // submissions while counting valid zero-weight retries toward the rolling cap.
+  let validSeen = 0;
+  let recentRetryCount = 0;
+  for (let i = p.answerHistory.length - 1; i >= 0 && validSeen < 9; i--) {
+    const h = p.answerHistory[i];
+    const isValid =
+      typeof h.isValidAttempt === 'boolean'
+        ? h.isValidAttempt
+        : h.telemetry && typeof h.telemetry.activeTimeMs === 'number'
+          ? !isInvalidSubmission(h.telemetry.activeTimeMs)
+          : true;
+    if (!isValid) continue;
+    validSeen++;
+    if (h.deliveryMode === 'retry_twin' || h.deliveryMode === 'retry_shuffled') {
+      recentRetryCount++;
+    }
+  }
   const dueRetries = p.retryQueue
     .filter((item) => item.dueAtQuestion <= p.questionNumber)
     .filter((item) => !focusTopic || item.topic === focusTopic)
     .sort((a, b) => a.dueAtQuestion - b.dueAtQuestion);
 
-  for (const retryItem of dueRetries) {
-    const conceptVariants = usablePool.filter((q) => q.conceptId === retryItem.conceptId);
-    if (conceptVariants.length === 0) continue;
-
-    const topicElo = p.topicStats[retryItem.topic]?.elo ?? INITIAL_TOPIC_ELO;
-    const conceptStat = p.conceptStats[retryItem.conceptId];
-    const missedQuestion = conceptVariants.find(
-      (q) => q.id === retryItem.missedQuestionId
-    );
-    // Severely struggled concepts get re-targeted closer to the missed question's
-    // own difficulty instead of topicElo + 50, so the twin is a fair re-attempt.
-    const struggleSeverity = conceptStat?.struggleCount ?? 0;
-    const targetElo =
-      struggleSeverity >= 2 && missedQuestion ? missedQuestion.elo : topicElo + 50;
-
-    const unseenTwins = conceptVariants.filter(
-      (q) => !seenSet.has(q.id) && q.id !== retryItem.missedQuestionId
-    );
-
-    if (unseenTwins.length > 0) {
-      const twin = pickClosestToTargetElo(unseenTwins, targetElo, null);
-      const rendered = shuffleQuestionForRender(twin, 'retry_twin', retryItem.id);
-      const candidate = scoreCandidate(twin, p, seenSet, DIFFICULTY_TARGET_PROB[mode], mode);
-      return attachNeuralMetadata(
-        rendered,
-        candidate,
-        'retry_weak',
-        `Retry of missed concept "${retryItem.conceptId}" via unseen twin.`
+  if (recentRetryCount < 3 || !hasIndependentOption) {
+    for (const retryItem of dueRetries) {
+      const renderedRetry = renderQueuedRetry(
+        retryItem,
+        usablePool,
+        p,
+        seenSet,
+        mode,
+        probsForTopic,
+        selectionTimeMs
       );
+      if (renderedRetry) return renderedRetry;
     }
-
-    const missedOriginal = missedQuestion ?? conceptVariants[0];
-    const rendered = shuffleQuestionForRender(missedOriginal, 'retry_shuffled', retryItem.id);
-    const candidate = scoreCandidate(
-      missedOriginal,
-      p,
-      seenSet,
-      DIFFICULTY_TARGET_PROB[mode],
-      mode
-    );
-    return attachNeuralMetadata(
-      rendered,
-      candidate,
-      'retry_weak',
-      `Retry of missed concept "${retryItem.conceptId}" (fresh option shuffle).`
-    );
   }
 
-  // --- PRIORITY 2: UTILITY-BASED NEURAL-HYBRID PICK ---
+  // --- PRIORITY 2: EXACT FULL-POOL SINGLE-PASS BAYESIAN PICK ---
   const targetProb = DIFFICULTY_TARGET_PROB[mode];
-  // Honor focusTopic by restricting candidates to it (when it exists)
-  let candidates = usablePool;
-  if (focusTopic && topics.includes(focusTopic)) {
-    candidates = usablePool.filter((q) => q.topic === focusTopic);
+  if (independentCandidates.length === 0) {
+    // No independent candidates exist in scope: preserve explicit retry
+    // classification rather than silently serving a queued twin as 'adaptive'.
+    const queuedInScope = p.retryQueue
+      .filter((item) => !focusTopic || item.topic === focusTopic)
+      .sort((a, b) => a.dueAtQuestion - b.dueAtQuestion);
+    for (const retryItem of queuedInScope) {
+      const renderedRetry = renderQueuedRetry(
+        retryItem,
+        usablePool,
+        p,
+        seenSet,
+        mode,
+        probsForTopic,
+        selectionTimeMs
+      );
+      if (renderedRetry) return renderedRetry;
+    }
   }
-  if (candidates.length === 0) candidates = usablePool;
+
+  const candidates =
+    independentCandidates.length > 0 ? independentCandidates : scopedPool;
 
   let best: ScoredCandidate | null = null;
   for (const q of candidates) {
-    const scored = scoreCandidate(q, p, seenSet, targetProb, mode);
+    const scored = scoreCandidate(
+      q,
+      p,
+      seenSet,
+      targetProb,
+      mode,
+      probsForTopic(q.topic),
+      selectionTimeMs
+    );
     if (!best || scored.total > best.total) {
       best = scored;
     }
@@ -937,42 +1328,59 @@ export function selectNextQuestion(
 
   const { code, reason } = selectionReasonFor(best, seenSet.has(best.question.id));
   const rendered = shuffleQuestionForRender(best.question, 'adaptive', null);
-  return attachNeuralMetadata(rendered, best, code, reason);
+  return attachPredictionMetadata(rendered, best, code, reason, selectionTimeMs);
+}
+
+export interface ApplyAnswerOptions {
+  /** True when the UI reveals the correct answer/explanation immediately after submit (default: true; false in deferred exam_sim). */
+  revealsFeedback?: boolean;
+  /** Optional wall-clock override (ms) for deterministic testing and replay. */
+  nowMs?: number;
+  /** Optional explicit presentation timestamp (ms) for prebuilt fixed-form exams where form creation precedes item display. */
+  presentedAtMs?: number;
 }
 
 /**
- * PHASE 1 Neural-Hybrid answer application:
- * - Glicko-inspired RD-scaled, behavior-weighted Elo updates (topic + concept).
- * - Spaced-repetition stability updates on concept mastery.
- * - Online AdamW training of the residual MLP with calibration bookkeeping.
+ * ELO Drill v2 canonical answer application:
+ * - Stage-A outcome-free measurement validity (`measurementWeight` in {0, 0.25, 1}),
+ *   explicitly distinguishing valid practice attempts, independent measurement
+ *   opportunities, and solution/feedback exposures.
+ * - 41-node Bayesian 3PL-IRT EAP posterior update (topic Elo & SE derived from EAP).
+ * - Regularized concept residual evidence (`rho = 0.85`, `lambda = 2.0`) on clean
+ *   independent attempts only, plus student-facing `ConceptStatus` with recovery override.
+ * - Frozen selection-time `PredictionSnapshot` preserved verbatim (never recomputed).
+ * - FSRS-6 concept retention scheduling on real wall-clock days.
  * - Capped answer history (last 500 entries) with full telemetry snapshots.
  */
 export function applyAnswerToProgress(
   progress: UserProgress,
   rendered: RenderedQuestion,
   selectedIndices: number[],
-  telemetry?: QuestionTelemetry
+  telemetry?: QuestionTelemetry,
+  options?: ApplyAnswerOptions
 ): { nextProgress: UserProgress; feedback: SubmissionFeedback } {
   const p = ensureProgressShape(progress);
   const { source } = rendered;
-  const correctSet = new Set(rendered.correctIndices);
-  const isCorrect =
-    selectedIndices.length === rendered.correctIndices.length &&
-    selectedIndices.every((idx) => correctSet.has(idx));
+  const isCorrect = isExactAnswerMatch(selectedIndices, rendered.correctIndices);
+  const actual = isCorrect ? 1 : 0;
 
   const topic = source.topic;
+  const hasExistingTopicStat = Boolean(p.topicStats[topic]);
   const prevTopicStat: TopicStats = p.topicStats[topic] ?? {
     elo: INITIAL_TOPIC_ELO,
+    rd: PRIOR_ELO_SE,
     answered: 0,
     correct: 0,
     lastAskedAt: 0,
+    eapLogPost: createEapPriorLogPost(),
+    eapModelVersion: 2,
   };
   const prevConceptStat: ConceptStats =
     p.conceptStats[source.conceptId] ??
     createDefaultConceptStats(source.conceptId, topic);
+  const prevConceptStatus = getConceptStatus(prevConceptStat);
 
-  // --- Behavior analysis from telemetry (neutral telemetry when absent, so
-  //     legacy callers keep sensible mastered_fluent behavior) ---
+  // --- Behavior analysis (Stage A outcome-free validity + Stage B pedagogical state) ---
   const effectiveTelemetry: QuestionTelemetry = telemetry
     ? telemetry
     : (() => {
@@ -983,248 +1391,442 @@ export function applyAnswerToProgress(
         neutral.uniqueOptionsHovered = 2;
         return neutral;
       })();
-  const now = Date.now();
+  const now =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) && options.nowMs > 0
+      ? options.nowMs
+      : Date.now();
+  const revealsFeedback = options?.revealsFeedback ?? true;
+  const priorFeedbackAtMs = getConceptLastFeedbackMs(p, source.conceptId);
+  const snapshot = rendered.prediction;
+  const presentedAtMs =
+    typeof options?.presentedAtMs === 'number' &&
+    Number.isFinite(options.presentedAtMs) &&
+    options.presentedAtMs > 0 &&
+    options.presentedAtMs <= now
+      ? options.presentedAtMs
+      : snapshot?.modelKind === 'irt-v2' &&
+          snapshot.modelVersion === 2 &&
+          snapshot.forecastOrigin === 'selection' &&
+          Number.isFinite(snapshot.predictedAtMs) &&
+          snapshot.predictedAtMs > 0 &&
+          snapshot.predictedAtMs <= now
+        ? snapshot.predictedAtMs
+        : now;
+
+  // Evaluate feedback exposure at presentation time (a solution opened while on screen also contaminates this attempt).
+  const recentFeedbackExposure =
+    priorFeedbackAtMs > 0 &&
+    priorFeedbackAtMs <= now &&
+    presentedAtMs - priorFeedbackAtMs < CONCEPT_EVIDENCE.FEEDBACK_COOLDOWN_MS;
+
+  const baseMedianTimeMs =
+    typeof rendered.expectedTimeMs === 'number' &&
+    Number.isFinite(rendered.expectedTimeMs) &&
+    rendered.expectedTimeMs > 0
+      ? rendered.expectedTimeMs
+      : estimateExpectedTimeMs(source);
   const behavior: BehavioralAnalysis = analyzeBehavior(
     source,
     effectiveTelemetry,
     isCorrect,
-    rendered.expectedTimeMs,
-    p.personalSpeedTau ?? 0
-  );
-  const nextPersonalSpeedTau = updatePersonalSpeedTau(
+    baseMedianTimeMs,
     p.personalSpeedTau ?? 0,
-    effectiveTelemetry.activeTimeMs,
-    behavior.expectedTimeMs,
-    behavior.rteFocusScore ?? 1
+    rendered.deliveryMode,
+    recentFeedbackExposure
   );
 
-  // --- Neural prediction bookkeeping (pre-update) ---
-  const predictedProb =
-    rendered.predictedProb ??
-    computeIrtPriorProb(
-      0.6 * (prevTopicStat.elo ?? INITIAL_TOPIC_ELO) +
-        0.4 * (prevConceptStat.attempts > 0 ? prevConceptStat.elo : prevTopicStat.elo),
-      source.elo,
-      source.isMultiSelect
-    );
+  // Explicit three-way event separation:
+  // 1) Valid practice attempt (`!isInvalid`)
+  // 2) Clean independent measurement opportunity (`!isInvalid && evidenceWeight === 1`)
+  // 3) Solution/feedback exposure (`revealsFeedback`)
+  const isInvalid = isInvalidSubmission(effectiveTelemetry.activeTimeMs);
+  const isImmediateRetry =
+    rendered.deliveryMode === 'retry_twin' || rendered.deliveryMode === 'retry_shuffled';
+  const isFeedbackAssisted =
+    isImmediateRetry || recentFeedbackExposure || effectiveTelemetry.hintUsed === true;
+
+  const nextPersonalSpeedTau = isInvalid
+    ? (p.personalSpeedTau ?? 0)
+    : updatePersonalSpeedTau(
+        p.personalSpeedTau ?? 0,
+        effectiveTelemetry.activeTimeMs,
+        baseMedianTimeMs,
+        behavior.rteFocusScore ?? 1
+      );
+
+  // --- Pre-update topic posterior (time-aligned with selection) & frozen snapshot ---
+  const baseEapLogPost = getTopicLogPost(prevTopicStat);
+  const prevEapSummary = summarizeEapPosterior(baseEapLogPost);
+  const prevDisplayElo = Math.round(
+    isValidLogPosterior(prevTopicStat.eapLogPost) ? prevEapSummary.elo : prevTopicStat.elo
+  );
+
+  const existingAnchorMs = getTopicDiffusionAnchorMs(prevTopicStat);
+  const hasSelectionSnapshot =
+    rendered.prediction !== undefined &&
+    rendered.prediction.modelKind === 'irt-v2' &&
+    rendered.prediction.modelVersion === 2 &&
+    rendered.prediction.forecastOrigin === 'selection' &&
+    Number.isFinite(rendered.prediction.predictedAtMs);
+  // Align Bayesian update prior to selection timestamp unless the topic updated independently since selection
+  const useSelectionTimestamp =
+    hasSelectionSnapshot &&
+    rendered.prediction!.predictedAtMs >= existingAnchorMs &&
+    rendered.prediction!.predictedAtMs <= now + 5_000;
+  const diffusionTargetMs = useSelectionTimestamp
+    ? rendered.prediction!.predictedAtMs
+    : now;
+  const priorEapLogPost = getTopicPosteriorAt(prevTopicStat, diffusionTargetMs);
+
+  const frozenPrediction: PredictionSnapshot = rendered.prediction
+    ? Object.freeze({ ...rendered.prediction })
+    : Object.freeze({
+        modelVersion: 2,
+        modelKind: 'irt-v2',
+        forecastOrigin: 'submit_fallback',
+        predictedAtMs: now,
+        predictedProb:
+          typeof rendered.predictedProb === 'number' && Number.isFinite(rendered.predictedProb)
+            ? clamp(rendered.predictedProb, 1e-6, 1 - 1e-6)
+            : posteriorPredictiveProb(priorEapLogPost, source.elo, source.isMultiSelect),
+        guessingFloor: guessingFloor(source.isMultiSelect),
+      });
+  const predictedProb = clamp(frozenPrediction.predictedProb, 0, 1);
   const predictedTier: DifficultyTier =
     rendered.difficultyTier ?? getDifficultyTier(source.elo);
 
-  // --- Glicko-inspired topic Elo update ---
-  const expected = computeExpectedScore(source.elo, prevTopicStat.elo);
-  const actual = isCorrect ? 1 : 0;
-  const prevRd = clamp(prevTopicStat.rd ?? 220, 45, 260);
-  const effectiveK = clamp(ELO_K_FACTOR * (prevRd / 140) * behavior.learningWeight, 8, 80);
-  const rawNewElo = prevTopicStat.elo + effectiveK * (actual - expected);
-  const previousEloRounded = Math.round(prevTopicStat.elo);
-  const newEloRounded = Math.round(rawNewElo);
-  const eloDelta = newEloRounded - previousEloRounded;
+  // --- Canonical 41-node Bayesian 3PL-IRT EAP update (single topic ability truth) ---
+  const evidenceWeight = behavior.measurementWeight ?? 1;
+  let newEloRounded: number;
+  let eloDelta: number;
+  let updatedTopicStats: Record<string, TopicStats>;
 
-  let topicRd = clamp(prevRd * 0.92, 45, 260);
-  if (p.questionNumber - prevTopicStat.lastAskedAt > 20) {
-    topicRd = clamp(topicRd + (260 - topicRd) * 0.08, 45, 260); // stale inflation
-  }
-  const topicStability = clamp(
-    (prevTopicStat.stability ?? 3) * (isCorrect ? 1.2 : 0.9),
-    1.5,
-    40
-  );
-  const prevRecentAcc =
-    typeof prevTopicStat.recentAccuracy === 'number' &&
-    Number.isFinite(prevTopicStat.recentAccuracy)
-      ? clamp(prevTopicStat.recentAccuracy, 0, 1)
-      : actual;
-  const recentAccuracy = 0.8 * prevRecentAcc + 0.2 * actual;
-
-  // --- 3PL-IRT Bayesian EAP posterior update (41-node Gauss-Hermite grid) ---
-  const baseEapLogPost =
-    Array.isArray(prevTopicStat.eapLogPost) && prevTopicStat.eapLogPost.length > 0
-      ? prevTopicStat.eapLogPost
-      : createEapPriorLogPost(eloToTheta(prevTopicStat.elo));
-  const daysSinceTopic =
-    typeof prevTopicStat.lastAnsweredTimestamp === 'number' &&
-    prevTopicStat.lastAnsweredTimestamp > 0
-      ? Math.max(0, (now - prevTopicStat.lastAnsweredTimestamp) / 86_400_000)
-      : 0;
-  const diffusedLogPost =
-    daysSinceTopic > 0.05 ? diffuseEapPosterior(baseEapLogPost, daysSinceTopic) : baseEapLogPost;
-  const nextEapLogPost = updateEapPosterior(
-    diffusedLogPost,
-    source.elo,
-    isCorrect,
-    behavior.rteFocusScore ?? 1,
-    source.isMultiSelect ? 0.1 : 0.25
-  );
-
-  const updatedTopicStats: Record<string, TopicStats> = {
-    ...p.topicStats,
-    [topic]: {
-      elo: rawNewElo,
-      answered: prevTopicStat.answered + 1,
-      correct: prevTopicStat.correct + (isCorrect ? 1 : 0),
-      lastAskedAt: p.questionNumber,
-      rd: topicRd,
-      stability: topicStability,
-      recentAccuracy,
-      eapLogPost: nextEapLogPost,
-      lastAnsweredTimestamp: now,
-    },
-  };
-
-  // --- Concept-level mastery + forgetting-curve stability ---
-  const conceptExpected = computeExpectedScore(source.elo, prevConceptStat.elo);
-  const conceptRd = clamp(prevConceptStat.rd, 45, 260);
-  const conceptK = clamp(ELO_K_FACTOR * (conceptRd / 140) * behavior.learningWeight, 8, 80);
-  const newConceptElo = prevConceptStat.elo + conceptK * (actual - conceptExpected);
-  const conceptStreak = isCorrect ? prevConceptStat.streak + 1 : 0;
-
-  // --- FSRS-6 human memory model: stability & difficulty updates ---
-  const fsrsRating: FsrsRating = mapBehaviorToFsrsRating(
-    isCorrect,
-    behavior.state,
-    behavior.timeRatio,
-    effectiveTelemetry.hintUsed
-  );
-  let stability: number;
-  let fsrsDifficulty: number;
-  if (prevConceptStat.attempts === 0) {
-    const initial = fsrs6InitialState(fsrsRating);
-    stability = initial.stability;
-    fsrsDifficulty = initial.difficulty;
-  } else {
-    const retrievability = conceptRetrievability(prevConceptStat, p.questionNumber);
-    const prevDifficulty =
-      typeof prevConceptStat.fsrsDifficulty === 'number' &&
-      Number.isFinite(prevConceptStat.fsrsDifficulty)
-        ? prevConceptStat.fsrsDifficulty
-        : 5;
-    const isSameDay =
-      typeof prevConceptStat.lastSeenTimestamp === 'number' &&
-      prevConceptStat.lastSeenTimestamp > 0 &&
-      now - prevConceptStat.lastSeenTimestamp < 86_400_000;
-    const next = fsrs6NextState(
-      prevConceptStat.stability,
-      prevDifficulty,
-      retrievability,
-      fsrsRating,
-      isSameDay
+  if (isInvalid) {
+    // Invalid rapid/accidental submission: leave topic EAP, counters & diffusion anchor untouched
+    newEloRounded = prevDisplayElo;
+    eloDelta = 0;
+    updatedTopicStats = hasExistingTopicStat
+      ? p.topicStats
+      : { ...p.topicStats, [topic]: prevTopicStat };
+  } else if (evidenceWeight === 0) {
+    // Valid excluded observation (immediate assisted retry): preserve EAP posterior & diffusion anchor
+    newEloRounded = prevDisplayElo;
+    eloDelta = 0;
+    const topicStability = clamp(
+      (prevTopicStat.stability ?? 3) * (isCorrect ? 1.2 : 0.9),
+      1.5,
+      40
     );
-    stability = next.stability;
-    fsrsDifficulty = next.difficulty;
+    const prevRecentAcc =
+      typeof prevTopicStat.recentAccuracy === 'number' &&
+      Number.isFinite(prevTopicStat.recentAccuracy)
+        ? clamp(prevTopicStat.recentAccuracy, 0, 1)
+        : actual;
+    const recentAccuracy = 0.8 * prevRecentAcc + 0.2 * actual;
+    // Lock in any legacy lastAnsweredTimestamp anchor before overwriting lastAnsweredTimestamp
+    const preservedDiffusionAt =
+      existingAnchorMs > 0 ? existingAnchorMs : prevTopicStat.lastDiffusionAt;
+    updatedTopicStats = {
+      ...p.topicStats,
+      [topic]: {
+        ...prevTopicStat,
+        answered: prevTopicStat.answered + 1,
+        correct: prevTopicStat.correct + (isCorrect ? 1 : 0),
+        lastAskedAt: p.questionNumber,
+        stability: topicStability,
+        recentAccuracy,
+        lastAnsweredTimestamp: now,
+        ...(preservedDiffusionAt !== undefined ? { lastDiffusionAt: preservedDiffusionAt } : {}),
+      },
+    };
+  } else {
+    const nextEapLogPost = updateEapPosterior(
+      priorEapLogPost,
+      source.elo,
+      isCorrect,
+      evidenceWeight,
+      guessingFloor(source.isMultiSelect)
+    );
+    const nextEapSummary = summarizeEapPosterior(nextEapLogPost);
+    newEloRounded = nextEapSummary.elo;
+    eloDelta = newEloRounded - prevDisplayElo;
+    // Selection-time anchor convention (consistent for first and subsequent valid
+    // observations), guarded monotonically against backward system-clock adjustments.
+    const nextDiffusionAt = Math.max(existingAnchorMs, diffusionTargetMs);
+
+    const topicStability = clamp(
+      (prevTopicStat.stability ?? 3) * (isCorrect ? 1.2 : 0.9),
+      1.5,
+      40
+    );
+    const prevRecentAcc =
+      typeof prevTopicStat.recentAccuracy === 'number' &&
+      Number.isFinite(prevTopicStat.recentAccuracy)
+        ? clamp(prevTopicStat.recentAccuracy, 0, 1)
+        : actual;
+    const recentAccuracy = 0.8 * prevRecentAcc + 0.2 * actual;
+
+    updatedTopicStats = {
+      ...p.topicStats,
+      [topic]: {
+        elo: nextEapSummary.elo,
+        answered: prevTopicStat.answered + 1,
+        correct: prevTopicStat.correct + (isCorrect ? 1 : 0),
+        lastAskedAt: p.questionNumber,
+        rd: nextEapSummary.eloSe,
+        stability: topicStability,
+        recentAccuracy,
+        eapLogPost: nextEapLogPost,
+        eapModelVersion: 2,
+        lastAnsweredTimestamp: now,
+        lastDiffusionAt: nextDiffusionAt,
+      },
+    };
   }
 
-  let nextConceptRd = clamp(conceptRd * 0.9, 45, 260);
-  if (p.questionNumber - prevConceptStat.lastSeenAt > 20) {
-    nextConceptRd = clamp(nextConceptRd + (260 - nextConceptRd) * 0.1, 45, 260);
+  // --- Concept-level regularized 3PL evidence, ConceptStatus & FSRS-6 retention ---
+  // Independent Concept Elo / RD are removed in v2:
+  // - Regularized local Fisher-scoring offset (rho = 0.85, lambda = 2.0) updates
+  //   ONLY on clean independent attempts (never on retries, hints, recent feedback,
+  //   or invalid rapid submissions).
+  // - FSRS-6 handles wall-clock memory retention (conservative grade <= 2 on
+  //   feedback-assisted reviews; untouched on invalid submissions).
+  // - Feedback exposure timestamp is tracked separately on `feedbackExposureAtMs`
+  //   even if an invalid click revealed the solution (without initializing FSRS).
+  const isCleanIndependent = !isInvalid && evidenceWeight === 1 && !isFeedbackAssisted;
+  let nextConceptStatus: ConceptStatus = prevConceptStatus;
+  let updatedConceptStats: Record<string, ConceptStats>;
+
+  if (isInvalid) {
+    // Invalid spam click must never initialize FSRS memory on a new concept or mutate an existing one
+    updatedConceptStats = p.conceptStats;
+  } else {
+    const conceptStreak = isCorrect ? prevConceptStat.streak + 1 : 0;
+
+    // 1) Discounted local Fisher-scoring concept residual (independent attempts ONLY)
+    let nextScoreSum =
+      typeof prevConceptStat.scoreSum === 'number' && Number.isFinite(prevConceptStat.scoreSum)
+        ? prevConceptStat.scoreSum
+        : 0;
+    let nextInfoSum =
+      typeof prevConceptStat.informationSum === 'number' &&
+      Number.isFinite(prevConceptStat.informationSum) &&
+      prevConceptStat.informationSum > 0
+        ? prevConceptStat.informationSum
+        : 0;
+    let nextIndependentAttempts = Math.max(0, prevConceptStat.independentAttempts ?? 0);
+    let nextIndependentCorrect = Math.max(0, prevConceptStat.independentCorrect ?? 0);
+    let nextLastIndependentAtMs = prevConceptStat.lastIndependentAtMs;
+
+    if (isCleanIndependent) {
+      // Pointwise 3PL gradient & Fisher info at the pre-update topic ability reference
+      const topicThetaRef = summarizeEapPosterior(priorEapLogPost).theta;
+      const { score, information } = computeConceptScoreAndInfo(
+        topicThetaRef,
+        source.elo,
+        isCorrect,
+        source.isMultiSelect
+      );
+      const nextEvidence = updateConceptEvidence(
+        { scoreSum: nextScoreSum, informationSum: nextInfoSum },
+        score,
+        information,
+        evidenceWeight,
+        CONCEPT_EVIDENCE.DECAY_RHO
+      );
+      nextScoreSum = nextEvidence.scoreSum;
+      nextInfoSum = nextEvidence.informationSum;
+      nextIndependentAttempts += 1;
+      nextIndependentCorrect += actual;
+      nextLastIndependentAtMs = now;
+    }
+
+    // 2) Student-facing ConceptStatus transition (validated recovery suppresses stale urgency)
+    const transition = deriveNextConceptStatus(prevConceptStat, {
+      isCorrect,
+      isCleanIndependent,
+      isAssisted: isFeedbackAssisted,
+      nowMs: now,
+      priorFeedbackAtMs,
+      presentedAtMs,
+    });
+    nextConceptStatus = transition.status;
+
+    // 3) FSRS-6 human memory model: stability & difficulty updates
+    let fsrsRating: FsrsRating = mapBehaviorToFsrsRating(
+      isCorrect,
+      behavior.state,
+      behavior.timeRatio,
+      effectiveTelemetry.hintUsed
+    );
+    if (isFeedbackAssisted && isCorrect && fsrsRating > 2) {
+      // Immediate post-explanation or hinted recall is conservative assisted review, never Easy/Good
+      fsrsRating = 2;
+    }
+
+    let stability: number;
+    let fsrsDifficulty: number;
+    if (prevConceptStat.attempts === 0) {
+      const initial = fsrs6InitialState(fsrsRating);
+      stability = initial.stability;
+      fsrsDifficulty = initial.difficulty;
+    } else {
+      const retrievability = conceptRetrievability(prevConceptStat, p.questionNumber, now);
+      const prevDifficulty =
+        typeof prevConceptStat.fsrsDifficulty === 'number' &&
+        Number.isFinite(prevConceptStat.fsrsDifficulty)
+          ? prevConceptStat.fsrsDifficulty
+          : 5;
+      const isSameDay =
+        typeof prevConceptStat.lastSeenTimestamp === 'number' &&
+        prevConceptStat.lastSeenTimestamp > 0 &&
+        now - prevConceptStat.lastSeenTimestamp < 86_400_000;
+      const next = fsrs6NextState(
+        prevConceptStat.stability,
+        prevDifficulty,
+        retrievability,
+        fsrsRating,
+        isSameDay
+      );
+      stability = next.stability;
+      fsrsDifficulty = next.difficulty;
+    }
+
+    const nextAvgTimeRatio =
+      prevConceptStat.attempts === 0
+        ? clamp(behavior.timeRatio, 0, 4)
+        : 0.7 * prevConceptStat.avgTimeRatio + 0.3 * clamp(behavior.timeRatio, 0, 4);
+
+    const nextLastFeedbackAtMs = revealsFeedback
+      ? Math.max(prevConceptStat.lastFeedbackAtMs ?? 0, now)
+      : prevConceptStat.lastFeedbackAtMs;
+
+    updatedConceptStats = {
+      ...p.conceptStats,
+      [source.conceptId]: {
+        conceptId: source.conceptId,
+        topic,
+        attempts: prevConceptStat.attempts + 1,
+        correct: prevConceptStat.correct + (isCorrect ? 1 : 0),
+        streak: conceptStreak,
+        stability,
+        lastSeenAt: p.questionNumber,
+        struggleCount:
+          prevConceptStat.struggleCount + (behavior.state === 'struggling_engaged' ? 1 : 0),
+        avgTimeRatio: nextAvgTimeRatio,
+        fsrsDifficulty,
+        lastSeenTimestamp: now,
+        scoreSum: nextScoreSum,
+        informationSum: nextInfoSum,
+        independentAttempts: nextIndependentAttempts,
+        independentCorrect: nextIndependentCorrect,
+        consecutiveFailures: transition.consecutiveFailures,
+        separatedSuccessCount: transition.separatedSuccessCount,
+        ...(nextLastIndependentAtMs !== undefined
+          ? { lastIndependentAtMs: nextLastIndependentAtMs }
+          : {}),
+        ...(transition.lastIndependentSuccessAtMs !== undefined
+          ? { lastIndependentSuccessAtMs: transition.lastIndependentSuccessAtMs }
+          : {}),
+        ...(transition.lastFailureAtMs !== undefined
+          ? { lastFailureAtMs: transition.lastFailureAtMs }
+          : {}),
+        ...(nextLastFeedbackAtMs !== undefined
+          ? { lastFeedbackAtMs: nextLastFeedbackAtMs }
+          : {}),
+        status: nextConceptStatus,
+      },
+    };
   }
-  const nextAvgTimeRatio =
-    prevConceptStat.attempts === 0
-      ? clamp(behavior.timeRatio, 0, 4)
-      : 0.7 * prevConceptStat.avgTimeRatio + 0.3 * clamp(behavior.timeRatio, 0, 4);
 
-  const updatedConceptStats: Record<string, ConceptStats> = {
-    ...p.conceptStats,
-    [source.conceptId]: {
-      conceptId: source.conceptId,
-      topic,
-      elo: newConceptElo,
-      rd: nextConceptRd,
-      attempts: prevConceptStat.attempts + 1,
-      correct: prevConceptStat.correct + (isCorrect ? 1 : 0),
-      streak: conceptStreak,
-      stability,
-      lastSeenAt: p.questionNumber,
-      struggleCount:
-        prevConceptStat.struggleCount + (behavior.state === 'struggling_engaged' ? 1 : 0),
-      avgTimeRatio: nextAvgTimeRatio,
-      fsrsDifficulty,
-      lastSeenTimestamp: now,
-    },
-  };
+  // Record solution/feedback exposure separately from valid assessment & FSRS initialization
+  const updatedFeedbackExposureAtMs = revealsFeedback
+    ? {
+        ...(p.feedbackExposureAtMs ?? {}),
+        [source.conceptId]: Math.max(p.feedbackExposureAtMs?.[source.conceptId] ?? 0, now),
+      }
+    : p.feedbackExposureAtMs;
 
-  // --- Online neural training (real backprop; time head masked when distracted) ---
-  const neuralInput = buildNeuralFeatureInput(source, p, prevTopicStat, prevConceptStat);
-  const trainedNeuralModel = trainNeuralModelStep(
-    p.neuralModel,
-    neuralInput,
-    isCorrect,
-    behavior.timeRatio,
-    behavior.learningWeight,
-    behavior.state !== 'distracted_away'
-  );
-
-  // --- Question stats / seen ids (legacy behavior) ---
-  const seenQuestionIds = p.seenQuestionIds.includes(source.id)
-    ? p.seenQuestionIds
-    : [...p.seenQuestionIds, source.id];
+  // --- Question stats / seen ids ---
+  const seenQuestionIds =
+    isInvalid || p.seenQuestionIds.includes(source.id)
+      ? p.seenQuestionIds
+      : [...p.seenQuestionIds, source.id];
 
   const prevQStat = p.questionStats[source.id] ?? {
     attempts: 0,
     correct: 0,
     lastSeenAt: 0,
   };
-  const updatedQuestionStats = {
-    ...p.questionStats,
-    [source.id]: {
-      attempts: prevQStat.attempts + 1,
-      correct: prevQStat.correct + (isCorrect ? 1 : 0),
-      lastSeenAt: p.questionNumber,
-    } satisfies QuestionHistoryStat,
-  };
+  const updatedQuestionStats = isInvalid
+    ? p.questionStats
+    : {
+        ...p.questionStats,
+        [source.id]: {
+          attempts: prevQStat.attempts + 1,
+          correct: prevQStat.correct + (isCorrect ? 1 : 0),
+          lastSeenAt: p.questionNumber,
+        } satisfies QuestionHistoryStat,
+      };
 
-  // --- Retry queue (delay adjusted by behavior: unfair misses retry sooner) ---
-  let updatedRetryQueue = p.retryQueue.filter((item) => item.id !== rendered.retryId);
+  // --- Retry queue (invalid spam produces no new failure or recovery evidence) ---
+  let updatedRetryQueue = p.retryQueue;
   let retryScheduledIn: number | null = null;
 
-  if (!isCorrect) {
-    const unfairMiss =
-      behavior.state === 'distracted_away' || behavior.state === 'rushed_guess';
-    const delay = unfairMiss ? 1 + Math.floor(Math.random() * 2) : randomRetryDelay();
-    retryScheduledIn = delay;
-    const dueAtQuestion = p.questionNumber + delay;
-    const existingIdx = updatedRetryQueue.findIndex(
-      (item) => item.conceptId === source.conceptId
-    );
-
-    if (existingIdx >= 0) {
-      const existing = updatedRetryQueue[existingIdx];
-      updatedRetryQueue = updatedRetryQueue.map((item, idx) =>
-        idx === existingIdx
-          ? {
-              ...existing,
-              missedQuestionId: source.id,
-              dueAtQuestion,
-              missedCount: existing.missedCount + 1,
-            }
-          : item
+  if (!isInvalid) {
+    updatedRetryQueue = p.retryQueue.filter((item) => item.id !== rendered.retryId);
+    if (!isCorrect) {
+      const unfairMiss =
+        behavior.state === 'distracted_away' || behavior.state === 'rushed_guess';
+      const delay = unfairMiss ? 1 + Math.floor(Math.random() * 2) : randomRetryDelay();
+      retryScheduledIn = delay;
+      const dueAtQuestion = p.questionNumber + delay;
+      const existingIdx = updatedRetryQueue.findIndex(
+        (item) => item.conceptId === source.conceptId
       );
+
+      if (existingIdx >= 0) {
+        const existing = updatedRetryQueue[existingIdx];
+        updatedRetryQueue = updatedRetryQueue.map((item, idx) =>
+          idx === existingIdx
+            ? {
+                ...existing,
+                missedQuestionId: source.id,
+                dueAtQuestion,
+                missedCount: existing.missedCount + 1,
+              }
+            : item
+        );
+      } else {
+        const retryItem: RetryItem = {
+          id: randomId('retry'),
+          conceptId: source.conceptId,
+          topic,
+          missedQuestionId: source.id,
+          dueAtQuestion,
+          missedCount: 1,
+        };
+        updatedRetryQueue = [...updatedRetryQueue, retryItem];
+      }
     } else {
-      const retryItem: RetryItem = {
-        id: randomId('retry'),
-        conceptId: source.conceptId,
-        topic,
-        missedQuestionId: source.id,
-        dueAtQuestion,
-        missedCount: 1,
-      };
-      updatedRetryQueue = [...updatedRetryQueue, retryItem];
+      updatedRetryQueue = updatedRetryQueue.filter((item) => item.conceptId !== source.conceptId);
     }
-  } else {
-    updatedRetryQueue = updatedRetryQueue.filter((item) => item.conceptId !== source.conceptId);
   }
 
-  // --- Streaks (anti-cheese: rushed guesses do not advance the Focus Chain) ---
-  const currentStreak = !isCorrect
-    ? 0
-    : behavior.state === 'rushed_guess'
-      ? p.currentStreak
-      : p.currentStreak + 1;
+  // --- Streaks (invalid rapid clicks and rushed guesses leave streaks untouched) ---
+  const currentStreak = isInvalid
+    ? p.currentStreak
+    : !isCorrect
+      ? 0
+      : behavior.state === 'rushed_guess'
+        ? p.currentStreak
+        : p.currentStreak + 1;
   const bestStreak = Math.max(p.bestStreak, currentStreak);
 
   // --- Answer history (capped at last 500) ---
   const historyEntry = {
     id: randomId('ans'),
-    timestamp: Date.now(),
+    timestamp: now,
     questionNumber: p.questionNumber,
     questionId: source.id,
     conceptId: source.conceptId,
@@ -1238,11 +1840,13 @@ export function applyAnswerToProgress(
     questionElo: source.elo,
     difficultyTier: predictedTier,
     isCorrect,
-    predictedProb: clamp(predictedProb, 0, 1),
+    predictedProb,
+    prediction: frozenPrediction,
     eloDelta,
     behavior,
     telemetry: effectiveTelemetry,
     deliveryMode: rendered.deliveryMode,
+    isValidAttempt: !isInvalid,
   };
   const answerHistory = [...p.answerHistory, historyEntry].slice(-ANSWER_HISTORY_CAP);
 
@@ -1255,48 +1859,51 @@ export function applyAnswerToProgress(
     seenQuestionIds,
     questionStats: updatedQuestionStats,
     retryQueue: updatedRetryQueue,
-    questionNumber: p.questionNumber + 1,
-    totalAnswered: p.totalAnswered + 1,
-    totalCorrect: p.totalCorrect + (isCorrect ? 1 : 0),
-    lastTopic: topic,
-    consecutiveTopicCount,
-    lastConceptId: source.conceptId,
-    lastQuestionId: source.id,
+    // Invalid rapid submissions do not advance valid-practice spacing or scheduling metadata
+    questionNumber: isInvalid ? p.questionNumber : p.questionNumber + 1,
+    totalAnswered: isInvalid ? p.totalAnswered : p.totalAnswered + 1,
+    totalCorrect: isInvalid ? p.totalCorrect : p.totalCorrect + (isCorrect ? 1 : 0),
+    lastTopic: isInvalid ? p.lastTopic : topic,
+    consecutiveTopicCount: isInvalid ? p.consecutiveTopicCount : consecutiveTopicCount,
+    lastConceptId: isInvalid ? p.lastConceptId : source.conceptId,
+    lastQuestionId: isInvalid ? p.lastQuestionId : source.id,
     conceptStats: updatedConceptStats,
+    ...(updatedFeedbackExposureAtMs
+      ? { feedbackExposureAtMs: updatedFeedbackExposureAtMs }
+      : {}),
     answerHistory,
-    neuralModel: trainedNeuralModel,
+    ...(p.engineStateVersion !== undefined ? { engineStateVersion: p.engineStateVersion } : {}),
     currentStreak,
     bestStreak,
     personalSpeedTau: nextPersonalSpeedTau,
   };
 
-  const previousConceptMastery = Math.round(
-    clamp(((prevConceptStat.elo - 850) / 700) * 100, 0, 100)
-  );
-  const conceptMastery = clamp(((newConceptElo - 850) / 700) * 100, 0, 100);
-  const roundedNewMastery = Math.round(conceptMastery);
-  const hadPriorMiss =
-    prevConceptStat.attempts > 0 && prevConceptStat.correct < prevConceptStat.attempts;
-  const breakthrough =
+  const isMeaningfulStatusUpgrade =
+    !isInvalid &&
     isCorrect &&
     behavior.state !== 'rushed_guess' &&
-    (rendered.deliveryMode === 'retry_twin' || hadPriorMiss) &&
-    roundedNewMastery > previousConceptMastery
-      ? { previousMastery: previousConceptMastery, newMastery: roundedNewMastery }
-      : null;
+    (((prevConceptStatus === 'needs_review' || prevConceptStatus === 'priority_review') &&
+      (nextConceptStatus === 'recovered_assisted' || nextConceptStatus === 'recovered')) ||
+      (prevConceptStatus === 'recovered_assisted' && nextConceptStatus === 'recovered') ||
+      ((prevConceptStatus === 'promising' || prevConceptStatus === 'recovered') &&
+        nextConceptStatus === 'retained'));
+  const breakthrough = isMeaningfulStatusUpgrade
+    ? { previousStatus: prevConceptStatus, newStatus: nextConceptStatus }
+    : null;
 
   return {
     nextProgress,
     feedback: {
       isCorrect,
-      previousElo: previousEloRounded,
+      previousElo: prevDisplayElo,
       newElo: newEloRounded,
       eloDelta,
-      expectedScore: expected,
+      expectedScore: predictedProb,
       retryScheduledIn,
       behavior,
-      predictedProb: clamp(predictedProb, 0, 1),
-      conceptMastery,
+      predictedProb,
+      conceptStatus: nextConceptStatus,
+      previousConceptStatus: prevConceptStatus,
       difficultyTier: predictedTier,
       breakthrough,
     },
@@ -1321,11 +1928,38 @@ export interface TopicDiagnostic {
 export interface ConceptDiagnostic {
   conceptId: string;
   topic: string;
-  elo: number;
-  rd: number;
+  /** Regularized 3PL likelihood-gradient concept residual offset delta_hat (theta units). */
+  offset: number;
+  /** Accumulated discounted 3PL Fisher information I_j. */
+  information: number;
+  /** Evidence-based student-facing concept status. */
+  status: ConceptStatus;
+  /** Status-aware remediation priority in [0, 1] (0 when recovered/retained/unseen). */
+  remediationPriority: number;
+  /** Lifetime valid practice attempts. */
   attempts: number;
+  /** Clean independent assessment attempts. */
+  independentAttempts: number;
+  /** Lifetime valid accuracy (0..1). */
   accuracy: number;
+  /** FSRS-6 wall-clock retrievability (0..1). */
   retrievability: number;
+}
+
+export interface EngineCalibrationSummary {
+  brier: number;
+  logLoss: number;
+  accuracy: number;
+  samples: number;
+  meanPredicted: number;
+  meanActual: number;
+  bias: number;
+  /** Canonical IRT Brier (identical to `brier` in v2) */
+  irtBrier: number;
+  /** Canonical IRT Log-Loss (identical to `logLoss` in v2) */
+  irtLogLoss: number;
+  /** Model identifier ('bayesian-3pl-irt-v2') */
+  modelKind: 'bayesian-3pl-irt-v2';
 }
 
 export interface MasteryDiagnostics {
@@ -1333,20 +1967,78 @@ export interface MasteryDiagnostics {
   strongestTopics: TopicDiagnostic[];
   weakestConcepts: ConceptDiagnostic[];
   strongestConcepts: ConceptDiagnostic[];
-  /** Overall readiness score (0..100) */
+  /** Headline readiness (0..100): blueprint-standardized expected exam correctness (includes guessing floors). */
   readiness: number;
+  /** False when evidence is insufficient — UI should show "—" / "Insufficient evidence" instead of `readiness`. */
+  readinessAvailable: boolean;
+  /** Chance-adjusted knowledge index (0..100), separately labeled; never presented as expected correctness. */
+  knowledgeIndex: number;
+  /** Full Step 4 blueprint-stratified exam predictive distribution (today). */
+  examPrediction: ExamReadinessPrediction;
   behaviorBreakdown: Record<BehavioralState, number>;
-  calibration: CalibrationMetrics;
-  /** Honest cumulative IRT-baseline Brier (A/B tracking) */
+  calibration: EngineCalibrationSummary;
+  /** Rolling-history IRT Brier over eligible v2 forecasts (up to last 500 entries) */
   irtBrier: number;
-  /** Honest cumulative IRT-baseline log-loss */
+  /** Rolling-history IRT log-loss over eligible v2 forecasts (up to last 500 entries) */
   irtLogLoss: number;
-  /** Self-healing drift gate currently applied to the neural residual */
-  driftGate: number;
-  /** Weight provenance ('assistments-2009-real' or 'random-init') */
-  pretrainedSource: string;
   /** Version of the human memory model driving spaced repetition */
   fsrsVersion: 'FSRS-6';
+}
+
+function summarizeHistoryCalibration(progress: UserProgress): EngineCalibrationSummary {
+  // Single shared v2 calibration eligibility policy (rolling history, capped at 500)
+  const eligible = progress.answerHistory.filter(isCalibrationEligible);
+
+  const n = eligible.length;
+  if (n === 0) {
+    return {
+      brier: 0,
+      logLoss: 0,
+      accuracy: 0,
+      samples: 0,
+      meanPredicted: 0,
+      meanActual: 0,
+      bias: 0,
+      irtBrier: 0,
+      irtLogLoss: 0,
+      modelKind: 'bayesian-3pl-irt-v2',
+    };
+  }
+
+  let sumBrier = 0;
+  let sumLL = 0;
+  let sumPred = 0;
+  let sumY = 0;
+  let correctPred = 0;
+
+  for (const h of eligible) {
+    const p = h.prediction!.predictedProb;
+    const safeP = clamp(p, 1e-12, 1 - 1e-12);
+    const y = h.isCorrect ? 1 : 0;
+    sumBrier += (p - y) * (p - y);
+    sumLL += -(h.isCorrect ? Math.log(safeP) : Math.log1p(-safeP));
+    sumPred += p;
+    sumY += y;
+    if ((p >= 0.5) === h.isCorrect) correctPred++;
+  }
+
+  const brier = sumBrier / n;
+  const logLoss = sumLL / n;
+  const meanPredicted = sumPred / n;
+  const meanActual = sumY / n;
+
+  return {
+    brier,
+    logLoss,
+    accuracy: correctPred / n,
+    samples: n,
+    meanPredicted,
+    meanActual,
+    bias: meanPredicted - meanActual,
+    irtBrier: brier,
+    irtLogLoss: logLoss,
+    modelKind: 'bayesian-3pl-irt-v2',
+  };
 }
 
 export function computeMasteryDiagnostics(
@@ -1360,10 +2052,9 @@ export function computeMasteryDiagnostics(
     const stat = p.topicStats[topic];
     const answered = stat?.answered ?? 0;
     const correct = stat?.correct ?? 0;
-    const eapSummary =
-      stat?.eapLogPost && stat.eapLogPost.length > 0
-        ? summarizeEapPosterior(stat.eapLogPost)
-        : null;
+    const eapSummary = isValidLogPosterior(stat?.eapLogPost)
+      ? summarizeEapPosterior(stat.eapLogPost)
+      : null;
     return {
       topic,
       elo: stat?.elo ?? INITIAL_TOPIC_ELO,
@@ -1381,12 +2072,26 @@ export function computeMasteryDiagnostics(
     seenConceptIds.add(q.conceptId);
     const stat = p.conceptStats[q.conceptId];
     const attempts = stat?.attempts ?? 0;
+    const status = getConceptStatus(stat);
+    const offset =
+      stat &&
+      typeof stat.scoreSum === 'number' &&
+      typeof stat.informationSum === 'number'
+        ? computeConceptOffset(stat.scoreSum, stat.informationSum)
+        : 0;
+    const information =
+      stat && typeof stat.informationSum === 'number' && Number.isFinite(stat.informationSum)
+        ? Math.max(0, stat.informationSum)
+        : 0;
     conceptDiags.push({
       conceptId: q.conceptId,
       topic: q.topic,
-      elo: stat?.elo ?? INITIAL_TOPIC_ELO,
-      rd: clamp(stat?.rd ?? 220, 45, 260),
+      offset,
+      information,
+      status,
+      remediationPriority: computeConceptRemediationPriority(stat),
       attempts,
+      independentAttempts: Math.max(0, stat?.independentAttempts ?? 0),
       accuracy: attempts > 0 ? (stat?.correct ?? 0) / attempts : 0,
       retrievability: conceptRetrievability(stat, p.questionNumber),
     });
@@ -1395,22 +2100,28 @@ export function computeMasteryDiagnostics(
   const byEloAsc = (a: { elo: number }, b: { elo: number }) => a.elo - b.elo;
   const weakestTopics = [...topicDiags].sort(byEloAsc);
   const strongestTopics = [...topicDiags].sort((a, b) => b.elo - a.elo);
-  const weakestConcepts = [...conceptDiags].sort(byEloAsc);
-  const strongestConcepts = [...conceptDiags].sort((a, b) => b.elo - a.elo);
+  const weakestConcepts = [...conceptDiags].sort((a, b) => {
+    if (b.remediationPriority !== a.remediationPriority) {
+      return b.remediationPriority - a.remediationPriority;
+    }
+    if (a.offset !== b.offset) return a.offset - b.offset;
+    return a.retrievability - b.retrievability;
+  });
+  const strongestConcepts = [...conceptDiags].sort((a, b) => {
+    const rankDiff =
+      CONCEPT_STATUS_STRENGTH_RANK[b.status] - CONCEPT_STATUS_STRENGTH_RANK[a.status];
+    if (rankDiff !== 0) return rankDiff;
+    if (b.offset !== a.offset) return b.offset - a.offset;
+    return b.retrievability - a.retrievability;
+  });
 
-  // Readiness: answered-weighted topic mastery blended with neural accuracy
-  let weightedElo = 0;
-  let weightSum = 0;
-  for (const t of topicDiags) {
-    const w = Math.max(1, t.answered);
-    weightedElo += t.elo * w;
-    weightSum += w;
-  }
-  const avgElo = weightSum > 0 ? weightedElo / weightSum : INITIAL_TOPIC_ELO;
-  const masteryScore = clamp(((avgElo - 850) / 650) * 100, 0, 100);
-  const calibration = getCalibrationMetrics(p.neuralModel);
-  const calibrationScore = calibration.samples > 0 ? calibration.accuracy * 100 : masteryScore;
-  const readiness = clamp(0.7 * masteryScore + 0.3 * calibrationScore, 0, 100);
+  // Readiness: blueprint-standardized expected exam correctness from the exact
+  // topic-stratified posterior predictive PMF (no ad-hoc Elo rescaling, no predictor accuracy).
+  const examPrediction = computeExamReadinessPrediction(pool, p, 0);
+  const calibration = summarizeHistoryCalibration(p);
+  const readiness = examPrediction.estimatedScorePct;
+  const readinessAvailable = examPrediction.evidenceQuality !== 'insufficient';
+  const knowledgeIndex = examPrediction.knowledgeIndexPct;
 
   const behaviorBreakdown: Record<BehavioralState, number> = {
     mastered_fluent: 0,
@@ -1429,12 +2140,13 @@ export function computeMasteryDiagnostics(
     weakestConcepts,
     strongestConcepts,
     readiness,
+    readinessAvailable,
+    knowledgeIndex,
+    examPrediction,
     behaviorBreakdown,
     calibration,
     irtBrier: calibration.irtBrier,
     irtLogLoss: calibration.irtLogLoss,
-    driftGate: calibration.driftGate,
-    pretrainedSource: calibration.pretrainedSource,
     fsrsVersion: 'FSRS-6',
   };
 }
@@ -1458,6 +2170,8 @@ export function computeChapterOverviews(
     const conceptIds = [...new Set(topicQuestions.map((q) => q.conceptId))];
     let seenConcepts = 0;
     let masteredConcepts = 0;
+    let retainedConcepts = 0;
+    let reviewConcepts = 0;
     let retrievabilitySum = 0;
     let minRetrievability = 1;
     let dueConceptCount = 0;
@@ -1470,8 +2184,14 @@ export function computeChapterOverviews(
       retrievabilitySum += r;
       if (r < minRetrievability) minRetrievability = r;
       if (r < 0.75) dueConceptCount += 1;
-      const cMastery = clamp(((stat.elo - 850) / 700) * 100, 0, 100);
-      if (cMastery >= 65 && stat.correct > 0 && r >= 0.65) {
+      const status = getConceptStatus(stat);
+      if (status === 'needs_review' || status === 'priority_review') {
+        reviewConcepts += 1;
+      }
+      if (status === 'retained' && r >= 0.65) {
+        retainedConcepts += 1;
+        masteredConcepts += 1;
+      } else if ((status === 'recovered' || status === 'promising') && r >= 0.65) {
         masteredConcepts += 1;
       }
     }
@@ -1485,7 +2205,13 @@ export function computeChapterOverviews(
     let tier: ChapterOverview['tier'] = 'new';
     if (seenConcepts === 0) {
       tier = 'new';
-    } else if (coverage >= 0.75 && masteryPct >= 75 && minRetrievability >= 0.7) {
+    } else if (
+      conceptIds.length > 0 &&
+      retainedConcepts / conceptIds.length >= 0.75 &&
+      masteryPct >= 75 &&
+      minRetrievability >= 0.7 &&
+      reviewConcepts === 0
+    ) {
       tier = 'mastered';
     } else if (coverage >= 0.5 && masteryPct >= 55 && avgRetrievability >= 0.65) {
       tier = 'ready';
@@ -1500,6 +2226,8 @@ export function computeChapterOverviews(
       totalConcepts: conceptIds.length,
       seenConcepts,
       masteredConcepts,
+      retainedConcepts,
+      reviewConcepts,
       elo,
       masteryPct,
       avgRetrievability,
@@ -1548,7 +2276,17 @@ export function selectBoundedSessionQuestion(
     // (1996) Kullback-Leibler Information over the topic's 3PL-IRT EAP posterior.
     const p = ensureProgressShape(progress);
     const seenSet = new Set(p.seenQuestionIds);
-    const topics = extractTopics(candidates);
+    const askedConcepts = new Set<string>();
+    for (const q of pool) {
+      if (askedSet.has(q.id)) {
+        askedConcepts.add(q.conceptId);
+      }
+    }
+    const freshConceptCandidates = candidates.filter((q) => !askedConcepts.has(q.conceptId));
+    const examCandidates =
+      freshConceptCandidates.length > 0 ? freshConceptCandidates : candidates;
+
+    const topics = extractTopics(examCandidates);
     const askedByTopic = new Map<string, number>();
     for (const q of pool) {
       if (askedSet.has(q.id)) {
@@ -1567,33 +2305,49 @@ export function selectBoundedSessionQuestion(
         : underRepresented[Math.floor(Math.random() * underRepresented.length)] ?? null;
 
     const topicPool = targetTopic
-      ? candidates.filter((q) => q.topic === targetTopic)
-      : candidates;
-    const activeSlice = topicPool.length > 0 ? topicPool : candidates;
+      ? examCandidates.filter((q) => q.topic === targetTopic)
+      : examCandidates;
+    const activeSlice = topicPool.length > 0 ? topicPool : examCandidates;
     const topicStat = targetTopic ? p.topicStats[targetTopic] : undefined;
-    const logPost =
-      topicStat?.eapLogPost && topicStat.eapLogPost.length > 0
-        ? topicStat.eapLogPost
-        : createEapPriorLogPost(eloToTheta(topicStat?.elo ?? INITIAL_TOPIC_ELO));
+    const selectionTimeMs = Date.now();
+    const topicProbs = logPostToProbs(getTopicPosteriorAt(topicStat, selectionTimeMs));
 
-    let bestQuestion = activeSlice[0];
-    let bestScore = -Infinity;
-    for (const q of activeSlice) {
-      const kl = computeKlInformation(logPost, q.elo, q.isMultiSelect ? 0.1 : 0.25);
-      const unseenBoost = seenSet.has(q.id) ? 0 : 0.08;
-      const score = kl + unseenBoost;
-      if (score > bestScore) {
-        bestScore = score;
-        bestQuestion = q;
-      }
+    const scoredSlice = activeSlice.map((q) => {
+      const curve = getItemCurve(q.elo, q.isMultiSelect);
+      const { mutualInformation } = evaluateItemCurve(topicProbs, curve);
+      return {
+        q,
+        mi: mutualInformation,
+        seen: seenSet.has(q.id),
+      };
+    });
+    let bestMi = -Infinity;
+    for (const entry of scoredSlice) {
+      if (entry.mi > bestMi) bestMi = entry.mi;
     }
-    const candidate = scoreCandidate(bestQuestion, p, seenSet, DIFFICULTY_TARGET_PROB.adaptive, 'adaptive');
+    // Prefer unseen items only when they retain >= 90% of peak Mutual Information
+    const nearOptimal = scoredSlice.filter((e) => e.mi >= 0.9 * bestMi);
+    const unseenNearOptimal = nearOptimal.filter((e) => !e.seen);
+    const pickPool = unseenNearOptimal.length > 0 ? unseenNearOptimal : nearOptimal;
+    pickPool.sort((a, b) => b.mi - a.mi);
+    const bestQuestion = pickPool[0]?.q ?? activeSlice[0];
+
+    const candidate = scoreCandidate(
+      bestQuestion,
+      p,
+      seenSet,
+      DIFFICULTY_TARGET_PROB.adaptive,
+      'adaptive',
+      topicProbs,
+      selectionTimeMs
+    );
     const rendered = shuffleQuestionForRender(bestQuestion, 'adaptive', null);
-    return attachNeuralMetadata(
+    return attachPredictionMetadata(
       rendered,
       candidate,
       'calibration_probe',
-      'Selected via Chang & Ying (1996) Kullback-Leibler Information for exam diagnostics.'
+      'Selected via posterior Mutual Information for exam diagnostics.',
+      selectionTimeMs
     );
   }
 

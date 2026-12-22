@@ -499,7 +499,7 @@ export function QuestionCard({
                 </span>
               )}
 
-              {/* Breakthrough / Déclic badge when recovering a previously missed concept */}
+              {/* Breakthrough / Déclic badge on meaningful concept status upgrades */}
               {feedback.breakthrough && (
                 <motion.span
                   initial={{ scale: 0.85, opacity: 0 }}
@@ -510,8 +510,8 @@ export function QuestionCard({
                   <Sparkles className="h-3 w-3" />
                   <span>
                     {t.breakthroughBadge(
-                      feedback.breakthrough.previousMastery,
-                      feedback.breakthrough.newMastery
+                      t.conceptStatusLabels[feedback.breakthrough.previousStatus],
+                      t.conceptStatusLabels[feedback.breakthrough.newStatus]
                     )}
                   </span>
                 </motion.span>
@@ -540,20 +540,20 @@ export function QuestionCard({
             </div>
           </div>
 
-          {/* Behavioral note + concept mastery */}
-          {(feedback.behavior ||
-            (typeof feedback.conceptMastery === 'number' &&
-              Number.isFinite(feedback.conceptMastery))) && (
+          {/* Behavioral note + student-facing concept status */}
+          {(feedback.behavior || feedback.conceptStatus) && (
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#94A3B8]">
               {feedback.behavior && (
                 <span>{behaviorMeta[feedback.behavior.state].note}</span>
               )}
-              {typeof feedback.conceptMastery === 'number' &&
-                Number.isFinite(feedback.conceptMastery) && (
-                  <span className="font-mono tabular-nums">
-                    {t.masteryLabel}: {Math.round(feedback.conceptMastery)}%
+              {feedback.conceptStatus && (
+                <span className="font-mono text-[#CBD5E1]">
+                  {t.conceptStatusPrefix}:{' '}
+                  <span className="font-semibold text-[#E2E8F0]">
+                    {t.conceptStatusLabels[feedback.conceptStatus]}
                   </span>
-                )}
+                </span>
+              )}
             </div>
           )}
 

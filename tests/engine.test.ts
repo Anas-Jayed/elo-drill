@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type {
+  AnswerHistoryEntry,
   PoolQuestion,
   QuestionTelemetry,
   RenderedQuestion,
@@ -10,21 +11,13 @@ import type {
 import { migrateUserProgress } from '../src/engine/storage';
 import {
   analyzeBehavior,
+  computeMeasurementWeight,
   createDefaultTelemetry,
   estimateExpectedTimeMs,
   getDifficultyTier,
+  isInvalidSubmission,
+  MIN_VALID_RESPONSE_MS,
 } from '../src/engine/behaviorTelemetry';
-import {
-  computeIrtPriorProb,
-  computeQuestionComplexity,
-  createInitialNeuralModel,
-  createRandomNeuralModel,
-  extractFeatures,
-  predictQuestionOutcome,
-  resetNeuralModelToHumanPrior,
-  trainNeuralModelStep,
-  type NeuralFeatureInput,
-} from '../src/engine/neuralPredictor';
 import {
   FSRS5_WEIGHTS,
   fsrsInitialState,
@@ -32,10 +25,30 @@ import {
   fsrsRetrievability,
   mapBehaviorToFsrsRating,
 } from '../src/engine/fsrs';
+import {
+  computeEligibleCalibrationMetrics,
+  createEapPriorLogPost,
+  eloToTheta,
+  isCalibrationEligible,
+  posteriorPredictiveProb,
+  summarizeEapPosterior,
+  updateEapPosterior,
+} from '../src/engine/psychometrics';
+import {
+  computeConceptRemediationPriority,
+  getConceptLastFeedbackMs,
+  getConceptStatus,
+  getTopicDiffusionAnchorMs,
+  getTopicPosteriorAt,
+  hasRecentFeedbackExposure,
+  recordConceptFeedbackExposure,
+} from '../src/engine/adaptiveEngine';
+import { CONCEPT_EVIDENCE } from '../src/engine/psychometrics';
 import { parseQuestionsJson } from '../src/engine/poolParser';
 import {
   applyAnswerToProgress,
   applyAnswerToProgressLegacy,
+  computeChapterOverviews,
   computeMasteryDiagnostics,
   createInitialProgress,
   extractTopics,
@@ -107,22 +120,48 @@ test('migrates legacy UserProgress JSON without losing data', () => {
   assert.deepEqual(migrated.skippedQuestionIds, ['q-9']);
   assert.equal(migrated.topicStats.Git.rd, undefined); // legacy stays optional
 
-  // Phase-1 fields filled with safe defaults
+  // Phase-1 / v2 fields filled with safe defaults (no disabled neural buffers initialized)
   assert.deepEqual(migrated.conceptStats, {});
   assert.deepEqual(migrated.answerHistory, []);
   assert.equal(migrated.difficultyMode, 'adaptive');
   assert.equal(migrated.currentStreak, 0);
   assert.equal(migrated.bestStreak, 0);
-  assert.equal(migrated.neuralModel.version, 1);
-  assert.equal(migrated.neuralModel.inputDim, 14);
-  assert.equal(migrated.neuralModel.hiddenDim, 16);
-  assert.equal(migrated.neuralModel.w1.length, 16);
-  assert.equal(migrated.neuralModel.w1[0].length, 14);
-  assert.equal(migrated.neuralModel.samplesTrained, 0);
+  assert.equal(migrated.neuralModel, undefined);
 
   // Migration is idempotent through a JSON round-trip (localStorage behavior)
   const roundTripped = migrateUserProgress(JSON.parse(JSON.stringify(migrated)));
   assert.deepEqual(roundTripped, migrated);
+});
+
+test('migrateUserProgress preserves v2 EAP posterior, derives Elo/RD from EAP, and keeps diffusion timestamp', () => {
+  const prior = createEapPriorLogPost(eloToTheta(1350));
+  const expectedSummary = summarizeEapPosterior(prior);
+  const now = Date.now();
+  const v2State: Partial<UserProgress> = {
+    topicStats: {
+      Algorithms: {
+        // Deliberately inconsistent stored Elo/RD: v2 hydration must restore EAP-derived truth
+        elo: 900,
+        rd: 50,
+        answered: 8,
+        correct: 6,
+        lastAskedAt: 8,
+        eapLogPost: prior,
+        lastAnsweredTimestamp: now - 1000,
+        lastDiffusionAt: now - 500,
+      },
+    },
+    personalSpeedTau: 0.32,
+    engineStateVersion: 2,
+  };
+  const roundTripped = migrateUserProgress(JSON.parse(JSON.stringify(v2State)));
+  assert.deepEqual(roundTripped.topicStats.Algorithms.eapLogPost, prior);
+  assert.equal(roundTripped.topicStats.Algorithms.elo, expectedSummary.elo);
+  assert.equal(roundTripped.topicStats.Algorithms.rd, expectedSummary.eloSe);
+  assert.equal(roundTripped.topicStats.Algorithms.lastAnsweredTimestamp, now - 1000);
+  assert.equal(roundTripped.topicStats.Algorithms.lastDiffusionAt, now - 500);
+  assert.equal(roundTripped.personalSpeedTau, 0.32);
+  assert.equal(roundTripped.engineStateVersion, 2);
 });
 
 test('migrated progress keeps working with the engine', () => {
@@ -179,89 +218,129 @@ test('estimateExpectedTimeMs is bounded and scales with complexity', () => {
   assert.ok(complexMs <= 90000);
 });
 
-test('analyzeBehavior detects mastered_fluent', () => {
+test('analyzeBehavior detects mastered_fluent with outcome-independent validity weight 1', () => {
   const q = makeQuestion();
-  const analysis = analyzeBehavior(
-    q,
-    telemetryFor({ activeTimeMs: 9500, totalWallTimeMs: 9800, hoverCount: 4, hoverSwitches: 1, uniqueOptionsHovered: 2 }),
-    true,
-    10000
-  );
+  const tel = telemetryFor({
+    activeTimeMs: 9500,
+    totalWallTimeMs: 9800,
+    hoverCount: 4,
+    hoverSwitches: 1,
+    uniqueOptionsHovered: 2,
+  });
+  const analysis = analyzeBehavior(q, tel, true, 10000);
   assert.equal(analysis.state, 'mastered_fluent');
-  assert.equal(analysis.learningWeight, 1.1);
+  assert.equal(analysis.measurementWeight, 1);
+  assert.equal(analysis.learningWeight, 1);
+  assert.equal(analysis.interrupted, false);
   assert.ok(analysis.timeRatio > 0.9 && analysis.timeRatio < 1.0);
 });
 
-test('analyzeBehavior detects rushed_guess', () => {
+test('analyzeBehavior detects rushed_guess and excludes impossible spam clicks (<1200ms)', () => {
   const q = makeQuestion();
-  const analysis = analyzeBehavior(
-    q,
-    telemetryFor({ activeTimeMs: 900, totalWallTimeMs: 900, hoverCount: 1, selectionChanges: 0 }),
-    true,
-    10000
-  );
-  assert.equal(analysis.state, 'rushed_guess');
-  assert.ok(analysis.guessScore >= 0.65);
-  assert.equal(analysis.learningWeight, 0.35); // discounts lucky correct
+  const tel = telemetryFor({
+    activeTimeMs: 900,
+    totalWallTimeMs: 900,
+    hoverCount: 1,
+    selectionChanges: 0,
+  });
+  const correctAnalysis = analyzeBehavior(q, tel, true, 10000);
+  const wrongAnalysis = analyzeBehavior(q, tel, false, 10000);
+  assert.equal(correctAnalysis.state, 'rushed_guess');
+  assert.ok(correctAnalysis.guessScore >= 0.65);
+  assert.equal(correctAnalysis.measurementWeight, 0);
+  assert.equal(wrongAnalysis.measurementWeight, 0);
 });
 
-test('analyzeBehavior detects distracted_away', () => {
+test('analyzeBehavior detects prolonged in-tab idle as distracted_away, but tab blur alone does not penalize', () => {
   const q = makeQuestion();
-  const analysis = analyzeBehavior(
+  // Genuine prolonged in-tab inactivity with low hover -> distracted_away
+  const idleAnalysis = analyzeBehavior(
     q,
     telemetryFor({
       activeTimeMs: 8000,
       totalWallTimeMs: 30000,
-      tabBlurCount: 2,
+      tabBlurCount: 0,
       idleMs: 25000,
       hoverCount: 1,
     }),
     false,
     10000
   );
-  assert.equal(analysis.state, 'distracted_away');
-  assert.ok(analysis.distractionScore >= 0.6);
-  assert.equal(analysis.learningWeight, 0.35); // cushions unfair Elo drop
-});
+  assert.equal(idleAnalysis.state, 'distracted_away');
+  assert.ok(idleAnalysis.distractionScore >= 0.6);
 
-test('analyzeBehavior detects struggling_engaged', () => {
-  const q = makeQuestion();
-  const analysis = analyzeBehavior(
+  // Tab blur with normal active time (timer paused while hidden) -> interrupted only, NOT distracted
+  const blurOnlyAnalysis = analyzeBehavior(
     q,
     telemetryFor({
-      activeTimeMs: 16500,
-      totalWallTimeMs: 17000,
-      hoverCount: 8,
-      hoverSwitches: 3,
-      uniqueOptionsHovered: 3,
-      selectionChanges: 1,
-    }),
-    false,
-    10000
-  );
-  assert.equal(analysis.state, 'struggling_engaged');
-  assert.ok(analysis.struggleScore >= 0.55);
-  assert.equal(analysis.learningWeight, 1.15); // reinforces tough concepts
-});
-
-test('analyzeBehavior detects hesitant_uncertain', () => {
-  const q = makeQuestion();
-  const analysis = analyzeBehavior(
-    q,
-    telemetryFor({
-      activeTimeMs: 9000,
-      totalWallTimeMs: 9200,
-      hoverCount: 9,
-      hoverSwitches: 2,
-      uniqueOptionsHovered: 3,
-      selectionChanges: 3,
+      activeTimeMs: 9500,
+      totalWallTimeMs: 45000,
+      tabBlurCount: 2,
+      idleMs: 0,
+      hoverCount: 4,
+      hoverSwitches: 1,
+      uniqueOptionsHovered: 2,
     }),
     true,
     10000
   );
-  assert.equal(analysis.state, 'hesitant_uncertain');
-  assert.ok(analysis.hesitationScore >= 0.55);
-  assert.equal(analysis.learningWeight, 0.7);
+  assert.equal(blurOnlyAnalysis.interrupted, true);
+  assert.equal(blurOnlyAnalysis.state, 'mastered_fluent');
+  assert.equal(blurOnlyAnalysis.distractionScore, 0);
+  assert.equal(blurOnlyAnalysis.measurementWeight, 1);
+});
+
+test('analyzeBehavior detects struggling_engaged and hesitant_uncertain with outcome-independent weight', () => {
+  const q = makeQuestion();
+  const struggleTel = telemetryFor({
+    activeTimeMs: 16500,
+    totalWallTimeMs: 17000,
+    hoverCount: 8,
+    hoverSwitches: 3,
+    uniqueOptionsHovered: 3,
+    selectionChanges: 1,
+  });
+  const struggleWrong = analyzeBehavior(q, struggleTel, false, 10000);
+  const struggleRight = analyzeBehavior(q, struggleTel, true, 10000);
+  assert.equal(struggleWrong.state, 'struggling_engaged');
+  assert.ok(struggleWrong.struggleScore >= 0.55);
+  // Measurement validity is strictly independent of correctness
+  assert.equal(struggleWrong.measurementWeight, struggleRight.measurementWeight);
+  assert.equal(struggleWrong.measurementWeight, 1);
+
+  const hesitantTel = telemetryFor({
+    activeTimeMs: 9000,
+    totalWallTimeMs: 9200,
+    hoverCount: 9,
+    hoverSwitches: 2,
+    uniqueOptionsHovered: 3,
+    selectionChanges: 3,
+  });
+  const hesitantRight = analyzeBehavior(q, hesitantTel, true, 10000);
+  const hesitantWrong = analyzeBehavior(q, hesitantTel, false, 10000);
+  assert.equal(hesitantRight.state, 'hesitant_uncertain');
+  assert.ok(hesitantRight.hesitationScore >= 0.55);
+  assert.equal(hesitantRight.measurementWeight, hesitantWrong.measurementWeight);
+});
+
+test('computeMeasurementWeight enforces discrete v2 policy {0, 0.25, 1} independent of correctness', () => {
+  assert.equal(MIN_VALID_RESPONSE_MS, 1200);
+  assert.equal(isInvalidSubmission(MIN_VALID_RESPONSE_MS - 1), true);
+  assert.equal(isInvalidSubmission(MIN_VALID_RESPONSE_MS), false);
+  assert.equal(isInvalidSubmission(8000, true), true);
+
+  assert.equal(computeMeasurementWeight({ activeTimeMs: 8000 }), 1);
+  assert.equal(computeMeasurementWeight({ activeTimeMs: 8000, hintUsed: true }), 0.25);
+  assert.equal(
+    computeMeasurementWeight({ activeTimeMs: 8000, deliveryMode: 'retry_twin' }),
+    0
+  );
+  assert.equal(
+    computeMeasurementWeight({ activeTimeMs: 8000, deliveryMode: 'retry_shuffled' }),
+    0
+  );
+  assert.equal(computeMeasurementWeight({ activeTimeMs: 900 }), 0);
+  assert.equal(computeMeasurementWeight({ activeTimeMs: 8000, invalidSubmission: true }), 0);
 });
 
 test('analyzeBehavior never produces NaN or out-of-range scores', () => {
@@ -287,68 +366,88 @@ test('analyzeBehavior never produces NaN or out-of-range scores', () => {
     assert.ok(Number.isFinite(score) && score >= 0 && score <= 1, `bad score ${score}`);
   }
   assert.ok(Number.isFinite(analysis.timeRatio));
-  assert.ok(analysis.learningWeight >= 0.25 && analysis.learningWeight <= 1.25);
+  assert.equal(analysis.measurementWeight, 0);
+  assert.equal(analysis.learningWeight, 0);
 });
 
-test('distracted_away cushions the Elo penalty vs fluent wrong answer', () => {
-  const q = makeQuestion({ elo: 1300 });
-  const progress = createInitialProgress(['Topic A']);
-  const rendered = shuffleQuestionForRender(q, 'adaptive', null);
-  const wrong = [wrongIndexOf(rendered)];
-
-  const distractedTel = telemetryFor({
-    activeTimeMs: 7000,
-    totalWallTimeMs: 40000,
-    tabBlurCount: 2,
-    idleMs: 30000,
-    hoverCount: 1,
-  });
-  const fluentTel = telemetryFor({
-    activeTimeMs: 12000,
-    totalWallTimeMs: 12500,
-    hoverCount: 5,
-    hoverSwitches: 1,
-    uniqueOptionsHovered: 2,
-  });
-
-  const distracted = applyAnswerToProgress(progress, rendered, wrong, distractedTel);
-  const fluent = applyAnswerToProgress(progress, rendered, wrong, fluentTel);
-
-  assert.equal(distracted.feedback.behavior?.state, 'distracted_away');
-  assert.equal(fluent.feedback.behavior?.state, 'mastered_fluent');
-  // Both wrong: distracted student loses far less Elo than an engaged one
-  assert.ok(
-    distracted.feedback.eloDelta > fluent.feedback.eloDelta,
-    `expected ${distracted.feedback.eloDelta} > ${fluent.feedback.eloDelta}`
-  );
-  assert.ok(fluent.feedback.eloDelta < -10, 'engaged wrong answer should hurt');
-});
-
-test('rushed_guess discounts a lucky correct gain', () => {
+test('canonical Bayesian EAP derives Topic Elo, blocks spam clicks, and excludes immediate retries', () => {
   const q = makeQuestion({ elo: 1300 });
   const progress = createInitialProgress(['Topic A']);
   const rendered = shuffleQuestionForRender(q, 'adaptive', null);
   const correct = [...rendered.correctIndices];
 
-  const rushed = applyAnswerToProgress(
+  // 1) Spam click (< 1200 ms) gets weight 0 -> topic EAP & displayed Elo unchanged
+  const spam = applyAnswerToProgress(
     progress,
     rendered,
     correct,
     telemetryFor({ activeTimeMs: 800, totalWallTimeMs: 800, hoverCount: 1, selectionChanges: 0 })
   );
-  const fluent = applyAnswerToProgress(
+  assert.equal(spam.feedback.behavior?.state, 'rushed_guess');
+  assert.equal(spam.feedback.eloDelta, 0);
+  assert.deepEqual(
+    spam.nextProgress.topicStats['Topic A'].eapLogPost,
+    progress.topicStats['Topic A'].eapLogPost
+  );
+
+  // 2) Clean independent answer updates EAP and derives topic Elo + RD directly from EAP
+  const clean = applyAnswerToProgress(
     progress,
     rendered,
     correct,
     telemetryFor({ activeTimeMs: 13000, totalWallTimeMs: 13200, hoverCount: 5, hoverSwitches: 1, uniqueOptionsHovered: 2 })
   );
+  assert.equal(clean.feedback.behavior?.state, 'mastered_fluent');
+  assert.ok(clean.feedback.eloDelta > 0);
+  const eapSummary = summarizeEapPosterior(clean.nextProgress.topicStats['Topic A'].eapLogPost);
+  assert.equal(clean.nextProgress.topicStats['Topic A'].elo, eapSummary.elo);
+  assert.equal(clean.nextProgress.topicStats['Topic A'].rd, eapSummary.eloSe);
 
-  assert.equal(rushed.feedback.behavior?.state, 'rushed_guess');
-  assert.equal(fluent.feedback.behavior?.state, 'mastered_fluent');
-  assert.ok(
-    rushed.feedback.eloDelta < fluent.feedback.eloDelta,
-    `expected ${rushed.feedback.eloDelta} < ${fluent.feedback.eloDelta}`
+  // 3) Immediate retry twin gets measurementWeight 0 -> does not inflate topic EAP
+  const retryRendered = shuffleQuestionForRender(q, 'retry_twin', 'r-1');
+  const afterRetry = applyAnswerToProgress(
+    clean.nextProgress,
+    retryRendered,
+    retryRendered.correctIndices,
+    telemetryFor({ activeTimeMs: 10000, hoverCount: 4, hoverSwitches: 1, uniqueOptionsHovered: 2 })
   );
+  assert.equal(afterRetry.feedback.eloDelta, 0);
+  assert.deepEqual(
+    afterRetry.nextProgress.topicStats['Topic A'].eapLogPost,
+    clean.nextProgress.topicStats['Topic A'].eapLogPost
+  );
+});
+
+test('frozen PredictionSnapshot stays immutable across submission and is stored verbatim in history', () => {
+  const pool = [makeQuestion({ id: 'frz-1', conceptId: 'c-frz', elo: 1250 })];
+  const progress = createInitialProgress(['Topic A']);
+  const rendered = selectNextQuestion(pool, progress, null, 'adaptive');
+  assert.ok(rendered?.prediction);
+  assert.equal(rendered.prediction.modelKind, 'irt-v2');
+  assert.equal(rendered.prediction.modelVersion, 2);
+  assert.equal(rendered.prediction.forecastOrigin, 'selection');
+  assert.equal(Object.isFrozen(rendered.prediction), true);
+
+  // Even if topic state mutates artificially before submission, the frozen snapshot wins
+  const mutatedProgress: UserProgress = {
+    ...progress,
+    topicStats: {
+      'Topic A': {
+        ...progress.topicStats['Topic A'],
+        eapLogPost: createEapPriorLogPost(eloToTheta(1800)),
+        elo: 1800,
+      },
+    },
+  };
+  const { nextProgress, feedback } = applyAnswerToProgress(
+    mutatedProgress,
+    rendered,
+    rendered.correctIndices
+  );
+  assert.equal(feedback.predictedProb, rendered.prediction.predictedProb);
+  assert.deepEqual(nextProgress.answerHistory[0].prediction, rendered.prediction);
+  assert.equal(Object.isFrozen(nextProgress.answerHistory[0].prediction), true);
+  assert.equal(nextProgress.answerHistory[0].predictedProb, rendered.prediction.predictedProb);
 });
 
 test('legacy 3-arg applyAnswerToProgress keeps working (backward compat)', () => {
@@ -368,163 +467,6 @@ test('legacy 3-arg applyAnswerToProgress keeps working (backward compat)', () =>
   ]);
   assert.equal(legacyResult.feedback.isCorrect, true);
   assert.equal(legacyResult.feedback.behavior, undefined);
-});
-
-// ---------------------------------------------------------------------------
-// 3. Neural predictor
-// ---------------------------------------------------------------------------
-
-test('neural model creation is deterministic for a fixed seed', () => {
-  const a = createRandomNeuralModel(7);
-  const b = createRandomNeuralModel(7);
-  assert.deepEqual(a, b);
-  const input: NeuralFeatureInput = {
-    topicElo: 1100,
-    conceptElo: 1050,
-    questionElo: 1200,
-    effectiveElo: 1080,
-    topicRd: 180,
-    conceptRd: 200,
-    conceptRetrievability: 0.8,
-    isMultiSelect: false,
-    hasCode: true,
-    questionComplexity: 0.4,
-    recentAccuracyEma: 0.6,
-    currentStreak: 2,
-    recentFatigueEma: 0.1,
-    topicAge: 12,
-  };
-  const pa = predictQuestionOutcome(a, input);
-  const pb = predictQuestionOutcome(b, input);
-  assert.equal(pa.prob, pb.prob);
-  assert.equal(pa.timeMultiplier, pb.timeMultiplier);
-  assert.deepEqual(pa.features, pb.features);
-});
-
-test('cold-start model stays calibrated near the IRT prior', () => {
-  const model = createRandomNeuralModel();
-  const input: NeuralFeatureInput = {
-    topicElo: 1000,
-    conceptElo: 1000,
-    questionElo: 1200,
-    effectiveElo: 1000,
-    topicRd: 220,
-    conceptRd: 220,
-    conceptRetrievability: 1,
-    isMultiSelect: false,
-    hasCode: false,
-    questionComplexity: 0.3,
-    recentAccuracyEma: 0.5,
-    currentStreak: 0,
-    recentFatigueEma: 0,
-    topicAge: 0,
-  };
-  const pred = predictQuestionOutcome(model, input);
-  const irt = computeIrtPriorProb(1000, 1200, false);
-  assert.ok(Math.abs(pred.neuralDeltaLogit) < 0.6, `delta too large at cold start`);
-  assert.ok(Math.abs(pred.prob - irt) < 0.12);
-});
-
-test('extractFeatures returns exactly 14 finite features clamped to [-3, 3] even for extreme input', () => {
-  const insane: NeuralFeatureInput = {
-    topicElo: Number.POSITIVE_INFINITY,
-    conceptElo: Number.NaN,
-    questionElo: -1e12,
-    effectiveElo: 1e12,
-    topicRd: -5000,
-    conceptRd: 99999,
-    conceptRetrievability: 42,
-    isMultiSelect: true,
-    hasCode: true,
-    questionComplexity: -3,
-    recentAccuracyEma: 5,
-    currentStreak: -999,
-    recentFatigueEma: -2,
-    topicAge: -10,
-  };
-  const features = extractFeatures(insane);
-  assert.equal(features.length, 14);
-  for (const f of features) {
-    assert.ok(Number.isFinite(f), `non-finite feature: ${f}`);
-    assert.ok(f >= -3 && f <= 3, `out of range: ${f}`);
-  }
-  const pred = predictQuestionOutcome(createRandomNeuralModel(3), insane);
-  assert.ok(Number.isFinite(pred.prob) && pred.prob > 0 && pred.prob < 1);
-  assert.ok(pred.timeMultiplier >= 0.5 && pred.timeMultiplier <= 2.0);
-  assert.ok(pred.neuralDeltaLogit >= -2.2 && pred.neuralDeltaLogit <= 2.2);
-});
-
-test('IRT prior respects 3PL guessing floors', () => {
-  const single = computeIrtPriorProb(1000, 1000, false);
-  const multi = computeIrtPriorProb(1000, 1000, true);
-  assert.ok(Math.abs(single - 0.625) < 1e-9); // 0.25 + 0.75*0.5
-  assert.ok(Math.abs(multi - 0.5335) < 1e-9); // 0.067 + 0.933*0.5
-  assert.ok(computeIrtPriorProb(1000, 3000, false) >= 0.03);
-  assert.ok(computeIrtPriorProb(3000, 1000, false) <= 0.98);
-});
-
-test('online training reduces log-loss and Brier vs the static IRT prior on a synthetic pattern', () => {
-  // Synthetic pattern: student ALWAYS passes code questions and ALWAYS misses
-  // multi-select questions at equal Elo. A static IRT prior cannot see this.
-  const base: NeuralFeatureInput = {
-    topicElo: 1200,
-    conceptElo: 1200,
-    questionElo: 1200,
-    effectiveElo: 1200,
-    topicRd: 120,
-    conceptRd: 120,
-    conceptRetrievability: 0.9,
-    isMultiSelect: false,
-    hasCode: true,
-    questionComplexity: 0.4,
-    recentAccuracyEma: 0.5,
-    currentStreak: 0,
-    recentFatigueEma: 0,
-    topicAge: 10,
-  };
-  const codeInput = { ...base, isMultiSelect: false, hasCode: true };
-  const multiInput = { ...base, isMultiSelect: true, hasCode: false };
-
-  let model = createRandomNeuralModel(11);
-  let irtSumBrier = 0;
-  let irtSumLogLoss = 0;
-  const samples = 400;
-
-  for (let i = 0; i < samples / 2; i++) {
-    for (const [input, y] of [
-      [codeInput, true],
-      [multiInput, false],
-    ] as Array<[NeuralFeatureInput, boolean]>) {
-      const pIrt = computeIrtPriorProb(input.effectiveElo, input.questionElo, input.isMultiSelect);
-      irtSumBrier += (pIrt - (y ? 1 : 0)) ** 2;
-      irtSumLogLoss += -(y ? Math.log(pIrt) : Math.log(1 - pIrt));
-      model = trainNeuralModelStep(model, input, y, 1.0, 1.0);
-    }
-  }
-
-  assert.equal(model.samplesTrained, samples);
-  const neuralBrier = model.sumBrier / samples;
-  const neuralLogLoss = model.sumLogLoss / samples;
-  const irtBrier = irtSumBrier / samples;
-  const irtLogLoss = irtSumLogLoss / samples;
-
-  assert.ok(neuralBrier < irtBrier, `neural brier ${neuralBrier} !< irt ${irtBrier}`);
-  assert.ok(
-    neuralLogLoss < irtLogLoss,
-    `neural log-loss ${neuralLogLoss} !< irt ${irtLogLoss}`
-  );
-
-  // And the learned pattern actually diverges the right way
-  const codePred = predictQuestionOutcome(model, codeInput);
-  const multiPred = predictQuestionOutcome(model, multiInput);
-  assert.ok(codePred.prob > 0.7, `code prob ${codePred.prob} should be high`);
-  assert.ok(multiPred.prob < 0.3, `multi-select prob ${multiPred.prob} should be low`);
-
-  // Training is a pure function: same inputs -> same outputs, immutability kept
-  const frozen = createRandomNeuralModel(11);
-  const snapshot = JSON.parse(JSON.stringify(frozen));
-  trainNeuralModelStep(frozen, codeInput, true, 1.0, 1.0);
-  assert.deepEqual(frozen, JSON.parse(JSON.stringify(snapshot)));
 });
 
 // ---------------------------------------------------------------------------
@@ -608,33 +550,19 @@ test('difficulty modes steer question difficulty appropriately', () => {
   assert.ok(adaptiveMean < hardMean, `adaptive ${adaptiveMean} !< hard ${hardMean}`);
 });
 
-test('adaptive mode targets the ZPD (predicted prob closest to 0.72)', () => {
+test('adaptive mode targets the ZPD (canonical Bayesian predicted prob closest to 0.72)', () => {
   const pool = makeDifficultyPool();
   const progress = progressWithTopicElo(1400);
   const rendered = selectNextQuestion(pool, progress, null, 'adaptive');
   assert.ok(rendered?.predictedProb !== undefined);
-  // The delivered question's own predicted prob should be the closest to 0.72
-  // among all pool questions under identical stats
-  const model = progress.neuralModel;
+  assert.equal(rendered.prediction?.modelKind, 'irt-v2');
+  // The delivered question's canonical Bayesian posterior predictive probability
+  // should be the closest to 0.72 among all pool questions under identical stats
+  const priorAt1400 = createEapPriorLogPost(eloToTheta(1400));
   let closestDist = Infinity;
   for (const q of pool) {
-    const pred = predictQuestionOutcome(model, {
-      topicElo: 1400,
-      conceptElo: 1400, // unseen concept falls back to topic elo in the engine
-      questionElo: q.elo,
-      effectiveElo: 1400,
-      topicRd: 220,
-      conceptRd: 220,
-      conceptRetrievability: 1,
-      isMultiSelect: q.isMultiSelect,
-      hasCode: q.codeSnippet !== null,
-      questionComplexity: computeQuestionComplexity(q),
-      recentAccuracyEma: 0.5,
-      currentStreak: 0,
-      recentFatigueEma: 0,
-      topicAge: 10,
-    });
-    const d = Math.abs(pred.prob - 0.72);
+    const p = posteriorPredictiveProb(priorAt1400, q.elo, q.isMultiSelect);
+    const d = Math.abs(p - 0.72);
     if (d < closestDist) closestDist = d;
   }
   const deliveredDist = Math.abs((rendered.predictedProb as number) - 0.72);
@@ -775,10 +703,9 @@ test('answerHistory caps at 500 entries with accurate telemetry & predictions', 
   // Streaks tracked
   assert.equal(progress.currentStreak, 520);
   assert.equal(progress.bestStreak, 520);
-  // Neural model actually trained on every answer
-  assert.equal(progress.neuralModel.samplesTrained, 520);
-  assert.ok(progress.neuralModel.step === 520);
-  assert.ok(progress.neuralModel.sumBrier > 0);
+  // Production v2 runs purely on Bayesian 3PL-IRT without initializing neural weights
+  assert.equal(progress.neuralModel, undefined);
+  assert.equal(progress.engineStateVersion, 2);
 });
 
 test('legacy selection export still works and differs structurally from hybrid', () => {
@@ -895,206 +822,10 @@ test('mapBehaviorToFsrsRating maps behavior + hints to the FSRS scale', () => {
   assert.equal(mapBehaviorToFsrsRating(true, 'distracted_away', 0.5), 3);
 });
 
-// ---------------------------------------------------------------------------
-// 6. Pretrained real-human weights + zero-shot intelligence
-// ---------------------------------------------------------------------------
-
-test('pretrained model loads real ASSISTments weights and predicts instantly from Q1', () => {
-  const model = createInitialNeuralModel();
-  assert.equal(model.pretrainedSource, 'assistments-2009-real');
-  assert.equal(model.driftGate, 1.0);
-  assert.deepEqual(model.replayBuffer, []);
-  assert.equal(model.w1.length, 16);
-  assert.equal(model.w1[0].length, 14);
-  assert.equal(model.w2.length, 2);
-  assert.equal(model.samplesTrained, 0);
-
-  // Instant zero-shot intelligence: the residual is fully active from Q1
-  const input: NeuralFeatureInput = {
-    topicElo: 1000,
-    conceptElo: 1000,
-    questionElo: 1200,
-    effectiveElo: 1000,
-    topicRd: 220,
-    conceptRd: 220,
-    conceptRetrievability: 1,
-    isMultiSelect: false,
-    hasCode: false,
-    questionComplexity: 0.3,
-    recentAccuracyEma: 0.5,
-    currentStreak: 0,
-    recentFatigueEma: 0,
-    topicAge: 0,
-  };
-  const pred = predictQuestionOutcome(model, input);
-  const irt = computeIrtPriorProb(1000, 1200, false);
-  // Warmup = 1.0 on the very first question: the pretrained residual must
-  // actually contribute (unlike a cold start which sits exactly on the IRT
-  // prior), while staying finite and well-calibrated.
-  assert.ok(Math.abs(pred.neuralDeltaLogit) > 1e-6, 'pretrained residual should be active at Q1');
-  assert.ok(Math.abs(pred.neuralDeltaLogit) <= 2.2);
-  assert.ok(pred.prob > 0.001 && pred.prob < 0.999);
-  assert.ok(Number.isFinite(pred.timeMultiplier));
-
-  // Deterministic deep-copy semantics of the reset
-  const reset = resetNeuralModelToHumanPrior();
-  assert.deepEqual(reset, createInitialNeuralModel());
-  const trained = trainNeuralModelStep(model, input, true, 1.0, 1.0);
-  assert.notDeepEqual(reset, trained);
-  assert.deepEqual(resetNeuralModelToHumanPrior().replayBuffer, []);
-});
-
-test('pretrained model stays calibrated across a wide Elo sweep', () => {
-  const model = createInitialNeuralModel();
-  for (const qElo of [800, 1000, 1200, 1400, 1600]) {
-    const pred = predictQuestionOutcome(model, {
-      topicElo: 1100,
-      conceptElo: 1100,
-      questionElo: qElo,
-      effectiveElo: 1100,
-      topicRd: 220,
-      conceptRd: 220,
-      conceptRetrievability: 1,
-      isMultiSelect: false,
-      hasCode: false,
-      questionComplexity: 0.3,
-      recentAccuracyEma: 0.5,
-      currentStreak: 0,
-      recentFatigueEma: 0,
-      topicAge: 0,
-    });
-    assert.ok(Number.isFinite(pred.prob) && pred.prob > 0 && pred.prob < 1);
-    // Harder questions must never be predicted easier than trivial ones
-    if (qElo <= 1000) assert.ok(pred.prob > 0.5);
-  }
-});
+// (Legacy neural research tests live in tests/neuralLegacy.test.ts)
 
 // ---------------------------------------------------------------------------
-// 7. Mini-batch replay buffer + LR decay
-// ---------------------------------------------------------------------------
-
-function replayTestInput(offset: number): NeuralFeatureInput {
-  return {
-    topicElo: 1000 + offset,
-    conceptElo: 980 + (offset % 7) * 10,
-    questionElo: 1150 + (offset % 5) * 25,
-    effectiveElo: 1020 + (offset % 11) * 5,
-    topicRd: 200,
-    conceptRd: 180,
-    conceptRetrievability: 0.8,
-    isMultiSelect: offset % 4 === 0,
-    hasCode: offset % 3 === 0,
-    questionComplexity: 0.3 + (offset % 6) * 0.1,
-    recentAccuracyEma: 0.5,
-    currentStreak: offset % 9,
-    recentFatigueEma: 0.1,
-    topicAge: offset,
-  };
-}
-
-test('replay buffer caps at 32 samples with valid ReplaySample shape', () => {
-  let model = createRandomNeuralModel(5);
-  for (let i = 0; i < 50; i++) {
-    model = trainNeuralModelStep(model, replayTestInput(i), i % 2 === 0, 1.0, 1.0);
-  }
-  assert.equal(model.samplesTrained, 50);
-  const buffer = model.replayBuffer;
-  assert.ok(buffer);
-  assert.equal(buffer.length, 32, 'buffer must cap at 32');
-  // Newest sample is last, with the exact ReplaySample contract
-  const last = buffer[buffer.length - 1];
-  assert.equal(last.x.length, 14);
-  assert.equal(last.y, 0); // final step i = 49 -> odd -> incorrect
-  for (const sample of buffer) {
-    assert.equal(sample.x.length, 14);
-    assert.ok(sample.irtPriorProb > 0 && sample.irtPriorProb < 1);
-    assert.ok(sample.y === 0 || sample.y === 1);
-    assert.ok(sample.sampleWeight >= 0 && sample.sampleWeight <= 2);
-    assert.equal(typeof sample.trainTimeHead, 'boolean');
-  }
-});
-
-test('online AdamW LR decays over steps (inverse-sqrt schedule)', () => {
-  const rand = (() => {
-    let a = 12345;
-    return () => {
-      a = (a * 1103515245 + 12345) & 0x7fffffff;
-      return a / 0x7fffffff;
-    };
-  })();
-  let model = createRandomNeuralModel(77);
-  const totalSteps = 160;
-  const deltas: number[] = [];
-  let prevW2 = model.w2[0][0];
-  for (let t = 0; t < totalSteps; t++) {
-    const input = replayTestInput(Math.floor(rand() * 1000));
-    model = trainNeuralModelStep(model, input, rand() < 0.6, 1.0, 1.0);
-    deltas.push(Math.abs(model.w2[0][0] - prevW2));
-    prevW2 = model.w2[0][0];
-  }
-  const early = deltas.slice(0, 10).reduce((a, b) => a + b, 0) / 10;
-  const late = deltas.slice(-10).reduce((a, b) => a + b, 0) / 10;
-  // lr(early) ~ 0.006/sqrt(1+t/80) is ~1.4x lr(late): per-step deltas must shrink
-  assert.ok(late < early, `expected decayed LR: early=${early}, late=${late}`);
-  assert.ok(late < early * 0.92, `decay too weak: early=${early}, late=${late}`);
-});
-
-// ---------------------------------------------------------------------------
-// 8. Adversarial drift-guard test
-// ---------------------------------------------------------------------------
-
-test('adversarial inverted outcomes drive driftGate below 0.8 (self-healing guard)', () => {
-  // Start from the pretrained human prior (warmup = 1.0 instantly) and feed
-  // 30 outcomes deliberately INVERTED from the model's own prediction, so the
-  // neural residual is continuously anti-calibrated vs. reality.
-  let model = createInitialNeuralModel();
-  const rand = (() => {
-    let a = 987654321;
-    return () => {
-      a = (a * 1103515245 + 12345) & 0x7fffffff;
-      return a / 0x7fffffff;
-    };
-  })();
-
-  for (let i = 0; i < 30; i++) {
-    const input = replayTestInput(Math.floor(rand() * 500));
-    const pred = predictQuestionOutcome(model, input);
-    // Invert the model's own expectation every single step
-    const adversarialIsCorrect = pred.prob < 0.5;
-    model = trainNeuralModelStep(model, input, adversarialIsCorrect, 1.0, 1.0);
-  }
-
-  const gate = model.driftGate ?? 1.0;
-  assert.ok(gate < 0.8, `driftGate should have dropped below 0.8, got ${gate}`);
-  assert.ok(gate >= 0.15, `driftGate must respect the 0.15 floor, got ${gate}`);
-  // The honest IRT A/B tracking must have been accumulated too
-  assert.ok((model.sumIrtBrier ?? 0) > 0);
-  assert.equal(model.replayBuffer?.length, 30);
-});
-
-test('well-calibrated stream keeps driftGate healthy (no false positives)', () => {
-  // A pretrained model fed data consistent with the IRT prior should NOT
-  // trigger the guard (gate stays high).
-  let model = createInitialNeuralModel();
-  const rand = (() => {
-    let a = 555444333;
-    return () => {
-      a = (a * 1103515245 + 12345) & 0x7fffffff;
-      return a / 0x7fffffff;
-    };
-  })();
-  for (let i = 0; i < 40; i++) {
-    const input = replayTestInput(Math.floor(rand() * 500));
-    const pred = predictQuestionOutcome(model, input);
-    // Sample outcomes from the model's own (pretrained, calibrated) belief
-    const isCorrect = rand() < pred.prob;
-    model = trainNeuralModelStep(model, input, isCorrect, 1.0, 1.0);
-  }
-  assert.ok((model.driftGate ?? 1.0) >= 0.8, `gate should stay healthy, got ${model.driftGate}`);
-});
-
-// ---------------------------------------------------------------------------
-// 9. poolParser hint/optionExplanations + shuffle remap
+// 6. poolParser hint/optionExplanations + shuffle remap
 // ---------------------------------------------------------------------------
 
 test('poolParser parses optional hint & optionExplanations (and forgives bad input)', () => {
@@ -1179,74 +910,1227 @@ test('shuffleQuestionForRender remaps optionExplanations in the exact option ord
 });
 
 // ---------------------------------------------------------------------------
-// 10. Storage migration of Phase-2 neural model fields
+// 7. Storage migration strips disabled legacy neural buffers cleanly
 // ---------------------------------------------------------------------------
 
-test('legacy trained neural model migrates: weights kept, Phase-2 defaults filled', () => {
-  // A structurally valid Phase-1 model WITHOUT any Phase-2 fields
-  const legacyModel = {
-    version: 1,
-    inputDim: 14,
-    hiddenDim: 16,
-    w1: Array.from({ length: 16 }, () => new Array(14).fill(0.01)),
-    b1: new Array(16).fill(0),
-    w2: [new Array(16).fill(0.02), new Array(16).fill(0.03)],
-    b2: [0, 0],
-    m: [
-      Array.from({ length: 16 }, () => new Array(14).fill(0)),
-      [new Array(16).fill(0)],
-      [new Array(16).fill(0), new Array(16).fill(0)],
-      [[0, 0]],
-    ],
-    v: [
-      Array.from({ length: 16 }, () => new Array(14).fill(0)),
-      [new Array(16).fill(0)],
-      [new Array(16).fill(0), new Array(16).fill(0)],
-      [[0, 0]],
-    ],
-    step: 42,
-    samplesTrained: 42,
-    sumBrier: 7.5,
-    sumLogLoss: 9.25,
-    correctPredictions: 20,
-    recentAccuracyEma: 0.6,
-    recentFatigueEma: 0.1,
-    currentStreak: 3,
+test('legacy progress with real neuralModel fixture discards neural buffers & v1 posterior while preserving history', () => {
+  const legacyTimestamp = Date.now() - 10 * 86_400_000;
+  const legacyV1Posterior = createEapPriorLogPost(eloToTheta(1120));
+  const legacyHistoryEntry = {
+    id: 'ans-legacy-1',
+    timestamp: legacyTimestamp,
+    questionNumber: 4,
+    questionId: 'q-1',
+    conceptId: 'concept-1',
+    topic: 'Topic A',
+    questionText: 'Old question?',
+    codeSnippet: null,
+    options: ['A', 'B', 'C', 'D'] as [string, string, string, string],
+    selectedIndices: [0],
+    correctIndices: [0],
+    explanation: 'Old explanation.',
+    questionElo: 1100,
+    difficultyTier: 'medium' as const,
+    isCorrect: true,
+    predictedProb: 0.78,
+    eloDelta: 12,
+    behavior: {
+      state: 'mastered_fluent' as const,
+      confidence: 0.9,
+      expectedTimeMs: 10000,
+      timeRatio: 0.9,
+      distractionScore: 0,
+      struggleScore: 0,
+      hesitationScore: 0,
+      guessScore: 0,
+      learningWeight: 1,
+      summaryKey: 'mastered_fluent' as const,
+    },
+    telemetry: createDefaultTelemetry(9000),
+    deliveryMode: 'adaptive' as const,
   };
 
-  const migrated = migrateUserProgress({
-    topicStats: {},
-    neuralModel: legacyModel,
-  });
+  const legacyPayload = {
+    topicStats: {
+      'Topic A': {
+        elo: 1120,
+        answered: 4,
+        correct: 3,
+        lastAskedAt: 4,
+        eapLogPost: legacyV1Posterior,
+        lastAnsweredTimestamp: legacyTimestamp,
+      },
+      'Topic B': {
+        elo: 1250,
+        answered: 5,
+        correct: 4,
+        lastAskedAt: 5,
+        eapLogPost: createEapPriorLogPost(eloToTheta(1250)),
+        lastAnsweredTimestamp: legacyTimestamp,
+      },
+    },
+    answerHistory: [legacyHistoryEntry],
+    questionNumber: 6,
+    neuralModel: {
+      version: 1,
+      weights: { W1: [[0.1, -0.2]], b1: [0.05], W2: [0.3], b2: 0.01 },
+      adamM: { W1: [[0, 0]], b1: [0], W2: [0], b2: 0 },
+      adamV: { W1: [[0, 0]], b1: [0], W2: [0], b2: 0 },
+      trainingSteps: 42,
+      replayBuffer: [{ x: [0.1], y: 1, irtPriorProb: 0.6 }],
+    },
+  } as unknown as Partial<UserProgress>;
 
-  const nm = migrated.neuralModel;
-  // Trained weights & counters preserved exactly
-  assert.equal(nm.step, 42);
-  assert.equal(nm.samplesTrained, 42);
-  assert.equal(nm.w1[0][0], 0.01);
-  assert.equal(nm.w2[0][0], 0.02);
-  assert.equal(nm.sumBrier, 7.5);
-  // Phase-2 fields cleanly defaulted (legacy online-trained => random-init)
-  assert.equal(nm.pretrainedSource, 'random-init');
-  assert.deepEqual(nm.replayBuffer, []);
-  assert.equal(nm.sumIrtBrier, 0);
-  assert.equal(nm.sumIrtLogLoss, 0);
-  assert.equal(nm.recentNeuralBrierEma, 0.22);
-  assert.equal(nm.recentIrtBrierEma, 0.22);
-  assert.equal(nm.driftGate, 1.0);
+  const migrated = migrateUserProgress(legacyPayload);
+
+  // Disabled neural buffers & incompatible v1 posteriors are discarded
+  assert.equal(migrated.neuralModel, undefined);
+  assert.equal(migrated.topicStats['Topic A'].eapLogPost, undefined);
+  assert.equal(migrated.topicStats['Topic B'].eapLogPost, undefined);
+  // Historical data & diffusion anchor seeded from lastAnsweredTimestamp survive
+  assert.equal(migrated.topicStats['Topic A'].elo, 1120);
+  assert.equal(migrated.topicStats['Topic A'].lastDiffusionAt, legacyTimestamp);
+  assert.equal(migrated.answerHistory.length, 1);
+  assert.equal(migrated.answerHistory[0].id, 'ans-legacy-1');
+  // Legacy state is NOT falsely stamped as v2 before full migration
+  assert.equal(migrated.engineStateVersion, undefined);
 
   // Migration stays idempotent through a JSON round-trip
   const roundTripped = migrateUserProgress(JSON.parse(JSON.stringify(migrated)));
   assert.deepEqual(roundTripped, migrated);
 
-  // And the migrated model keeps working with the engine
+  // Answering a question on Topic A works seamlessly without falsely promoting the whole state to v2
   const q = makeQuestion();
-  const progress = { ...migrated, topicStats: { 'Topic A': { elo: 1000, answered: 0, correct: 0, lastAskedAt: 0 } } };
   const rendered = shuffleQuestionForRender(q, 'adaptive', null);
-  const { nextProgress, feedback } = applyAnswerToProgress(progress, rendered, [
+  const { nextProgress, feedback } = applyAnswerToProgress(migrated, rendered, [
     ...rendered.correctIndices,
   ]);
   assert.equal(feedback.isCorrect, true);
-  assert.equal(nextProgress.neuralModel.samplesTrained, 43);
-  assert.equal(nextProgress.neuralModel.replayBuffer?.length, 1);
+  assert.equal(nextProgress.engineStateVersion, undefined);
+  assert.equal(nextProgress.topicStats['Topic A'].eapLogPost?.length, 41);
+  assert.equal(nextProgress.topicStats['Topic A'].eapModelVersion, 2);
+  assert.equal(nextProgress.topicStats['Topic B'].eapLogPost, undefined);
+
+  // Critical reload check (Astra Step 2.1 §2): newly computed canonical v2 posterior on Topic A
+  // MUST survive save -> reload even before whole-state Step 6 migration, while Topic B remains legacy
+  const reloaded = migrateUserProgress(JSON.parse(JSON.stringify(nextProgress)));
+  assert.deepEqual(
+    reloaded.topicStats['Topic A'].eapLogPost,
+    nextProgress.topicStats['Topic A'].eapLogPost
+  );
+  assert.equal(reloaded.topicStats['Topic A'].eapModelVersion, 2);
+  assert.equal(reloaded.topicStats['Topic B'].eapLogPost, undefined);
+  assert.equal(reloaded.topicStats['Topic B'].eapModelVersion, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// 8. Step 2.1 corrective patch regression suite (Astra review §11)
+// ---------------------------------------------------------------------------
+
+function makeHistoryStub(overrides: Partial<AnswerHistoryEntry> = {}): AnswerHistoryEntry {
+  return {
+    id: `ans-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: Date.now(),
+    questionNumber: 1,
+    questionId: 'q-1',
+    conceptId: 'concept-1',
+    topic: 'Topic A',
+    questionText: 'Q?',
+    codeSnippet: null,
+    options: ['A', 'B', 'C', 'D'],
+    selectedIndices: [0],
+    correctIndices: [0],
+    explanation: 'E.',
+    questionElo: 1200,
+    difficultyTier: 'medium',
+    isCorrect: true,
+    predictedProb: 0.72,
+    prediction: Object.freeze({
+      modelVersion: 2,
+      modelKind: 'irt-v2' as const,
+      forecastOrigin: 'selection' as const,
+      predictedAtMs: Date.now(),
+      predictedProb: 0.72,
+      guessingFloor: 0.25,
+    }),
+    eloDelta: 8,
+    behavior: {
+      state: 'mastered_fluent',
+      confidence: 0.9,
+      expectedTimeMs: 10000,
+      timeRatio: 1.0,
+      distractionScore: 0,
+      struggleScore: 0,
+      hesitationScore: 0,
+      guessScore: 0,
+      measurementWeight: 1,
+      learningWeight: 1,
+      summaryKey: 'mastered_fluent',
+    },
+    telemetry: createDefaultTelemetry(10000),
+    deliveryMode: 'adaptive',
+    ...overrides,
+  };
+}
+
+test('Step 2.1: retry starvation window uses previous 9 answers (3/9 blocks, 3/10 with 2/9 permits) and blocks bypass', () => {
+  const retryTwinA = makeQuestion({
+    id: 'rt-a',
+    conceptId: 'weak-queued',
+    topic: 'Topic A',
+    elo: 1100,
+  });
+  const retryTwinB = makeQuestion({
+    id: 'rt-b',
+    conceptId: 'weak-queued',
+    topic: 'Topic A',
+    elo: 1120,
+  });
+  const independentQ = makeQuestion({
+    id: 'ind-1',
+    conceptId: 'fresh-concept',
+    topic: 'Topic A',
+    elo: 1550, // Deliberately far from ZPD so ordinary utility would prefer weak-queued
+  });
+  const pool = [retryTwinA, retryTwinB, independentQ];
+
+  const base = createInitialProgress(['Topic A']);
+  // Give 'weak-queued' huge recent remediation urgency so ordinary utility would always prefer it
+  base.conceptStats['weak-queued'] = {
+    conceptId: 'weak-queued',
+    topic: 'Topic A',
+    attempts: 4,
+    correct: 0,
+    streak: 0,
+    stability: 0.5,
+    lastSeenAt: 13,
+    struggleCount: 3,
+    avgTimeRatio: 1.5,
+    status: 'priority_review',
+    consecutiveFailures: 4,
+    lastSeenTimestamp: Date.now() - 5 * 60_000,
+  };
+  base.seenQuestionIds = ['rt-a'];
+  base.questionNumber = 15;
+  base.retryQueue = [
+    {
+      id: 'retry-1',
+      conceptId: 'weak-queued',
+      topic: 'Topic A',
+      missedQuestionId: 'rt-a',
+      dueAtQuestion: 14, // DUE
+      missedCount: 2,
+    },
+  ];
+
+  // A) 3 retries in previous 9 answers -> must block retry AND NOT leak weak-queued into 'adaptive'
+  const threeInNine: AnswerHistoryEntry[] = [
+    makeHistoryStub({ deliveryMode: 'retry_twin' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'retry_shuffled' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'retry_twin' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+  ];
+  const blockedPick = selectNextQuestion(
+    pool,
+    { ...base, answerHistory: threeInNine },
+    null,
+    'adaptive'
+  );
+  assert.ok(blockedPick);
+  assert.equal(blockedPick.deliveryMode, 'adaptive');
+  assert.equal(
+    blockedPick.source.conceptId,
+    'fresh-concept',
+    'Due retry concept must NOT bypass the retry budget via ordinary selection'
+  );
+
+  // B) 3 retries in previous 10 answers, but oldest is at index -10 (only 2 in previous 9) -> retry permitted
+  const threeInTenTwoInNine: AnswerHistoryEntry[] = [
+    makeHistoryStub({ deliveryMode: 'retry_twin' }), // index -10 (drops out of next 10-turn window)
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'retry_twin' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'retry_shuffled' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+    makeHistoryStub({ deliveryMode: 'adaptive' }),
+  ];
+  const allowedPick = selectNextQuestion(
+    pool,
+    { ...base, answerHistory: threeInTenTwoInNine },
+    null,
+    'adaptive'
+  );
+  assert.ok(allowedPick);
+  assert.equal(allowedPick.deliveryMode, 'retry_twin');
+  assert.equal(allowedPick.source.conceptId, 'weak-queued');
+
+  // C) Not-yet-due queued twin has highest ordinary utility -> cannot bypass scheduled spacing
+  const notYetDueProgress: UserProgress = {
+    ...base,
+    answerHistory: [],
+    retryQueue: [{ ...base.retryQueue[0], dueAtQuestion: 20 }], // NOT due at Q15
+  };
+  const spacedPick = selectNextQuestion(pool, notYetDueProgress, null, 'adaptive');
+  assert.ok(spacedPick);
+  assert.equal(spacedPick.deliveryMode, 'adaptive');
+  assert.equal(
+    spacedPick.source.conceptId,
+    'fresh-concept',
+    'Not-yet-due queued twin must NOT bypass spacing via ordinary selection'
+  );
+
+  // D) When NO independent candidate exists at all, fallback preserves retry classification (never 'adaptive')
+  const queuedOnlyPool = [retryTwinA, retryTwinB];
+  const forcedFallback = selectNextQuestion(queuedOnlyPool, notYetDueProgress, null, 'adaptive');
+  assert.ok(forcedFallback);
+  assert.ok(
+    forcedFallback.deliveryMode === 'retry_twin' ||
+      forcedFallback.deliveryMode === 'retry_shuffled',
+    `Expected explicit retry delivery fallback, got ${forcedFallback.deliveryMode}`
+  );
+  assert.equal(forcedFallback.retryId, 'retry-1');
+});
+
+test('Step 2.1: returning after 30 idle days uses consistent diffused prior for both selection and update', () => {
+  const q = makeQuestion({ id: 'diff-q1', conceptId: 'diff-c1', topic: 'Topic A', elo: 1200 });
+  const pool = [q];
+  let post = createEapPriorLogPost();
+  for (let i = 0; i < 8; i++) {
+    post = updateEapPosterior(post, 1300, true, 1.0, 0.25);
+  }
+  const summary = summarizeEapPosterior(post);
+  const thirtyDaysAgo = Date.now() - 30 * 86_400_000;
+
+  const progress = createInitialProgress(['Topic A']);
+  progress.topicStats['Topic A'] = {
+    elo: summary.elo,
+    rd: summary.eloSe,
+    answered: 8,
+    correct: 8,
+    lastAskedAt: 8,
+    eapLogPost: post,
+    lastAnsweredTimestamp: thirtyDaysAgo,
+    lastDiffusionAt: thirtyDaysAgo,
+  };
+
+  const rendered = selectNextQuestion(pool, progress, null, 'adaptive');
+  assert.ok(rendered?.prediction);
+  const selMs = rendered.prediction.predictedAtMs;
+
+  const staleProb = posteriorPredictiveProb(post, q.elo, q.isMultiSelect);
+  const expectedDiffusedPrior = getTopicPosteriorAt(progress.topicStats['Topic A'], selMs);
+  const expectedDiffusedProb = posteriorPredictiveProb(
+    expectedDiffusedPrior,
+    q.elo,
+    q.isMultiSelect
+  );
+
+  // Selection probability must reflect the 30-day diffused posterior, NOT the stale stored posterior
+  assert.ok(
+    Math.abs(staleProb - expectedDiffusedProb) > 0.005,
+    '30-day idle gap must produce a measurably different predictive probability'
+  );
+  assert.ok(
+    Math.abs(rendered.prediction.predictedProb - expectedDiffusedProb) < 1e-12,
+    `Selection used ${rendered.prediction.predictedProb}, expected diffused ${expectedDiffusedProb}`
+  );
+
+  // Submission must apply the likelihood to that exact same selection-time diffused prior
+  const { nextProgress } = applyAnswerToProgress(
+    progress,
+    rendered,
+    rendered.correctIndices,
+    telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 })
+  );
+  const expectedNextPost = updateEapPosterior(expectedDiffusedPrior, q.elo, true, 1.0, 0.25);
+  assert.deepEqual(nextProgress.topicStats['Topic A'].eapLogPost, expectedNextPost);
+  assert.equal(nextProgress.topicStats['Topic A'].lastDiffusionAt, selMs);
+});
+
+test('Step 2.1: excluded legacy attempt without lastDiffusionAt preserves existing diffusion anchor', () => {
+  const q = makeQuestion({ id: 'anc-1', conceptId: 'anc-c1', topic: 'Topic A', elo: 1200 });
+  const thirtyDaysAgo = Date.now() - 30 * 86_400_000;
+  const legacyProgress = createInitialProgress(['Topic A']);
+  legacyProgress.topicStats['Topic A'] = {
+    elo: 1320,
+    rd: 150,
+    answered: 6,
+    correct: 5,
+    lastAskedAt: 6,
+    eapLogPost: createEapPriorLogPost(eloToTheta(1320)),
+    lastAnsweredTimestamp: thirtyDaysAgo,
+    // Deliberately NO lastDiffusionAt
+  };
+
+  // Case A: valid immediate retry (weight 0) overwrites lastAnsweredTimestamp but locks lastDiffusionAt = thirtyDaysAgo
+  const retryRendered = shuffleQuestionForRender(q, 'retry_twin', 'r-anc');
+  const afterRetry = applyAnswerToProgress(
+    legacyProgress,
+    retryRendered,
+    retryRendered.correctIndices,
+    telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 })
+  );
+  assert.equal(afterRetry.nextProgress.topicStats['Topic A'].lastDiffusionAt, thirtyDaysAgo);
+  assert.equal(
+    getTopicDiffusionAnchorMs(afterRetry.nextProgress.topicStats['Topic A']),
+    thirtyDaysAgo
+  );
+
+  // Case B: invalid spam click (weight 0) preserves the legacy anchor untouched
+  const normalRendered = shuffleQuestionForRender(q, 'adaptive', null);
+  const afterSpam = applyAnswerToProgress(
+    legacyProgress,
+    normalRendered,
+    normalRendered.correctIndices,
+    telemetryFor({ activeTimeMs: 500, totalWallTimeMs: 500 })
+  );
+  assert.equal(
+    getTopicDiffusionAnchorMs(afterSpam.nextProgress.topicStats['Topic A']),
+    thirtyDaysAgo
+  );
+  assert.equal(afterSpam.nextProgress.topicStats['Topic A'].lastAnsweredTimestamp, thirtyDaysAgo);
+});
+
+test('Step 2.1: invalid spam clicks never initialize FSRS on a new concept or mutate an existing concept', () => {
+  const qNew = makeQuestion({ id: 'sp-1', conceptId: 'brand-new-concept', topic: 'Topic A' });
+  const qOld = makeQuestion({ id: 'sp-2', conceptId: 'existing-concept', topic: 'Topic A' });
+  const progress = createInitialProgress(['Topic A']);
+  progress.currentStreak = 4;
+  progress.bestStreak = 4;
+  progress.personalSpeedTau = 0.25;
+  const existingConceptSnapshot = {
+    conceptId: 'existing-concept',
+    topic: 'Topic A',
+    elo: 1260,
+    rd: 140,
+    attempts: 3,
+    correct: 2,
+    streak: 1,
+    stability: 7.5,
+    lastSeenAt: 3,
+    struggleCount: 1,
+    avgTimeRatio: 1.05,
+    fsrsDifficulty: 5.2,
+    lastSeenTimestamp: Date.now() - 3 * 86_400_000,
+  };
+  progress.conceptStats['existing-concept'] = { ...existingConceptSnapshot };
+
+  const spamTel = telemetryFor({
+    activeTimeMs: 400,
+    totalWallTimeMs: 400,
+    hoverCount: 0,
+    uniqueOptionsHovered: 0,
+  });
+
+  // 1) First-ever attempt on a brand-new concept is invalid spam -> NO FSRS initialization
+  const renderedNew = shuffleQuestionForRender(qNew, 'adaptive', null);
+  const afterNewSpam = applyAnswerToProgress(
+    progress,
+    renderedNew,
+    [wrongIndexOf(renderedNew)],
+    spamTel
+  );
+  assert.equal(afterNewSpam.nextProgress.conceptStats['brand-new-concept'], undefined);
+  assert.equal(afterNewSpam.nextProgress.retryQueue.length, 0);
+  assert.equal(afterNewSpam.nextProgress.currentStreak, 4);
+  assert.equal(afterNewSpam.nextProgress.personalSpeedTau, 0.25);
+  assert.equal(afterNewSpam.nextProgress.totalAnswered, 0);
+  assert.equal(afterNewSpam.feedback.eloDelta, 0);
+
+  // 2) Existing concept receives invalid spam -> FSRS memory & concept stats unchanged
+  const renderedOld = shuffleQuestionForRender(qOld, 'adaptive', null);
+  const afterOldSpam = applyAnswerToProgress(
+    progress,
+    renderedOld,
+    [wrongIndexOf(renderedOld)],
+    spamTel
+  );
+  assert.deepEqual(
+    afterOldSpam.nextProgress.conceptStats['existing-concept'],
+    existingConceptSnapshot
+  );
+  assert.equal(afterOldSpam.nextProgress.retryQueue.length, 0);
+  assert.equal(afterOldSpam.nextProgress.currentStreak, 4);
+  assert.equal(afterOldSpam.nextProgress.personalSpeedTau, 0.25);
+});
+
+test('Step 2.1: duplicate multi-select indices cannot falsely pass exact-match scoring', () => {
+  const multiQ = makeQuestion({
+    id: 'ms-dup',
+    conceptId: 'c-dup',
+    isMultiSelect: true,
+    correctIndices: [1, 2],
+  });
+  const rendered = shuffleQuestionForRender(multiQ, 'adaptive', null);
+  assert.equal(rendered.correctIndices.length, 2);
+  const dupSelection = [rendered.correctIndices[0], rendered.correctIndices[0]];
+
+  const progress = createInitialProgress(['Topic A']);
+  const v2Res = applyAnswerToProgress(progress, rendered, dupSelection);
+  assert.equal(v2Res.feedback.isCorrect, false, 'duplicate indices must fail v2 exact-match');
+
+  const legacyRes = applyAnswerToProgressLegacy(progress, rendered, dupSelection);
+  assert.equal(
+    legacyRes.feedback.isCorrect,
+    false,
+    'duplicate indices must fail legacy exact-match'
+  );
+
+  // Valid distinct indices in reversed order still score correct
+  const reversedValid = [rendered.correctIndices[1], rendered.correctIndices[0]];
+  assert.equal(applyAnswerToProgress(progress, rendered, reversedValid).feedback.isCorrect, true);
+  assert.equal(
+    applyAnswerToProgressLegacy(progress, rendered, reversedValid).feedback.isCorrect,
+    true
+  );
+});
+
+test('Step 2.1: calibration cohort strictly isolates genuine selection-time v2 forecasts and matches ECE identically', () => {
+  const q = makeQuestion({ id: 'cal-1', conceptId: 'cal-c1', topic: 'Topic A', elo: 1200 });
+  const pool = [q];
+  let progress = createInitialProgress(['Topic A']);
+
+  // 1) Genuine selection-time independent v2 answer -> ELIGIBLE
+  const sel1 = selectNextQuestion(pool, progress, null, 'adaptive');
+  assert.ok(sel1);
+  progress = applyAnswerToProgress(
+    progress,
+    sel1,
+    sel1.correctIndices,
+    telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 })
+  ).nextProgress;
+
+  // 2) Spam click even with genuine selection-time snapshot -> EXCLUDED
+  const sel2 = selectNextQuestion(pool, progress, null, 'adaptive');
+  assert.ok(sel2);
+  progress = applyAnswerToProgress(
+    progress,
+    sel2,
+    sel2.correctIndices,
+    telemetryFor({ activeTimeMs: 700, totalWallTimeMs: 700 })
+  ).nextProgress;
+
+  // 3) Submit-time fallback prediction (no selection snapshot) -> EXCLUDED
+  const fallbackRendered = shuffleQuestionForRender(q, 'adaptive', null);
+  progress = applyAnswerToProgress(
+    progress,
+    fallbackRendered,
+    fallbackRendered.correctIndices,
+    telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 })
+  ).nextProgress;
+  assert.equal(
+    progress.answerHistory[progress.answerHistory.length - 1].prediction?.forecastOrigin,
+    'submit_fallback'
+  );
+
+  // 4) Inject legacy no-snapshot, legacy neural snapshot, wrong modelVersion, hinted, and retry entries
+  const mixedHistory: AnswerHistoryEntry[] = [
+    ...progress.answerHistory,
+    // Legacy without prediction snapshot -> EXCLUDED
+    makeHistoryStub({ prediction: undefined, predictedProb: 0.82 }),
+    // Legacy neural snapshot -> EXCLUDED
+    makeHistoryStub({
+      prediction: Object.freeze({
+        modelVersion: 1,
+        modelKind: 'neural-legacy',
+        forecastOrigin: 'selection',
+        predictedAtMs: Date.now(),
+        predictedProb: 0.81,
+        guessingFloor: 0.25,
+      }),
+    }),
+    // Wrong modelVersion -> EXCLUDED
+    makeHistoryStub({
+      prediction: Object.freeze({
+        modelVersion: 1,
+        modelKind: 'irt-v2',
+        forecastOrigin: 'selection',
+        predictedAtMs: Date.now(),
+        predictedProb: 0.7,
+        guessingFloor: 0.25,
+      }),
+    }),
+    // Hinted attempt (measurementWeight = 0.25) -> EXCLUDED
+    makeHistoryStub({
+      telemetry: { ...createDefaultTelemetry(9000), hintUsed: true },
+      behavior: { ...makeHistoryStub().behavior, measurementWeight: 0.25, learningWeight: 0.25 },
+    }),
+    // Immediate retry -> EXCLUDED
+    makeHistoryStub({
+      deliveryMode: 'retry_twin',
+      behavior: { ...makeHistoryStub().behavior, measurementWeight: 0, learningWeight: 0 },
+    }),
+    // Second genuine independent v2 forecast (incorrect) -> ELIGIBLE
+    makeHistoryStub({ isCorrect: false }),
+  ];
+
+  // Direct predicate checks on each injected entry
+  assert.equal(isCalibrationEligible(mixedHistory[0]), true); // genuine selection #1
+  assert.equal(isCalibrationEligible(mixedHistory[1]), false); // spam with selection snapshot
+  assert.equal(isCalibrationEligible(mixedHistory[2]), false); // submit_fallback
+  assert.equal(isCalibrationEligible(mixedHistory[3]), false); // missing prediction
+  assert.equal(isCalibrationEligible(mixedHistory[4]), false); // neural-legacy
+  assert.equal(isCalibrationEligible(mixedHistory[5]), false); // wrong modelVersion
+  assert.equal(isCalibrationEligible(mixedHistory[6]), false); // hinted
+  assert.equal(isCalibrationEligible(mixedHistory[7]), false); // retry
+  assert.equal(isCalibrationEligible(mixedHistory[8]), true); // genuine selection #2
+  // Defensive guard (Astra Step 2.2 Remark B): explicit isValidAttempt === false excluded even if weight were corrupted
+  assert.equal(isCalibrationEligible(makeHistoryStub({ isValidAttempt: false })), false);
+
+  const mixedProgress: UserProgress = { ...progress, answerHistory: mixedHistory };
+  const diag = computeMasteryDiagnostics(pool, mixedProgress);
+  const ece = computeEligibleCalibrationMetrics(mixedProgress.answerHistory);
+
+  // Exactly 2 eligible samples, and ECE & Brier cohorts match identically
+  assert.equal(diag.calibration.samples, 2);
+  assert.equal(ece.sampleCount, diag.calibration.samples);
+  assert.equal(ece.brier, Number(diag.calibration.brier.toFixed(4)));
+});
+
+// ---------------------------------------------------------------------------
+// 9. Step 2.2 follow-up regression checks (Astra review §7)
+// ---------------------------------------------------------------------------
+
+test('Step 2.2: mixed legacy/v2 topic hydration preserves only canonical v2 posteriors', () => {
+  const canonicalPost = createEapPriorLogPost(eloToTheta(1400));
+  const canonicalSummary = summarizeEapPosterior(canonicalPost);
+  const legacyV1Post = createEapPriorLogPost(eloToTheta(1050));
+
+  const mixedPayload: Partial<UserProgress> = {
+    // Whole-state migration still pending (no engineStateVersion: 2 yet)
+    topicStats: {
+      'Topic V2': {
+        elo: 950, // deliberately inconsistent -> must re-derive from canonicalPost
+        rd: 50,
+        answered: 5,
+        correct: 4,
+        lastAskedAt: 5,
+        eapLogPost: canonicalPost,
+        eapModelVersion: 2,
+      },
+      'Topic Legacy': {
+        elo: 1050,
+        rd: 180,
+        answered: 5,
+        correct: 2,
+        lastAskedAt: 4,
+        eapLogPost: legacyV1Post, // incompatible v1 posterior (no eapModelVersion: 2)
+      },
+    },
+  };
+
+  const hydrated = migrateUserProgress(JSON.parse(JSON.stringify(mixedPayload)));
+  assert.deepEqual(hydrated.topicStats['Topic V2'].eapLogPost, canonicalPost);
+  assert.equal(hydrated.topicStats['Topic V2'].eapModelVersion, 2);
+  assert.equal(hydrated.topicStats['Topic V2'].elo, canonicalSummary.elo);
+  assert.equal(hydrated.topicStats['Topic V2'].rd, canonicalSummary.eloSe);
+
+  assert.equal(hydrated.topicStats['Topic Legacy'].eapLogPost, undefined);
+  assert.equal(hydrated.topicStats['Topic Legacy'].eapModelVersion, undefined);
+  assert.equal(hydrated.topicStats['Topic Legacy'].elo, 1050);
+});
+
+test('Step 2.2: invalid submissions do not advance retry spacing or dilute the rolling retry budget', () => {
+  const retryTwinA = makeQuestion({ id: 'inv-a', conceptId: 'queued-c', topic: 'Topic A', elo: 1150 });
+  const retryTwinB = makeQuestion({ id: 'inv-b', conceptId: 'queued-c', topic: 'Topic A', elo: 1160 });
+  const indQ = makeQuestion({ id: 'inv-ind', conceptId: 'ind-c', topic: 'Topic A', elo: 1500 });
+  const pool = [retryTwinA, retryTwinB, indQ];
+
+  const spamTel = telemetryFor({ activeTimeMs: 400, totalWallTimeMs: 400 });
+
+  // A) Invalid submissions before a scheduled retry must NOT advance questionNumber or make retry due
+  let prog = createInitialProgress(['Topic A']);
+  prog.questionNumber = 10;
+  prog.lastTopic = 'Topic A';
+  prog.lastConceptId = 'prev-c';
+  prog.lastQuestionId = 'prev-q';
+  prog.retryQueue = [
+    {
+      id: 'r-future',
+      conceptId: 'queued-c',
+      topic: 'Topic A',
+      missedQuestionId: 'inv-a',
+      dueAtQuestion: 13, // 3 valid turns later
+      missedCount: 1,
+    },
+  ];
+  for (let i = 0; i < 3; i++) {
+    const rendered = shuffleQuestionForRender(indQ, 'adaptive', null);
+    prog = applyAnswerToProgress(prog, rendered, rendered.correctIndices, spamTel).nextProgress;
+  }
+  assert.equal(prog.questionNumber, 10, 'spam clicks must not advance valid-practice questionNumber');
+  assert.equal(prog.lastConceptId, 'prev-c', 'spam clicks must not overwrite scheduling metadata');
+  assert.equal(prog.lastQuestionId, 'prev-q');
+  assert.equal(prog.answerHistory[prog.answerHistory.length - 1].isValidAttempt, false);
+
+  const nextAfterSpam = selectNextQuestion(pool, prog, null, 'adaptive');
+  assert.ok(nextAfterSpam);
+  assert.equal(nextAfterSpam.deliveryMode, 'adaptive');
+  assert.equal(nextAfterSpam.source.conceptId, 'ind-c', 'scheduled retry must NOT become due early');
+
+  // B) Invalid submissions after 3 valid retries must NOT reset the rolling 9-valid-turn retry budget
+  let budgetProg = createInitialProgress(['Topic A']);
+  budgetProg.questionNumber = 20;
+  budgetProg.retryQueue = [
+    {
+      id: 'r-due',
+      conceptId: 'queued-c',
+      topic: 'Topic A',
+      missedQuestionId: 'inv-a',
+      dueAtQuestion: 18, // DUE
+      missedCount: 2,
+    },
+  ];
+  budgetProg.answerHistory = [
+    makeHistoryStub({ deliveryMode: 'retry_twin', isValidAttempt: true }),
+    makeHistoryStub({ deliveryMode: 'adaptive', isValidAttempt: true }),
+    makeHistoryStub({ deliveryMode: 'retry_shuffled', isValidAttempt: true }),
+    makeHistoryStub({ deliveryMode: 'adaptive', isValidAttempt: true }),
+    makeHistoryStub({ deliveryMode: 'retry_twin', isValidAttempt: true }),
+    makeHistoryStub({ deliveryMode: 'adaptive', isValidAttempt: true }),
+  ];
+  // Spam 5 rapid submissions right after the 3 retries
+  for (let i = 0; i < 5; i++) {
+    const rendered = shuffleQuestionForRender(indQ, 'adaptive', null);
+    budgetProg = applyAnswerToProgress(budgetProg, rendered, rendered.correctIndices, spamTel).nextProgress;
+  }
+  const pickAfterSpam = selectNextQuestion(pool, budgetProg, null, 'adaptive');
+  assert.ok(pickAfterSpam);
+  assert.equal(pickAfterSpam.deliveryMode, 'adaptive');
+  assert.equal(
+    pickAfterSpam.source.conceptId,
+    'ind-c',
+    'invalid submissions must NOT push earlier valid retries out of the rolling window'
+  );
+});
+
+test('Step 2.2: backward system clock never moves diffusion anchor backward', () => {
+  const q = makeQuestion({ id: 'clk-1', conceptId: 'clk-c1', topic: 'Topic A', elo: 1200 });
+  const futureAnchor = Date.now() + 2 * 3_600_000; // clock appears 2 hours behind stored anchor
+  const progress = createInitialProgress(['Topic A']);
+  progress.topicStats['Topic A'] = {
+    ...progress.topicStats['Topic A'],
+    lastAnsweredTimestamp: futureAnchor,
+    lastDiffusionAt: futureAnchor,
+  };
+
+  const rendered = selectNextQuestion([q], progress, null, 'adaptive');
+  assert.ok(rendered);
+  const { nextProgress } = applyAnswerToProgress(
+    progress,
+    rendered,
+    rendered.correctIndices,
+    telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 })
+  );
+  assert.ok(
+    (nextProgress.topicStats['Topic A'].lastDiffusionAt ?? 0) >= futureAnchor,
+    'diffusion anchor must be monotonic and never move backward'
+  );
+});
+
+test('Step 2.2: extreme valid forecast probabilities (0 and 1) stay unclipped in Brier/bias while logLoss stays finite', () => {
+  const pool = [makeQuestion({ id: 'ext-1', conceptId: 'ext-c1', topic: 'Topic A' })];
+  const progress = createInitialProgress(['Topic A']);
+  progress.answerHistory = [
+    makeHistoryStub({
+      isCorrect: true,
+      predictedProb: 1,
+      prediction: Object.freeze({
+        modelVersion: 2,
+        modelKind: 'irt-v2',
+        forecastOrigin: 'selection',
+        predictedAtMs: Date.now(),
+        predictedProb: 1,
+        guessingFloor: 0.25,
+      }),
+    }),
+    makeHistoryStub({
+      isCorrect: false,
+      predictedProb: 0,
+      prediction: Object.freeze({
+        modelVersion: 2,
+        modelKind: 'irt-v2',
+        forecastOrigin: 'selection',
+        predictedAtMs: Date.now(),
+        predictedProb: 0,
+        guessingFloor: 0.25,
+      }),
+    }),
+  ];
+
+  const diag = computeMasteryDiagnostics(pool, progress);
+  const ece = computeEligibleCalibrationMetrics(progress.answerHistory);
+
+  assert.equal(diag.calibration.samples, 2);
+  assert.equal(diag.calibration.brier, 0);
+  assert.equal(diag.calibration.meanPredicted, 0.5);
+  assert.equal(diag.calibration.meanActual, 0.5);
+  assert.equal(diag.calibration.bias, 0);
+  assert.ok(Number.isFinite(diag.calibration.logLoss) && diag.calibration.logLoss >= 0);
+  assert.equal(ece.sampleCount, 2);
+  assert.equal(ece.brier, 0);
+
+  // Opposite extreme outcomes (Astra Step 2.2 Remark C): (1 -> wrong, 0 -> right)
+  // Must yield exact BS = 1, Bias = 0, and finite LogLoss ≈ -ln(1e-12) ≈ 27.631
+  const worstProgress = createInitialProgress(['Topic A']);
+  worstProgress.answerHistory = [
+    makeHistoryStub({
+      isCorrect: false,
+      predictedProb: 1,
+      prediction: Object.freeze({
+        modelVersion: 2,
+        modelKind: 'irt-v2',
+        forecastOrigin: 'selection',
+        predictedAtMs: Date.now(),
+        predictedProb: 1,
+        guessingFloor: 0.25,
+      }),
+    }),
+    makeHistoryStub({
+      isCorrect: true,
+      predictedProb: 0,
+      prediction: Object.freeze({
+        modelVersion: 2,
+        modelKind: 'irt-v2',
+        forecastOrigin: 'selection',
+        predictedAtMs: Date.now(),
+        predictedProb: 0,
+        guessingFloor: 0.25,
+      }),
+    }),
+  ];
+  const worstDiag = computeMasteryDiagnostics(pool, worstProgress);
+  const worstEce = computeEligibleCalibrationMetrics(worstProgress.answerHistory);
+  assert.equal(worstDiag.calibration.brier, 1);
+  assert.equal(worstDiag.calibration.bias, 0);
+  assert.ok(
+    Math.abs(worstDiag.calibration.logLoss - -Math.log(1e-12)) < 1e-4,
+    `Expected protected logLoss ≈ ${-Math.log(1e-12)}, got ${worstDiag.calibration.logLoss}`
+  );
+  assert.equal(worstEce.brier, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 10. Step 3 — Regularized Concept Evidence, ConceptStatus & Exposure Separation
+// ---------------------------------------------------------------------------
+
+test('Step 3: independent concept evidence excludes retries, hints, spam & unrelated concepts, and removes concept Elo/RD', () => {
+  const q1 = makeQuestion({ id: 'ev-1', conceptId: 'c-alpha', topic: 'Topic A', elo: 1000 });
+  const q1Twin = makeQuestion({ id: 'ev-1b', conceptId: 'c-alpha', topic: 'Topic A', elo: 1050 });
+  const q2 = makeQuestion({ id: 'ev-2', conceptId: 'c-beta', topic: 'Topic A', elo: 1200 });
+  const t0 = 1_700_000_000_000;
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+
+  let prog = createInitialProgress(['Topic A']);
+
+  // 1) Independent miss on c-alpha -> initializes negative scoreSum, positive infoSum, NO elo/rd
+  const r1 = shuffleQuestionForRender(q1, 'adaptive', null);
+  prog = applyAnswerToProgress(prog, r1, [wrongIndexOf(r1)], cleanTel, { nowMs: t0 }).nextProgress;
+  const afterMiss = prog.conceptStats['c-alpha'];
+  assert.ok(afterMiss);
+  assert.equal(afterMiss.elo, undefined, 'independent concept Elo must be removed');
+  assert.equal(afterMiss.rd, undefined, 'independent concept RD must be removed');
+  assert.ok((afterMiss.scoreSum ?? 0) < 0);
+  assert.ok((afterMiss.informationSum ?? 0) > 0);
+  assert.equal(afterMiss.independentAttempts, 1);
+  assert.equal(afterMiss.independentCorrect, 0);
+  assert.equal(afterMiss.attempts, 1);
+  assert.equal(afterMiss.status, 'needs_review');
+
+  const savedScore = afterMiss.scoreSum!;
+  const savedInfo = afterMiss.informationSum!;
+
+  // 2) Unrelated concept c-beta must NOT decay c-alpha
+  const rBeta = shuffleQuestionForRender(q2, 'adaptive', null);
+  prog = applyAnswerToProgress(prog, rBeta, rBeta.correctIndices, cleanTel, {
+    nowMs: t0 + 60_000,
+  }).nextProgress;
+  assert.equal(prog.conceptStats['c-alpha'].scoreSum, savedScore);
+  assert.equal(prog.conceptStats['c-alpha'].informationSum, savedInfo);
+  assert.equal(prog.conceptStats['c-alpha'].independentAttempts, 1);
+
+  // 3) Immediate assisted retry twin on c-alpha must NOT decay evidence or increment independentAttempts
+  const retryId = prog.retryQueue[0]?.id ?? 'r-1';
+  const rRetry = shuffleQuestionForRender(q1Twin, 'retry_twin', retryId);
+  prog = applyAnswerToProgress(prog, rRetry, rRetry.correctIndices, cleanTel, {
+    nowMs: t0 + 180_000,
+  }).nextProgress;
+  assert.equal(prog.conceptStats['c-alpha'].scoreSum, savedScore);
+  assert.equal(prog.conceptStats['c-alpha'].informationSum, savedInfo);
+  assert.equal(prog.conceptStats['c-alpha'].independentAttempts, 1);
+  assert.equal(prog.conceptStats['c-alpha'].attempts, 2); // lifetime valid count still increments
+  assert.equal(prog.conceptStats['c-alpha'].status, 'recovered_assisted');
+
+  // 4) Hinted attempt after cooldown (assisted) must NOT decay evidence or increment independentAttempts
+  const rHint = shuffleQuestionForRender(q1, 'adaptive', null);
+  prog = applyAnswerToProgress(
+    prog,
+    rHint,
+    rHint.correctIndices,
+    { ...cleanTel, hintUsed: true },
+    { nowMs: t0 + 2 * 3_600_000 }
+  ).nextProgress;
+  assert.equal(prog.conceptStats['c-alpha'].scoreSum, savedScore);
+  assert.equal(prog.conceptStats['c-alpha'].informationSum, savedInfo);
+  assert.equal(prog.conceptStats['c-alpha'].independentAttempts, 1);
+
+  // 5) Invalid rapid spam on c-alpha must leave conceptStats untouched
+  const beforeSpam = { ...prog.conceptStats['c-alpha'] };
+  const rSpam = shuffleQuestionForRender(q1, 'adaptive', null);
+  prog = applyAnswerToProgress(
+    prog,
+    rSpam,
+    [wrongIndexOf(rSpam)],
+    telemetryFor({ activeTimeMs: 400, totalWallTimeMs: 400 }),
+    { nowMs: t0 + 3 * 3_600_000 }
+  ).nextProgress;
+  assert.deepEqual(prog.conceptStats['c-alpha'], beforeSpam);
+});
+
+test('Step 3: ConceptStatus lifecycle — validated delayed recovery suppresses stale remediation priority without deleting history', () => {
+  // Easy item missed -> strong negative scoreSum; harder/medium item passed 3 days later -> residual still negative
+  const easyQ = makeQuestion({ id: 'lc-easy', conceptId: 'c-life', topic: 'Topic A', elo: 850 });
+  const twinQ = makeQuestion({ id: 'lc-twin', conceptId: 'c-life', topic: 'Topic A', elo: 950 });
+  const appQ = makeQuestion({ id: 'lc-app', conceptId: 'c-life', topic: 'Topic A', elo: 900 });
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+  const t0 = 1_700_000_000_000;
+
+  let prog = createInitialProgress(['Topic A']);
+  assert.equal(getConceptStatus(prog.conceptStats['c-life']), 'unseen');
+
+  // 1) Day 0: miss easy question -> needs_review, high remediation priority
+  const r1 = shuffleQuestionForRender(easyQ, 'adaptive', null);
+  prog = applyAnswerToProgress(prog, r1, [wrongIndexOf(r1)], cleanTel, { nowMs: t0 }).nextProgress;
+  assert.equal(prog.conceptStats['c-life'].status, 'needs_review');
+  assert.ok(computeConceptRemediationPriority(prog.conceptStats['c-life']) >= 0.45);
+  assert.equal(prog.retryQueue.length, 1);
+
+  // 2) Day 0 + 3 min: immediate assisted twin success -> recovered_assisted
+  const r2 = shuffleQuestionForRender(twinQ, 'retry_twin', prog.retryQueue[0].id);
+  const res2 = applyAnswerToProgress(prog, r2, r2.correctIndices, cleanTel, {
+    nowMs: t0 + 3 * 60_000,
+  });
+  prog = res2.nextProgress;
+  assert.equal(prog.conceptStats['c-life'].status, 'recovered_assisted');
+  assert.deepEqual(res2.feedback.breakthrough, {
+    previousStatus: 'needs_review',
+    newStatus: 'recovered_assisted',
+  });
+  assert.equal(prog.retryQueue.length, 0);
+
+  // 3) Day 3 (72h later): clean independent success -> recovered!
+  //    Even though the discounted residual scoreSum is still negative from the easy miss,
+  //    validated recovery MUST suppress remediationPriority to 0 while retaining history.
+  const t3 = t0 + 3 * 86_400_000;
+  const r3 = shuffleQuestionForRender(appQ, 'adaptive', null);
+  const res3 = applyAnswerToProgress(prog, r3, r3.correctIndices, cleanTel, { nowMs: t3 });
+  prog = res3.nextProgress;
+  const afterRecovery = prog.conceptStats['c-life'];
+  assert.equal(afterRecovery.status, 'recovered');
+  assert.deepEqual(res3.feedback.breakthrough, {
+    previousStatus: 'recovered_assisted',
+    newStatus: 'recovered',
+  });
+  assert.ok(
+    (afterRecovery.scoreSum ?? 0) < 0,
+    'historical negative evidence must remain intact rather than erased'
+  );
+  assert.equal(afterRecovery.independentAttempts, 2);
+  assert.equal(
+    computeConceptRemediationPriority(afterRecovery),
+    0,
+    'validated delayed recovery must suppress historical remediation urgency'
+  );
+
+  // 4) Day 5 (48h later): second separated independent success -> retained!
+  const t5 = t3 + 2 * 86_400_000;
+  const r4 = shuffleQuestionForRender(appQ, 'adaptive', null);
+  const res4 = applyAnswerToProgress(prog, r4, r4.correctIndices, cleanTel, { nowMs: t5 });
+  prog = res4.nextProgress;
+  assert.equal(prog.conceptStats['c-life'].status, 'retained');
+  assert.deepEqual(res4.feedback.breakthrough, {
+    previousStatus: 'recovered',
+    newStatus: 'retained',
+  });
+  assert.equal(computeConceptRemediationPriority(prog.conceptStats['c-life']), 0);
+
+  // 5) Repeated failures -> priority_review (urgency >= 0.75)
+  const f1 = shuffleQuestionForRender(easyQ, 'adaptive', null);
+  let failProg = applyAnswerToProgress(
+    createInitialProgress(['Topic A']),
+    f1,
+    [wrongIndexOf(f1)],
+    cleanTel,
+    { nowMs: t0 }
+  ).nextProgress;
+  const f2 = shuffleQuestionForRender(twinQ, 'retry_twin', failProg.retryQueue[0].id);
+  failProg = applyAnswerToProgress(failProg, f2, [wrongIndexOf(f2)], cleanTel, {
+    nowMs: t0 + 120_000,
+  }).nextProgress;
+  assert.equal(failProg.conceptStats['c-life'].status, 'priority_review');
+  assert.ok(computeConceptRemediationPriority(failProg.conceptStats['c-life']) >= 0.75);
+
+  // 6) First clean independent success -> promising; same-session repeat (< 12h) stays promising; +24h -> retained
+  let promProg = createInitialProgress(['Topic A']);
+  const p1 = shuffleQuestionForRender(easyQ, 'adaptive', null);
+  promProg = applyAnswerToProgress(promProg, p1, p1.correctIndices, cleanTel, { nowMs: t0 }).nextProgress;
+  assert.equal(promProg.conceptStats['c-life'].status, 'promising');
+  const p2 = shuffleQuestionForRender(twinQ, 'adaptive', null);
+  promProg = applyAnswerToProgress(promProg, p2, p2.correctIndices, cleanTel, {
+    nowMs: t0 + 30 * 60_000, // 30 min later: outside 10-min feedback cooldown, < 12h retention window
+  }).nextProgress;
+  assert.equal(promProg.conceptStats['c-life'].status, 'promising');
+  const p3 = shuffleQuestionForRender(appQ, 'adaptive', null);
+  promProg = applyAnswerToProgress(promProg, p3, p3.correctIndices, cleanTel, {
+    nowMs: t0 + 24 * 3_600_000,
+  }).nextProgress;
+  assert.equal(promProg.conceptStats['c-life'].status, 'retained');
+});
+
+test('Step 3: feedback exposure is tracked independently from valid attempts & FSRS, and gates independence', () => {
+  const q1 = makeQuestion({ id: 'exp-1', conceptId: 'c-exp', topic: 'Topic A', elo: 1200 });
+  const q2 = makeQuestion({ id: 'exp-2', conceptId: 'c-fresh', topic: 'Topic A', elo: 1200 });
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+  const spamTel = telemetryFor({ activeTimeMs: 400, totalWallTimeMs: 400 });
+  const t0 = 1_700_000_000_000;
+
+  // A) Invalid spam with revealsFeedback=true leaves conceptStats undefined (NO FSRS init)
+  //    yet records feedbackExposureAtMs so an immediate follow-up is NOT treated as independent!
+  const p0 = createInitialProgress(['Topic A']);
+  const rSpam = shuffleQuestionForRender(q1, 'adaptive', null);
+  const afterSpam = applyAnswerToProgress(p0, rSpam, [wrongIndexOf(rSpam)], spamTel, {
+    revealsFeedback: true,
+    nowMs: t0,
+  }).nextProgress;
+  assert.equal(afterSpam.conceptStats['c-exp'], undefined, 'spam must not initialize FSRS');
+  assert.equal(getConceptLastFeedbackMs(afterSpam, 'c-exp'), t0);
+  assert.equal(hasRecentFeedbackExposure(afterSpam, 'c-exp', t0 + 30_000), true);
+
+  const rImmediate = shuffleQuestionForRender(q1, 'adaptive', null);
+  const afterImmediate = applyAnswerToProgress(
+    afterSpam,
+    rImmediate,
+    rImmediate.correctIndices,
+    cleanTel,
+    { nowMs: t0 + 30_000 }
+  );
+  assert.equal(afterImmediate.feedback.behavior?.measurementWeight, 0);
+  assert.equal(afterImmediate.feedback.eloDelta, 0);
+  assert.equal(afterImmediate.nextProgress.conceptStats['c-exp'].independentAttempts, 0);
+  assert.equal(afterImmediate.nextProgress.conceptStats['c-exp'].status, 'recovered_assisted');
+
+  // B) Explicit post-exam explanation exposure via recordConceptFeedbackExposure
+  const exposed = recordConceptFeedbackExposure(p0, 'c-exp', t0);
+  assert.equal(exposed.conceptStats['c-exp'], undefined, 'opening explanation must not create FSRS state');
+  assert.equal(exposed.totalAnswered, 0);
+  assert.equal(exposed.questionNumber, 1);
+  assert.equal(hasRecentFeedbackExposure(exposed, 'c-exp', t0 + 120_000), true);
+  assert.equal(
+    hasRecentFeedbackExposure(exposed, 'c-exp', t0 + CONCEPT_EVIDENCE.FEEDBACK_COOLDOWN_MS + 1),
+    false
+  );
+
+  // Follow-up 2 minutes after viewing exam explanation is non-independent (w = 0)
+  const rPostExam = shuffleQuestionForRender(q1, 'adaptive', null);
+  const postExamRes = applyAnswerToProgress(exposed, rPostExam, rPostExam.correctIndices, cleanTel, {
+    nowMs: t0 + 120_000,
+  });
+  assert.equal(postExamRes.feedback.behavior?.measurementWeight, 0);
+  assert.equal(postExamRes.feedback.eloDelta, 0);
+
+  // C) Deferred feedback (exam_sim: revealsFeedback = false) does NOT mark feedback exposure
+  const rDeferred = shuffleQuestionForRender(q2, 'adaptive', null);
+  const afterDeferred = applyAnswerToProgress(p0, rDeferred, rDeferred.correctIndices, cleanTel, {
+    revealsFeedback: false,
+    nowMs: t0,
+  }).nextProgress;
+  assert.equal(getConceptLastFeedbackMs(afterDeferred, 'c-fresh'), 0);
+  assert.equal(hasRecentFeedbackExposure(afterDeferred, 'c-fresh', t0 + 30_000), false);
+
+  // D) Selector avoids recently feedback-exposed concepts when unexposed alternatives exist
+  const recentlyExposed = recordConceptFeedbackExposure(p0, 'c-exp', Date.now());
+  const nextPick = selectNextQuestion([q1, q2], recentlyExposed, null, 'adaptive');
+  assert.ok(nextPick);
+  assert.equal(nextPick.source.conceptId, 'c-fresh');
+});
+
+test('Step 3: v2 ConceptStats (without legacy elo/rd) and feedbackExposureAtMs survive storage migration round-trip', () => {
+  const q = makeQuestion({ id: 'st-1', conceptId: 'c-store', topic: 'Topic A', elo: 1150 });
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+  const t0 = 1_700_000_000_000;
+
+  let prog = createInitialProgress(['Topic A']);
+  const r1 = shuffleQuestionForRender(q, 'adaptive', null);
+  prog = applyAnswerToProgress(prog, r1, [wrongIndexOf(r1)], cleanTel, { nowMs: t0 }).nextProgress;
+  const r2 = shuffleQuestionForRender(q, 'adaptive', null);
+  prog = applyAnswerToProgress(prog, r2, r2.correctIndices, cleanTel, {
+    nowMs: t0 + 2 * 86_400_000,
+  }).nextProgress;
+  prog = recordConceptFeedbackExposure(prog, 'c-only-exposed', t0 + 1000);
+
+  const hydrated = migrateUserProgress(JSON.parse(JSON.stringify(prog)));
+  assert.deepEqual(hydrated.conceptStats['c-store'], prog.conceptStats['c-store']);
+  assert.equal(hydrated.conceptStats['c-store'].elo, undefined);
+  assert.equal(hydrated.conceptStats['c-store'].status, 'recovered');
+  assert.equal(hydrated.feedbackExposureAtMs?.['c-only-exposed'], t0 + 1000);
+});
+
+// ---------------------------------------------------------------------------
+// 11. Step 3.1 corrective patch regression suite (Astra Step 3 review)
+// ---------------------------------------------------------------------------
+
+test('Step 3: crossing the feedback cutoff during an answer does not restore independence', () => {
+  const q = makeQuestion({ id: 'cross', conceptId: 'cross', topic: 'Topic A' });
+  const t = 1_700_000_000_000;
+  const p = recordConceptFeedbackExposure(createInitialProgress(['Topic A']), 'cross', t);
+  const r = selectNextQuestion([q], p, null, 'adaptive');
+  assert.ok(r?.prediction);
+  const end = t + CONCEPT_EVIDENCE.FEEDBACK_COOLDOWN_MS;
+  const shown = { ...r, prediction: { ...r.prediction, predictedAtMs: end - 1000 } };
+  const out = applyAnswerToProgress(
+    p,
+    shown,
+    shown.correctIndices,
+    telemetryFor({ activeTimeMs: 2000 }),
+    { nowMs: end + 1000 }
+  );
+  const after = out.nextProgress;
+  assert.equal(after.conceptStats.cross.independentAttempts, 0);
+  assert.deepEqual(after.topicStats['Topic A'].eapLogPost, p.topicStats['Topic A'].eapLogPost);
+  assert.equal(isCalibrationEligible(after.answerHistory[0]), false);
+});
+
+test('Step 3: reviewing the solution 15 minutes ago prevents a new 12-hour retention credit', () => {
+  const q = makeQuestion({ id: 'gap', conceptId: 'gap', topic: 'Topic A' });
+  const r = shuffleQuestionForRender(q, 'adaptive', null);
+  const tel = telemetryFor({ activeTimeMs: 9000 });
+  const t = 1_700_000_000_000;
+  const end = t + CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS;
+  let p = applyAnswerToProgress(createInitialProgress(['Topic A']), r, r.correctIndices, tel, {
+    nowMs: t,
+  }).nextProgress;
+  p = recordConceptFeedbackExposure(p, 'gap', end - 15 * 60_000);
+  p = applyAnswerToProgress(p, r, r.correctIndices, tel, { nowMs: end }).nextProgress;
+  assert.equal(p.conceptStats.gap.independentAttempts, 2);
+  assert.equal(p.conceptStats.gap.separatedSuccessCount, 1);
+  assert.equal(p.conceptStats.gap.status, 'promising');
+});
+
+test('Step 3: legacy streak does not invent a verified prior success', () => {
+  const q = makeQuestion({ id: 'old', conceptId: 'old', topic: 'Topic A' });
+  const p = createInitialProgress(['Topic A']);
+  p.conceptStats.old = {
+    conceptId: 'old',
+    topic: 'Topic A',
+    attempts: 2,
+    correct: 2,
+    streak: 2,
+    stability: 3,
+    lastSeenAt: 2,
+    struggleCount: 0,
+    avgTimeRatio: 1,
+  };
+  assert.equal(getConceptStatus(p.conceptStats.old), 'promising');
+  const r = shuffleQuestionForRender(q, 'adaptive', null);
+  const next = applyAnswerToProgress(
+    p,
+    r,
+    r.correctIndices,
+    telemetryFor({ activeTimeMs: 9000 })
+  ).nextProgress;
+  assert.equal(next.conceptStats.old.separatedSuccessCount, 1);
+  assert.equal(next.conceptStats.old.status, 'promising');
+});
+
+test('Step 3: a hinted first success is not a prior failure', () => {
+  const q = makeQuestion({ id: 'hint-first', conceptId: 'hf', topic: 'Topic A' });
+  const r = shuffleQuestionForRender(q, 'adaptive', null);
+  const t = 1_700_000_000_000;
+  const tel = telemetryFor({ activeTimeMs: 9000 });
+  let p = applyAnswerToProgress(
+    createInitialProgress(['Topic A']),
+    r,
+    r.correctIndices,
+    { ...tel, hintUsed: true },
+    { nowMs: t }
+  ).nextProgress;
+  p = applyAnswerToProgress(p, r, r.correctIndices, tel, { nowMs: t + 86_400_000 }).nextProgress;
+  assert.equal(p.conceptStats.hf.status, 'promising');
+  assert.equal(p.conceptStats.hf.independentCorrect, 1);
+});
+
+test('Step 3: selector can deliver a delayed unseen twin as a recovery probe', () => {
+  const a = makeQuestion({ id: 'da', conceptId: 'delay', topic: 'Topic A' });
+  const b = makeQuestion({ id: 'db', conceptId: 'delay', topic: 'Topic A' });
+  const r = shuffleQuestionForRender(a, 'adaptive', null);
+  const tel = telemetryFor({ activeTimeMs: 9000 });
+  const p = applyAnswerToProgress(
+    createInitialProgress(['Topic A']),
+    r,
+    [wrongIndexOf(r)],
+    tel,
+    { nowMs: Date.now() - 3 * 86_400_000 }
+  ).nextProgress;
+  assert.ok(p.retryQueue.length);
+  p.questionNumber = p.retryQueue[0].dueAtQuestion;
+  const probe = selectNextQuestion([a, b], p, null, 'adaptive');
+  assert.ok(probe);
+  assert.equal(probe.source.id, 'db');
+  assert.equal(probe.deliveryMode, 'adaptive');
+  assert.equal(probe.retryId, p.retryQueue[0].id);
+  const next = applyAnswerToProgress(p, probe, probe.correctIndices, tel).nextProgress;
+  assert.equal(next.conceptStats.delay.status, 'recovered');
+  assert.equal(next.conceptStats.delay.independentAttempts, 2);
+  assert.equal(next.retryQueue.length, 0);
+});
+
+test('Step 3: a surprising easy miss raises more remediation urgency than a hard miss', () => {
+  function priority(elo: number): number {
+    const q = makeQuestion({ id: 'test', conceptId: 'test', topic: 'Topic A', elo });
+    const r = shuffleQuestionForRender(q, 'adaptive', null);
+    const out = applyAnswerToProgress(
+      createInitialProgress(['Topic A']),
+      r,
+      [wrongIndexOf(r)],
+      telemetryFor({ activeTimeMs: 9000 })
+    );
+    return computeConceptRemediationPriority(out.nextProgress.conceptStats.test);
+  }
+  assert.ok(priority(850) > priority(1550));
+});
+
+test('Step 3: Course Map mastered tier requires >= 75% retained concepts (not single-success promising)', () => {
+  const pool = [
+    makeQuestion({ id: 'cm-1', conceptId: 'cm-c1', topic: 'Topic A', elo: 1400 }),
+    makeQuestion({ id: 'cm-2', conceptId: 'cm-c2', topic: 'Topic A', elo: 1400 }),
+  ];
+  const tel = telemetryFor({ activeTimeMs: 9000 });
+  const t0 = Date.now() - 2 * 86_400_000;
+  let prog = createInitialProgress(['Topic A']);
+  // High Topic Elo (>= 75% mastery) but only 1 success per concept ('promising')
+  prog.topicStats['Topic A'].elo = 1450;
+  for (const q of pool) {
+    const r = shuffleQuestionForRender(q, 'adaptive', null);
+    prog = applyAnswerToProgress(prog, r, r.correctIndices, tel, { nowMs: t0 }).nextProgress;
+  }
+  const chPromising = computeChapterOverviews(pool, prog)[0];
+  assert.equal(chPromising.retainedConcepts, 0);
+  assert.notEqual(chPromising.tier, 'mastered', 'single-attempt promising concepts cannot grant mastered tier');
+
+  // Second separated independent success on both concepts -> retained -> mastered!
+  for (const q of pool) {
+    const r = shuffleQuestionForRender(q, 'adaptive', null);
+    prog = applyAnswerToProgress(prog, r, r.correctIndices, tel, { nowMs: Date.now() }).nextProgress;
+  }
+  const chRetained = computeChapterOverviews(pool, prog)[0];
+  assert.equal(chRetained.retainedConcepts, 2);
+  assert.equal(chRetained.tier, 'mastered');
 });

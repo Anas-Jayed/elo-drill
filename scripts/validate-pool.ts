@@ -96,6 +96,26 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
   const conceptCounts = new Map<string, number>();
   const conceptTopics = new Map<string, Set<string>>();
   let lengthBiasedCount = 0;
+  let singleIndexMultiSelectCount = 0;
+  let rawMarkupCount = 0;
+  let prefixedBulletCount = 0;
+
+  // Detect raw Markdown bold (`**...**`) or LaTeX (`$...$` with math syntax / common commands)
+  // while avoiding false positives on shell variables like `$HOME`, `$PATH`, `$@`, `$1`.
+  const MARKDOWN_BOLD_RE = /\*\*[^*\s][^*]*\*\*/;
+  const LATEX_INLINE_RE =
+    /(?<!\\)\$(?![\s$^<@?*(\d])([^$\n]*[\\^_{}=+\-*/0-9][^$\n]*)(?<![\\\s])\$(?![A-Za-z0-9_^<@?*(])/;
+  const LATEX_CMD_RE =
+    /\\(?:frac|sqrt|alpha|beta|gamma|theta|sum|prod|int|leq|geq|neq|times|infty)\b/;
+  const hasRawMarkup = (text: string): boolean => {
+    // Strip single-backtick inline code spans before scanning for raw Markdown/LaTeX
+    const outsideCode = text.replace(/`[^`]*`/g, ' ');
+    return (
+      MARKDOWN_BOLD_RE.test(outsideCode) ||
+      LATEX_INLINE_RE.test(outsideCode) ||
+      LATEX_CMD_RE.test(outsideCode)
+    );
+  };
 
   let multiSelectCount = 0;
   let eloMin = questions.length > 0 ? Infinity : 0;
@@ -118,6 +138,9 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     conceptTopics.set(q.conceptId, topicSet);
 
     if (q.isMultiSelect) multiSelectCount += 1;
+    if (q.isMultiSelect && q.correctIndices.length === 1) {
+      singleIndexMultiSelectCount += 1;
+    }
     if (q.elo < eloMin) eloMin = q.elo;
     if (q.elo > eloMax) eloMax = q.elo;
     eloSum += q.elo;
@@ -145,6 +168,30 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     if (q.codeSnippet && q.codeSnippet.trim().length > 0) withCodeSnippet += 1;
     if (q.explanation && q.explanation !== 'No explanation provided in question JSON.') {
       withCustomExplanation += 1;
+    }
+
+    const textFields = [
+      q.question,
+      ...q.options,
+      q.explanation,
+      q.hint ?? '',
+      ...(q.optionExplanations ?? []),
+    ];
+    if (textFields.some((f) => f && hasRawMarkup(f))) {
+      rawMarkupCount += 1;
+    }
+  }
+
+  if (parsed.chapterNotes) {
+    for (const bullets of Object.values(parsed.chapterNotes)) {
+      for (const bullet of bullets) {
+        if (/^\s*[-*•]\s+/.test(bullet)) {
+          prefixedBulletCount += 1;
+        }
+        if (hasRawMarkup(bullet)) {
+          rawMarkupCount += 1;
+        }
+      }
     }
   }
 
@@ -182,6 +229,21 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
   if (lengthBiasedCount > 0) {
     warnings.push(
       `${lengthBiasedCount} single-choice question(s) have a noticeably longer correct option (>1.8x distractor avg length).`
+    );
+  }
+  if (singleIndexMultiSelectCount > 0) {
+    warnings.push(
+      `${singleIndexMultiSelectCount} question(s) have isMultiSelect=true with only 1 correct index (gets wrong c=0.10 guessing floor).`
+    );
+  }
+  if (rawMarkupCount > 0) {
+    warnings.push(
+      `${rawMarkupCount} item(s)/note(s) contain raw Markdown bold (**...**) or LaTeX ($...$ / \\cmd) which FormatCodeText renders literally.`
+    );
+  }
+  if (prefixedBulletCount > 0) {
+    warnings.push(
+      `${prefixedBulletCount} chapterNotes bullet(s) start with "-", "*", or "•" (array entries should be plain text without bullet prefixes).`
     );
   }
   if (questions.length > 0 && withCustomExplanation < questions.length) {

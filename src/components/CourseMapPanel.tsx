@@ -102,43 +102,69 @@ export function CourseMapPanel({
         </button>
       </div>
 
-      {/* Poisson-Binomial Exam-Day Grade Projection (Today vs +7 days FSRS-6) */}
+      {/* Blueprint-stratified Bayesian exam predictive distribution (Today vs +7 days, no study) */}
       {progress.totalAnswered > 0 && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A]/90 px-4 py-3">
-          <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
-              {t.examProjectionTitle}
+        <div className="mb-4 rounded-xl border border-[#1E293B] bg-[#0F172A]/90 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
+                {t.examProjectionTitle}
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] text-[#64748B] tabular-nums">
+                {t.examModelRangeLabel} · 3PL-IRT EAP × FSRS-6
+              </div>
             </div>
-            <div className="mt-0.5 font-mono text-[11px] text-[#64748B] tabular-nums">
-              Poisson-Binomial · 3PL-IRT EAP × FSRS-6
-            </div>
+            {examNow.evidenceQuality === 'insufficient' ? (
+              <div className="max-w-xs text-right text-[11px] text-[#94A3B8]">
+                {t.examInsufficientEvidence}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                <div className="text-right">
+                  <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
+                    {t.examProjectionNow}
+                  </div>
+                  <div className="text-base font-bold text-[#ECFDF5]">
+                    {examNow.expectedGrade20.toFixed(1)}
+                    <span className="text-xs font-normal text-[#6EE7B7]"> / 20</span>{' '}
+                    <span className="text-xs font-normal text-[#64748B]">
+                      [{examNow.rangeLow20.toFixed(1)}–{examNow.rangeHigh20.toFixed(1)}]
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[#6EE7B7]">
+                    {t.examPassChanceLabel(Math.round(examNow.passProb * 100))}
+                  </div>
+                </div>
+                <div className="h-7 w-px bg-[#1E293B]" />
+                <div className="text-right">
+                  <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
+                    {t.examProjectionIn7d}
+                  </div>
+                  <div className="text-base font-bold text-[#FDE68A]">
+                    {examIn7d.expectedGrade20.toFixed(1)}
+                    <span className="text-xs font-normal text-[#FBBF24]"> / 20</span>{' '}
+                    <span className="text-xs font-normal text-[#64748B]">
+                      [{examIn7d.rangeLow20.toFixed(1)}–{examIn7d.rangeHigh20.toFixed(1)}]
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[#FBBF24]">
+                    {t.examPassChanceLabel(Math.round(examIn7d.passProb * 100))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
-          <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
-            <div className="text-right">
-              <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
-                {t.examProjectionNow}
-              </div>
-              <div className="text-base font-bold text-[#ECFDF5]">
-                {examNow.expectedGrade20.toFixed(1)}
-                <span className="text-xs font-normal text-[#6EE7B7]"> / 20</span>{' '}
-                <span className="text-xs font-normal text-[#64748B]">
-                  [{examNow.ci95Low20.toFixed(1)}–{examNow.ci95High20.toFixed(1)}]
-                </span>
-              </div>
-            </div>
-            <div className="h-7 w-px bg-[#1E293B]" />
-            <div className="text-right">
-              <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
-                {t.examProjectionIn7d}
-              </div>
-              <div className="text-base font-bold text-[#FDE68A]">
-                {examIn7d.expectedGrade20.toFixed(1)}
-                <span className="text-xs font-normal text-[#FBBF24]"> / 20</span>{' '}
-                <span className="text-xs font-normal text-[#64748B]">
-                  [{examIn7d.ci95Low20.toFixed(1)}–{examIn7d.ci95High20.toFixed(1)}]
-                </span>
-              </div>
-            </div>
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[#64748B] tabular-nums">
+            <span>{t.examCoverageLabel(examNow.seenConcepts, examNow.totalConcepts)}</span>
+            <span>
+              {t.examEvidenceLabel}: {t.examEvidenceQuality[examNow.evidenceQuality]}
+            </span>
+            {examNow.isShortened && examNow.examLength > 0 && (
+              <span className="text-[#FBBF24]">{t.examShortForm(examNow.examLength)}</span>
+            )}
+            {examIn7d.insufficientRetentionData && (
+              <span className="text-[#FBBF24]">{t.examRetentionUnavailable}</span>
+            )}
           </div>
         </div>
       )}
@@ -180,7 +206,15 @@ export function CourseMapPanel({
                     </div>
                     <p className="mt-1 font-mono text-[11px] text-[#64748B] tabular-nums">
                       {ch.seenConcepts}/{ch.totalConcepts} {t.colConcepts.toLowerCase()} ·{' '}
-                      {ch.seenQuestions}/{ch.totalQuestions} {t.colQs}
+                      {t.conceptsDemonstrated(ch.masteredConcepts, ch.totalConcepts)}
+                      {(ch.reviewConcepts ?? 0) > 0 && (
+                        <>
+                          {' · '}
+                          <span className="text-[#FBBF24]">
+                            {t.conceptsToReview(ch.reviewConcepts ?? 0)}
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
 

@@ -21,7 +21,6 @@ import {
   selectNextQuestion,
   syncProgressWithPool,
 } from './engine/eloEngine';
-import { resetNeuralModelToHumanPrior } from './engine/neuralPredictor';
 import {
   mergeQuestionPools,
   parseQuestionsJson,
@@ -898,10 +897,6 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, []);
 
-  const handleResetNeuralModel = useCallback(() => {
-    setProgress((prev) => ({ ...prev, neuralModel: resetNeuralModelToHumanPrior() }));
-  }, []);
-
   // Keyboard shortcuts: 1-4 select, Enter submit/next, S skip, M map, A analytics, H history, Esc back
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -987,7 +982,15 @@ export default function App() {
   const effectiveView: AppView = pool.length === 0 ? 'pools' : view;
   const parSeconds =
     currentQuestion?.expectedTimeMs && session.mode === 'code_blitz'
-      ? Math.max(8, Math.round(currentQuestion.expectedTimeMs / 1000))
+      ? Math.max(
+          8,
+          Math.round(
+            (currentQuestion.expectedTimeMs *
+              Math.exp(-Math.max(-0.7, Math.min(0.7, progress.personalSpeedTau ?? 0))) *
+              1.5) /
+              1000
+          )
+        )
       : null;
 
   return (
@@ -1035,7 +1038,6 @@ export default function App() {
             lang={lang}
             onBack={() => setView('quiz')}
             onDrillTopic={handleDrillTopic}
-            onResetNeuralModel={handleResetNeuralModel}
           />
         ) : effectiveView === 'history' ? (
           <HistoryPanel

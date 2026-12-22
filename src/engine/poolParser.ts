@@ -74,12 +74,21 @@ function sanitizeRawJsonInput(raw: string): string {
   const fenced = text.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/i);
   if (fenced) {
     text = fenced[1].trim();
-  }
-  // If extra text precedes '[' or follows ']', extract the outermost JSON array
-  const firstBracket = text.indexOf('[');
-  const lastBracket = text.lastIndexOf(']');
-  if (firstBracket !== -1 && lastBracket > firstBracket && !text.startsWith('{')) {
-    text = text.slice(firstBracket, lastBracket + 1);
+  } else {
+    // If extra prose precedes/follows a root JSON object or array, extract the outermost container
+    const firstBracket = text.indexOf('[');
+    const lastBracket = text.lastIndexOf(']');
+    const firstBrace = text.indexOf('{');
+    const lastBrace = text.lastIndexOf('}');
+    if (
+      firstBrace !== -1 &&
+      lastBrace > firstBrace &&
+      (firstBracket === -1 || firstBrace < firstBracket)
+    ) {
+      text = text.slice(firstBrace, lastBrace + 1);
+    } else if (firstBracket !== -1 && lastBracket > firstBracket && !text.startsWith('{')) {
+      text = text.slice(firstBracket, lastBracket + 1);
+    }
   }
   // Remove trailing commas before ']' or '}' (common copy-paste / LLM slip)
   text = text.replace(/,\s*([}\]])/g, '$1');
@@ -258,6 +267,12 @@ function validateQuestionItem(item: unknown, index: number): { question?: PoolQu
     uniqueIndices.add(num);
   }
   const correctIndices = [...uniqueIndices].sort((a, b) => a - b);
+
+  if (correctIndices.length >= 4) {
+    return {
+      error: `Item #${index + 1} (${id}): "correctIndices" cannot mark all 4 options as correct (use 1 for single-select, or 2–3 for multi-select).`,
+    };
+  }
 
   const isMultiSelect =
     typeof rec.isMultiSelect === 'boolean'

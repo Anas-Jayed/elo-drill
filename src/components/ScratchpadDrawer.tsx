@@ -239,8 +239,14 @@ export function ScratchpadDrawer({ isOpen, onToggle, lang }: ScratchpadDrawerPro
 
   return (
     <aside
-      style={{ width: `${width}px`, maxWidth: 'calc(100vw - 16px)' }}
-      className="fixed bottom-3 right-2 top-16 z-40 flex shrink-0 overflow-hidden rounded-xl border border-[#243247] bg-[#111827] shadow-2xl shadow-black/60 lg:sticky lg:top-20 lg:z-10 lg:h-[calc(100vh-7rem)] lg:self-start"
+      style={{
+        width: `${width}px`,
+        maxWidth: 'calc(100vw - 16px)',
+        top: 'calc(var(--top-bar-height, 72px) + 12px)',
+        height: 'calc(100dvh - var(--top-bar-height, 72px) - 24px)',
+        minHeight: '260px',
+      }}
+      className="fixed right-2 z-40 flex shrink-0 overflow-hidden rounded-xl border border-[#243247] bg-[#111827] shadow-2xl shadow-black/60 lg:sticky lg:z-10 lg:self-start"
       aria-label={t.scratchpadTitle}
     >
       {/* Left Resize Handle */}

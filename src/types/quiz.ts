@@ -15,6 +15,16 @@ export interface PoolQuestion {
   optionExplanations?: [string, string, string, string] | null;
 }
 
+/** Frozen pre-answer forecast captured at question selection time (or marked as fallback). */
+export interface PredictionSnapshot {
+  readonly modelVersion: number;
+  readonly modelKind: 'irt-v2' | 'neural-legacy';
+  readonly forecastOrigin: 'selection' | 'submit_fallback';
+  readonly predictedAtMs: number;
+  readonly predictedProb: number;
+  readonly guessingFloor: number;
+}
+
 export interface RenderedQuestion {
   source: PoolQuestion;
   instanceKey: string;
@@ -25,8 +35,10 @@ export interface RenderedQuestion {
   isMultiSelect: boolean;
   deliveryMode: 'adaptive' | 'retry_twin' | 'retry_shuffled' | 'recycled';
   retryId: string | null;
-  // Phase 1 neural-hybrid metadata (all optional for backward compatibility)
+  // Selection-time prediction & metadata (all optional for backward compatibility)
   predictedProb?: number;
+  /** v2 frozen pre-answer prediction snapshot (never recomputed at submit time) */
+  prediction?: PredictionSnapshot;
   expectedTimeMs?: number;
   difficultyTier?: DifficultyTier;
   selectionReason?: string;
@@ -80,7 +92,11 @@ export interface BehavioralAnalysis {
   struggleScore: number;
   hesitationScore: number;
   guessScore: number;
-  /** Multiplier applied to skill/neural updates (e.g. 0.25..1.25) */
+  /** Outcome-independent measurement validity weight in [0, 1] (v2 Stage A) */
+  measurementWeight?: number;
+  /** Whether the learner switched away from the tab (tracked separately, never auto-penalized) */
+  interrupted?: boolean;
+  /** Legacy alias mirroring outcome-independent measurement weight in v2 */
   learningWeight: number;
   summaryKey: BehavioralState;
   /** Wise & Kong (2005) RTE × Baker et al. (2004) on-task effort in [0, 1] */
@@ -91,24 +107,63 @@ export interface BehavioralAnalysis {
   srtScore?: number;
 }
 
+export type ConceptStatus =
+  | 'unseen'
+  | 'promising'
+  | 'needs_review'
+  | 'priority_review'
+  | 'recovered_assisted'
+  | 'recovered'
+  | 'retained';
+
 export interface ConceptStats {
   conceptId: string;
   topic: string;
-  elo: number;
-  /** Rating deviation / uncertainty, starts at 220, clamped 45..260 */
-  rd: number;
+  /** Lifetime valid practice attempts (includes valid assisted retries; excludes invalid spam). */
   attempts: number;
+  /** Lifetime valid correct answers. */
   correct: number;
+  /** Consecutive valid correct answers. */
   streak: number;
-  /** Spaced repetition memory stability in question-steps, starts at 3 */
+  /** FSRS-6 memory stability in days. */
   stability: number;
+  /** Valid practice question number of the last review. */
   lastSeenAt: number;
   struggleCount: number;
   avgTimeRatio: number;
-  /** Phase 2 (optional): FSRS-5 intrinsic difficulty of this concept, 1..10 */
+  /** FSRS-6 intrinsic difficulty of this concept, 1..10 */
   fsrsDifficulty?: number;
-  /** Phase 2 (optional): wall-clock ms of the last review (cross-day forgetting) */
+  /** Wall-clock ms of the last valid review (FSRS-6 cross-day forgetting clock) */
   lastSeenTimestamp?: number;
+
+  // --- ELO Drill v2 Step 3: Regularized 3PL Concept Evidence & Status ---
+  /** Exponentially discounted (rho = 0.85) accumulated 3PL likelihood gradient G_j */
+  scoreSum?: number;
+  /** Exponentially discounted (rho = 0.85) accumulated 3PL Fisher information I_j */
+  informationSum?: number;
+  /** Count of independent assessment attempts (excludes assisted retries, feedback cooldown & spam) */
+  independentAttempts?: number;
+  /** Count of independent correct answers */
+  independentCorrect?: number;
+  /** Consecutive failures since last validated recovery */
+  consecutiveFailures?: number;
+  /** Count of sufficiently separated (>= 12h) clean independent successes since last failure */
+  separatedSuccessCount?: number;
+  /** Wall-clock ms of last independent measurement opportunity */
+  lastIndependentAtMs?: number;
+  /** Wall-clock ms of last clean independent success (for >= 12h retention separation) */
+  lastIndependentSuccessAtMs?: number;
+  /** Wall-clock ms of last failure */
+  lastFailureAtMs?: number;
+  /** Wall-clock ms of last solution/feedback exposure */
+  lastFeedbackAtMs?: number;
+  /** Evidence-based student-facing concept status */
+  status?: ConceptStatus;
+
+  /** @deprecated Legacy v1 independent Concept Elo — no longer updated in v2. */
+  elo?: number;
+  /** @deprecated Legacy v1 independent Concept RD — no longer updated in v2. */
+  rd?: number;
 }
 
 export interface AnswerHistoryEntry {
@@ -128,10 +183,14 @@ export interface AnswerHistoryEntry {
   difficultyTier: DifficultyTier;
   isCorrect: boolean;
   predictedProb: number;
+  /** v2 frozen pre-answer prediction snapshot captured at selection time */
+  prediction?: PredictionSnapshot;
   eloDelta: number;
   behavior: BehavioralAnalysis;
   telemetry: QuestionTelemetry;
   deliveryMode: RenderedQuestion['deliveryMode'];
+  /** v2: true for valid practice attempts (including valid retries); false for invalid rapid/accidental submissions */
+  isValidAttempt?: boolean;
 }
 
 /** A single experience sample kept for mini-batch experience replay. */
@@ -199,8 +258,12 @@ export interface TopicStats {
   recentAccuracy?: number;
   /** SOTA Psychometrics (optional): 41-node 3PL-IRT EAP log-posterior (Bock & Mislevy, 1982) */
   eapLogPost?: number[];
-  /** SOTA Psychometrics (optional): wall-clock ms of last topic answer for Glicko-2 RD drift */
+  /** v2 (optional): model version that produced `eapLogPost` (separates topic posterior compatibility from whole-state migration) */
+  eapModelVersion?: 2;
+  /** SOTA Psychometrics (optional): wall-clock ms of last topic answer */
   lastAnsweredTimestamp?: number;
+  /** v2 (optional): wall-clock ms of last EAP idle diffusion so fractional intervals are never lost */
+  lastDiffusionAt?: number;
 }
 
 export interface QuestionHistoryStat {
@@ -239,12 +302,16 @@ export interface UserProgress {
   lastQuestionId: string | null;
   skippedQuestionIds: string[];
   // --- Phase 1 additions (filled by migration / createInitialProgress) ---
-  /** Per-concept mastery model with Glicko-inspired RD + spaced repetition stability */
+  /** Per-concept FSRS-6 retention + v2 regularized concept evidence & status */
   conceptStats: Record<string, ConceptStats>;
+  /** Wall-clock ms of last solution/feedback exposure per conceptId (independent of valid attempts & FSRS init) */
+  feedbackExposureAtMs?: Record<string, number>;
   /** Last 500 answered questions (newest last) */
   answerHistory: AnswerHistoryEntry[];
-  /** Online residual-MLP state (serializable) */
-  neuralModel: NeuralModelState;
+  /** Legacy optional offline neural state (disabled in production v2) */
+  neuralModel?: NeuralModelState;
+  /** Engine derived-state schema version (v2 = canonical Bayesian 3PL-IRT) */
+  engineStateVersion?: number;
   difficultyMode: DifficultyMode;
   currentStreak: number;
   bestStreak: number;
@@ -294,6 +361,10 @@ export interface ChapterOverview {
   totalConcepts: number;
   seenConcepts: number;
   masteredConcepts: number;
+  /** Concepts with validated multi-session `retained` status and healthy FSRS recall */
+  retainedConcepts?: number;
+  /** Concepts currently in `needs_review` or `priority_review` */
+  reviewConcepts?: number;
   elo: number;
   masteryPct: number;
   avgRetrievability: number;
@@ -310,16 +381,20 @@ export interface SubmissionFeedback {
   eloDelta: number;
   expectedScore: number;
   retryScheduledIn: number | null;
-  // --- Phase 1 additions (optional, backward compatible) ---
+  // --- Phase 1 / v2 additions (optional, backward compatible) ---
   behavior?: BehavioralAnalysis;
   predictedProb?: number;
-  /** Concept mastery on a 0..100 scale */
+  /** v2 evidence-based student-facing concept status after this submission */
+  conceptStatus?: ConceptStatus;
+  /** v2 concept status immediately prior to this submission */
+  previousConceptStatus?: ConceptStatus;
+  /** @deprecated Legacy 0..100 concept Elo percentage — replaced by `conceptStatus` in v2 */
   conceptMastery?: number;
   difficultyTier?: DifficultyTier;
-  /** Populated when the student nails a retry twin or overcomes a previously missed concept */
-  breakthrough?: { previousMastery: number; newMastery: number } | null;
+  /** Populated on meaningful concept status upgrades (recovery or validated retention) */
+  breakthrough?: { previousStatus: ConceptStatus; newStatus: ConceptStatus } | null;
 }
 
-export const INITIAL_TOPIC_ELO = 1000;
+export const INITIAL_TOPIC_ELO = 1200;
 export const ELO_K_FACTOR = 40;
 export const ANSWER_HISTORY_CAP = 500;

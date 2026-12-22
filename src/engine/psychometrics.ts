@@ -1,20 +1,91 @@
-import type { AnswerHistoryEntry, DifficultyMode, PoolQuestion, UserProgress } from '../types/quiz';
-import { fsrs6Retrievability } from './fsrs';
+import type {
+  AnswerHistoryEntry,
+  DifficultyMode,
+  PoolQuestion,
+  TopicStats,
+  UserProgress,
+} from '../types/quiz';
+import { FSRS6_WEIGHTS } from './fsrs';
 
 /**
- * State-of-the-art client-side psychometric primitives (< 0.1 ms per call):
+ * Client-side 3PL-IRT Bayesian psychometric core (ELO Drill v2):
  *
+ * - Centralized `PSYCHOMETRICS` constants with `a = Math.LN10 / 2`, so the
+ *   pointwise 3PL curve is algebraically identical to base-10 Elo
+ *   `c + (1 - c) / (1 + 10^((qElo - Elo) / 400))` on latent odds.
  * - Bock & Mislevy (1982): 41-node 3PL-IRT Bayesian EAP quadrature
- * - Glickman (2012): Glicko-2 inspired temporal uncertainty inflation across idle days
- * - Chang & Ying (1996): Global Kullback-Leibler (KL) information for CAT selection
- * - Wilson et al. (2019, Nature Communications): 85% Rule optimal learning target
- * - Poisson-Binomial exam-day /20 score prediction with 95% credible interval
- * - Murphy (1973) & Gneiting & Raftery (2007): ECE + Brier decomposition
+ * - Lazy in-memory `ItemCurve` cache with optional 3-point Gauss-Hermite
+ *   difficulty-uncertainty quadrature (`sigmaB`)
+ * - Posterior predictive probability, posterior Mutual Information, edge-mass
+ *   diagnostics, and variance-preserving nearest-neighbor idle diffusion
+ * - Murphy (1973) / Gneiting & Raftery (2007) calibration metrics
  */
 
-export const EAP_GRID_SIZE = 41;
-export const EAP_THETA_MIN = -4.0;
-export const EAP_THETA_STEP = 0.2;
+export const PSYCHOMETRICS = {
+  ELO_CENTER: 1200,
+  ELO_SCALE: 200,
+
+  /** Exact base-10 Elo slope: a * (theta - b) = (ln(10) / 400) * (Elo - qElo). */
+  DISCRIMINATION: Math.LN10 / 2,
+
+  /** Structural guessing-floor priors (uncalibrated format assumptions). */
+  GUESS_SINGLE: 0.25,
+  GUESS_MULTI: 0.1,
+
+  THETA_MIN: -4.0,
+  THETA_MAX: 4.0,
+  THETA_STEP: 0.2,
+  GRID_SIZE: 41,
+
+  /** Neutral starting topic ability prior: N(0, 1.25^2) -> Elo N(1200, 250^2). */
+  PRIOR_MEAN: 0,
+  PRIOR_SD: 1.25,
+} as const;
+
+/**
+ * ELO Drill v2 Step 3 — Regularized Concept Evidence & Separation Constants.
+ * Concept offset is an exponentially discounted local Fisher-scoring residual
+ * relative to the topic's canonical 3PL ability estimate (not an independent Elo).
+ */
+export const CONCEPT_EVIDENCE = {
+  /** Provisional exponential recency discount per independent concept attempt. */
+  DECAY_RHO: 0.85,
+  /** Fixed regularization constant lambda (never decayed). */
+  REGULARIZATION_LAMBDA: 2.0,
+  /** Safety clamp on regularized concept residual offset (theta units). */
+  MAX_ABS_OFFSET: 2.5,
+  /** Feedback-exposure cooldown (ms): same-concept attempts within 10 minutes of
+   *  seeing the solution/explanation are locally dependent, not independent. */
+  FEEDBACK_COOLDOWN_MS: 10 * 60_000,
+  /** Minimum elapsed separation (ms) for an independent success to qualify as
+   *  delayed recovery (`recovered`) or separated retention (`retained`). */
+  RECOVERY_SEPARATION_MS: 12 * 60 * 60_000,
+} as const;
+
+/**
+ * ELO Drill v2 Step 4 — Blueprint-Stratified Exam Predictive PMF Constants.
+ */
+export const EXAM_PREDICTION = {
+  /** Default representative mock exam length (independent concepts). */
+  DEFAULT_EXAM_LENGTH: 20,
+  /** Prior pseudo-count kappa_D for shrunk unseen-concept incremental retention. */
+  RETENTION_PRIOR_STRENGTH: 4,
+  /** Provisional stability prior (days) for unseen concepts: FSRS-6 S0(Good). */
+  RETENTION_PRIOR_STABILITY_DAYS: FSRS6_WEIGHTS[2],
+  /** Minimum valid answers in pool topics before showing measured readiness. */
+  MIN_EVIDENCE_ANSWERS: 5,
+  /** Minimum seen distinct concepts before showing measured readiness. */
+  MIN_EVIDENCE_CONCEPTS: 3,
+  /** Minimum seen distinct concepts for a non-empty +days retention projection. */
+  MIN_RETENTION_CONCEPTS: 4,
+  /** Minimum distinct-concept coverage fraction for a reliable +days projection. */
+  MIN_RETENTION_COVERAGE: 0.15,
+} as const;
+
+export const EAP_GRID_SIZE = PSYCHOMETRICS.GRID_SIZE;
+export const EAP_THETA_MIN = PSYCHOMETRICS.THETA_MIN;
+export const EAP_THETA_MAX = PSYCHOMETRICS.THETA_MAX;
+export const EAP_THETA_STEP = PSYCHOMETRICS.THETA_STEP;
 
 /** Precomputed 41-node quadrature grid in [-4.0, +4.0]. */
 export const EAP_THETA_GRID: readonly number[] = Array.from(
@@ -22,8 +93,154 @@ export const EAP_THETA_GRID: readonly number[] = Array.from(
   (_, k) => Number((EAP_THETA_MIN + k * EAP_THETA_STEP).toFixed(2))
 );
 
-const ELO_CENTER = 1200;
-const ELO_SCALE = 200;
+const ELO_CENTER = PSYCHOMETRICS.ELO_CENTER;
+const ELO_SCALE = PSYCHOMETRICS.ELO_SCALE;
+const ELO_MIN = Math.round(ELO_CENTER + EAP_THETA_MIN * ELO_SCALE); // 400
+const ELO_MAX = Math.round(ELO_CENTER + EAP_THETA_MAX * ELO_SCALE); // 2000
+
+const SQRT3 = Math.sqrt(3);
+const MAX_CURVE_CACHE_SIZE = 2048;
+
+/**
+ * Shared structural guessing-floor prior across IRT and Elo:
+ * 0.25 for 4-option single-select, 0.10 for 2-or-3-correct multi-select.
+ */
+export function guessingFloor(isMultiSelect: boolean): number {
+  return isMultiSelect ? PSYCHOMETRICS.GUESS_MULTI : PSYCHOMETRICS.GUESS_SINGLE;
+}
+
+/**
+ * Endpoint-safe binary Shannon entropy in nats:
+ *   H(p) = -p ln(p) - (1 - p) ln(1 - p), with H(0) = H(1) = 0.
+ */
+export function binaryEntropy(p: number): number {
+  if (!Number.isFinite(p) || p <= 0 || p >= 1) return 0;
+  return -(p * Math.log(p) + (1 - p) * Math.log(1 - p));
+}
+
+/**
+ * 3PL Fisher Information at pointwise response probability `p`:
+ *   I(theta) = a^2 * (p - c)^2 * (1 - p) / (p * (1 - c)^2)
+ * Valid only for the pointwise 3PL curve (do not apply blindly to marginalized curves).
+ */
+export function fisher3plInfo(
+  p: number,
+  guessing: number = PSYCHOMETRICS.GUESS_SINGLE,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION
+): number {
+  const c = clamp(guessing, 0, 0.5);
+  const a = clamp(discrimination, 0.2, 3.0);
+  const x = clamp(p, c, 1 - 1e-12);
+  if (x <= c) return 0;
+  return (a * a * (x - c) * (x - c) * (1 - x)) / (x * (1 - c) * (1 - c));
+}
+
+export interface ConceptEvidenceAccumulator {
+  scoreSum: number;
+  informationSum: number;
+}
+
+/**
+ * Pointwise 3PL likelihood gradient g_i and Fisher information I_i for a single
+ * independent concept attempt evaluated at the topic ability reference `topicTheta`:
+ *   g_i = a * (y_i - p_i) * (p_i - c_i) / (p_i * (1 - c_i))
+ *   I_i = a^2 * (p_i - c_i)^2 * (1 - p_i) / (p_i * (1 - c_i)^2)
+ */
+export function computeConceptScoreAndInfo(
+  topicTheta: number,
+  itemElo: number,
+  isCorrect: boolean,
+  isMultiSelect: boolean,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION
+): { p: number; score: number; information: number } {
+  const c = guessingFloor(isMultiSelect);
+  const a = clamp(discrimination, 0.2, 3.0);
+  const b = eloToTheta(itemElo);
+  const p = irt3plProb(topicTheta, b, a, c);
+  if (p <= c || p >= 1) {
+    return { p, score: 0, information: 0 };
+  }
+  const y = isCorrect ? 1 : 0;
+  const factor = (p - c) / (p * (1 - c));
+  const score = a * (y - p) * factor;
+  const information = fisher3plInfo(p, c, a);
+  return { p, score, information };
+}
+
+/**
+ * Exponentially discounted local Fisher-scoring update for a concept's residual:
+ *   G' = rho * G + w * g
+ *   I' = rho * I + w * I_i
+ *
+ * Safeguards:
+ * - Zero/non-positive weight is an exact no-op (never decays on assisted retries
+ *   or invalid attempts).
+ * - Regularization lambda is never stored or decayed here.
+ */
+export function updateConceptEvidence(
+  prev: ConceptEvidenceAccumulator,
+  score: number,
+  information: number,
+  weight: number,
+  rho: number = CONCEPT_EVIDENCE.DECAY_RHO
+): ConceptEvidenceAccumulator {
+  const prevG = Number.isFinite(prev.scoreSum) ? prev.scoreSum : 0;
+  const prevI =
+    Number.isFinite(prev.informationSum) && prev.informationSum > 0
+      ? prev.informationSum
+      : 0;
+  if (!Number.isFinite(weight) || weight <= 0) {
+    return { scoreSum: prevG, informationSum: prevI };
+  }
+  const safeRho = clamp(rho, 0, 1);
+  const safeScore = Number.isFinite(score) ? score : 0;
+  const safeInfo = Number.isFinite(information) && information > 0 ? information : 0;
+  return {
+    scoreSum: safeRho * prevG + weight * safeScore,
+    informationSum: Math.max(0, safeRho * prevI + weight * safeInfo),
+  };
+}
+
+/**
+ * Regularized concept residual offset delta_hat = G / (lambda + I),
+ * clamped to [-MAX_ABS_OFFSET, +MAX_ABS_OFFSET] in theta units.
+ * Negative values indicate historical difficulty-adjusted weakness relative to topic ability.
+ */
+export function computeConceptOffset(
+  scoreSum: number,
+  informationSum: number,
+  lambda: number = CONCEPT_EVIDENCE.REGULARIZATION_LAMBDA
+): number {
+  const g = Number.isFinite(scoreSum) ? scoreSum : 0;
+  const info = Number.isFinite(informationSum) && informationSum > 0 ? informationSum : 0;
+  const safeLambda = Number.isFinite(lambda) && lambda > 0 ? lambda : CONCEPT_EVIDENCE.REGULARIZATION_LAMBDA;
+  return clamp(
+    g / (safeLambda + info),
+    -CONCEPT_EVIDENCE.MAX_ABS_OFFSET,
+    CONCEPT_EVIDENCE.MAX_ABS_OFFSET
+  );
+}
+
+/**
+ * FSRS-6 incremental retention multiplier over `daysAhead` without study:
+ *   D(d) = R(t + d, S) / R(t, S) = (1 + f * d / (S + f * t))^(-w20)
+ * Equals 1.0 exactly at daysAhead = 0 and decays monotonically for daysAhead > 0.
+ */
+export function fsrs6IncrementalDecay(
+  elapsedDays: number,
+  daysAhead: number,
+  stability: number,
+  decayParam: number = FSRS6_WEIGHTS[20]
+): number {
+  const d = Math.max(0, Number.isFinite(daysAhead) ? daysAhead : 0);
+  if (d === 0) return 1;
+  const t = Math.max(0, Number.isFinite(elapsedDays) ? elapsedDays : 0);
+  const s = Math.max(0.1, Number.isFinite(stability) ? stability : 0.1);
+  const w20 = clamp(decayParam, 0.05, 0.9);
+  const factor = Math.pow(0.9, -1 / w20) - 1;
+  const mult = Math.exp(-w20 * Math.log1p((factor * d) / (s + factor * t)));
+  return Number.isFinite(mult) ? clamp(mult, 0.01, 1) : 0.01;
+}
 
 function clamp(v: number, min: number, max: number): number {
   if (!Number.isFinite(v)) return min;
@@ -32,14 +249,22 @@ function clamp(v: number, min: number, max: number): number {
   return v;
 }
 
+/**
+ * Convert an Elo-scale value (integer or fractional, including out-of-range
+ * imported item difficulties) to the latent theta scale: (elo - 1200) / 200.
+ */
 export function eloToTheta(elo: number): number {
   const safe = Number.isFinite(elo) ? elo : ELO_CENTER;
-  return clamp((safe - ELO_CENTER) / ELO_SCALE, -4, 4);
+  return (safe - ELO_CENTER) / ELO_SCALE;
 }
 
+/**
+ * Convert a latent ability theta on the quadrature grid [-4, +4] to the
+ * displayed Elo scale [400, 2000].
+ */
 export function thetaToElo(theta: number): number {
   const safe = Number.isFinite(theta) ? theta : 0;
-  return Math.round(clamp(ELO_CENTER + safe * ELO_SCALE, 400, 2200));
+  return Math.round(clamp(ELO_CENTER + safe * ELO_SCALE, ELO_MIN, ELO_MAX));
 }
 
 /**
@@ -62,91 +287,381 @@ function normalizeLogPosterior(raw: number[]): number[] {
 }
 
 /**
- * Standard Gaussian N(0, 1) prior over the 41 quadrature nodes (log-probabilities).
- * Optionally centered at a given Elo (e.g. initial topic Elo 1000 -> theta = -1.0).
+ * Validate that a persisted or caller-supplied log-posterior has the exact
+ * grid shape and strictly finite numeric entries (rejects NaN, null, sparse arrays).
  */
-export function createEapPriorLogPost(priorMeanTheta = 0, priorSd = 1.25): number[] {
-  const sd = Math.max(0.25, priorSd);
-  const raw = EAP_THETA_GRID.map((th) => -0.5 * Math.pow((th - priorMeanTheta) / sd, 2));
-  return normalizeLogPosterior(raw);
+export function isValidLogPosterior(logPost: unknown): logPost is number[] {
+  if (!Array.isArray(logPost) || logPost.length !== EAP_GRID_SIZE) return false;
+  for (let k = 0; k < EAP_GRID_SIZE; k++) {
+    const v = logPost[k];
+    if (typeof v !== 'number' || !Number.isFinite(v)) return false;
+  }
+  return true;
 }
 
 /**
- * 3-Parameter Logistic (3PL-IRT) probability of a correct response:
+ * Convert a log-posterior (or neutral prior if invalid/corrupted) into a
+ * normalized Float64Array summing to 1. Call once per topic per selection pass
+ * and reuse across candidates via `evaluateItemCurve`.
+ */
+export function logPostToProbs(logPost: number[] | undefined): Float64Array {
+  const lp = isValidLogPosterior(logPost) ? logPost : createEapPriorLogPost();
+  const probs = new Float64Array(EAP_GRID_SIZE);
+  let sumP = 0;
+  for (let k = 0; k < EAP_GRID_SIZE; k++) {
+    const p = Math.exp(clamp(lp[k], -60, 0));
+    probs[k] = p;
+    sumP += p;
+  }
+  const invSum = sumP > 0 ? 1 / sumP : 1 / EAP_GRID_SIZE;
+  for (let k = 0; k < EAP_GRID_SIZE; k++) {
+    probs[k] *= invSum;
+  }
+  return probs;
+}
+
+/**
+ * Neutral Gaussian prior over the 41 quadrature nodes (log-probabilities).
+ * Defaults to N(0, 1.25^2), i.e. Elo N(1200, 250^2) before grid truncation.
+ */
+export function createEapPriorLogPost(
+  priorMeanTheta: number = PSYCHOMETRICS.PRIOR_MEAN,
+  priorSd: number = PSYCHOMETRICS.PRIOR_SD
+): number[] {
+  const mean = Number.isFinite(priorMeanTheta) ? priorMeanTheta : PSYCHOMETRICS.PRIOR_MEAN;
+  const sd = Math.max(0.25, Number.isFinite(priorSd) ? priorSd : PSYCHOMETRICS.PRIOR_SD);
+  const raw = EAP_THETA_GRID.map((th) => -0.5 * Math.pow((th - mean) / sd, 2));
+  return normalizeLogPosterior(raw);
+}
+
+function stableSigmoid(z: number): number {
+  const clamped = clamp(z, -35, 35);
+  if (clamped >= 0) return 1 / (1 + Math.exp(-clamped));
+  const e = Math.exp(clamped);
+  return e / (1 + e);
+}
+
+/**
+ * 3-Parameter Logistic (3PL-IRT) pointwise probability of a correct response:
  *   P(X = 1 | theta) = c + (1 - c) / (1 + exp(-a * (theta - b)))
+ * With default a = Math.LN10 / 2, equals c + (1 - c) / (1 + 10^((qElo - Elo) / 400)).
  */
 export function irt3plProb(
   theta: number,
   difficultyTheta: number,
-  discrimination = 1.0,
-  guessing = 0.25
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION,
+  guessing: number = PSYCHOMETRICS.GUESS_SINGLE
 ): number {
   const c = clamp(guessing, 0, 0.5);
   const a = clamp(discrimination, 0.2, 3.0);
-  const z = clamp(a * (theta - difficultyTheta), -15, 15);
-  return clamp(c + (1 - c) / (1 + Math.exp(-z)), 1e-6, 1 - 1e-6);
+  const th = Number.isFinite(theta) ? theta : 0;
+  const b = Number.isFinite(difficultyTheta) ? difficultyTheta : 0;
+  const p = c + (1 - c) * stableSigmoid(a * (th - b));
+  return clamp(p, 1e-12, 1 - 1e-12);
+}
+
+/** Precomputed 41-node response curve for a static item configuration. */
+export interface ItemCurve {
+  readonly p: Float64Array;
+  readonly logP: Float64Array;
+  readonly log1mP: Float64Array;
+  readonly entropy: Float64Array;
+}
+
+const itemCurveCache = new Map<string, ItemCurve>();
+
+/** Clear the in-memory lazy item curve cache (for tests or parameter changes). */
+export function clearItemCurveCache(): void {
+  itemCurveCache.clear();
 }
 
 /**
- * Exact Bayesian online update on the 41-node 3PL-IRT log-posterior (Bock & Mislevy, 1982).
- * `effortWeight` (e.g. RTE focus score e_i in [0, 1]) dampens distracted or rushed clicks
- * so noisy observations do not corrupt the ability posterior.
+ * Retrieve (or lazily compute and memoize) the 41-node response curve for
+ * explicit `(itemElo, guessing, discrimination, sigmaB)`.
+ *
+ * When `sigmaB > 0`, approximates item difficulty uncertainty b ~ N(b0, sigmaB^2)
+ * via a 3-point Gauss-Hermite quadrature approximation (nodes b0 ± sqrt(3)*sigmaB,
+ * weights 1/6, 2/3, 1/6).
+ */
+export function getItemCurveByParams(
+  itemElo: number,
+  guessing: number = PSYCHOMETRICS.GUESS_SINGLE,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION,
+  sigmaB = 0
+): ItemCurve {
+  const safeElo = Number.isFinite(itemElo) ? itemElo : ELO_CENTER;
+  const c = clamp(guessing, 0, 0.5);
+  const a = clamp(discrimination, 0.2, 3.0);
+  const sb = Math.max(0, Number.isFinite(sigmaB) ? sigmaB : 0);
+  const key = `${safeElo}:${c}:${a}:${sb}`;
+
+  const cached = itemCurveCache.get(key);
+  if (cached) return cached;
+
+  if (itemCurveCache.size >= MAX_CURVE_CACHE_SIZE) {
+    itemCurveCache.clear();
+  }
+
+  const b0 = eloToTheta(safeElo);
+  const p = new Float64Array(EAP_GRID_SIZE);
+  const logP = new Float64Array(EAP_GRID_SIZE);
+  const log1mP = new Float64Array(EAP_GRID_SIZE);
+  const entropy = new Float64Array(EAP_GRID_SIZE);
+
+  if (sb > 0) {
+    const offset = SQRT3 * sb;
+    const bMinus = b0 - offset;
+    const bPlus = b0 + offset;
+    for (let k = 0; k < EAP_GRID_SIZE; k++) {
+      const th = EAP_THETA_GRID[k];
+      const pk = clamp(
+        (irt3plProb(th, bMinus, a, c) +
+          4 * irt3plProb(th, b0, a, c) +
+          irt3plProb(th, bPlus, a, c)) /
+          6,
+        1e-12,
+        1 - 1e-12
+      );
+      p[k] = pk;
+      logP[k] = Math.log(pk);
+      log1mP[k] = Math.log(1 - pk);
+      entropy[k] = binaryEntropy(pk);
+    }
+  } else {
+    for (let k = 0; k < EAP_GRID_SIZE; k++) {
+      const pk = irt3plProb(EAP_THETA_GRID[k], b0, a, c);
+      p[k] = pk;
+      logP[k] = Math.log(pk);
+      log1mP[k] = Math.log(1 - pk);
+      entropy[k] = binaryEntropy(pk);
+    }
+  }
+
+  const curve: ItemCurve = { p, logP, log1mP, entropy };
+  itemCurveCache.set(key, curve);
+  return curve;
+}
+
+/**
+ * Convenience wrapper for the lazy item curve cache keyed by `(itemElo, isMultiSelect)`.
+ */
+export function getItemCurve(
+  itemElo: number,
+  isMultiSelect = false,
+  sigmaB = 0,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION
+): ItemCurve {
+  return getItemCurveByParams(itemElo, guessingFloor(isMultiSelect), discrimination, sigmaB);
+}
+
+/**
+ * Evaluate both posterior predictive probability and Shannon Mutual Information
+ * in a single 41-node loop using a pre-normalized topic probability vector and
+ * cached `ItemCurve`.
+ * No per-candidate posterior-array allocations or exponential evaluations on cache hits.
+ */
+export function evaluateItemCurve(
+  probs: Float64Array,
+  curve: ItemCurve
+): { meanP: number; mutualInformation: number } {
+  let meanP = 0;
+  let meanH = 0;
+  for (let k = 0; k < EAP_GRID_SIZE; k++) {
+    const w = probs[k];
+    meanP += w * curve.p[k];
+    meanH += w * curve.entropy[k];
+  }
+  const clampedP = clamp(meanP, 1e-12, 1 - 1e-12);
+  const mi = binaryEntropy(clampedP) - meanH;
+  return {
+    meanP: clampedP,
+    mutualInformation: Number.isFinite(mi) ? Math.max(0, mi) : 0,
+  };
+}
+
+/**
+ * Posterior predictive probability of a correct response integrated over the
+ * full 41-node ability posterior:
+ *   p_bar_i = sum_k pi_k * P_i(theta_k)
+ */
+export function posteriorPredictiveProb(
+  logPost: number[] | undefined,
+  itemElo: number,
+  isMultiSelect = false,
+  sigmaB = 0,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION
+): number {
+  const probs = logPostToProbs(logPost);
+  const curve = getItemCurve(itemElo, isMultiSelect, sigmaB, discrimination);
+  return evaluateItemCurve(probs, curve).meanP;
+}
+
+/**
+ * Expected reduction in posterior entropy (Shannon Mutual Information, in nats):
+ *   MI_i = H(sum_k pi_k P_ik) - sum_k pi_k H(P_ik)
+ * Accounts for the full posterior, guessing floors, and optional difficulty
+ * uncertainty without requiring an integration window or point plug-in.
+ */
+export function computeMutualInformation(
+  logPost: number[] | undefined,
+  itemElo: number,
+  isMultiSelect = false,
+  sigmaB = 0,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION
+): number {
+  const probs = logPostToProbs(logPost);
+  const curve = getItemCurve(itemElo, isMultiSelect, sigmaB, discrimination);
+  return evaluateItemCurve(probs, curve).mutualInformation;
+}
+
+/**
+ * Boundary pile-up diagnostic: total posterior mass on the two outermost nodes
+ * at each end of the grid (pi_0 + pi_1 + pi_39 + pi_40). Values >= 0.05 warn
+ * that the item bank is too easy or too hard to measure ability precisely.
+ */
+export function computeEdgeMass(logPost: number[] | undefined): number {
+  const probs = logPostToProbs(logPost);
+  const last = EAP_GRID_SIZE - 1;
+  return clamp(probs[0] + probs[1] + probs[last - 1] + probs[last], 0, 1);
+}
+
+/**
+ * Generalized Bayesian online update on the 41-node 3PL-IRT log-posterior
+ * (exact unit-weight Bayesian update when `effortWeight = 1`; fractional
+ * weights implement power-likelihood updating). When `effortWeight = 0`
+ * (e.g. immediate feedback-assisted retry or spam), returns `base` unchanged.
  */
 export function updateEapPosterior(
   prevLogPost: number[] | undefined,
   itemElo: number,
   isCorrect: boolean,
   effortWeight = 1.0,
-  guessing = 0.25,
-  discrimination = 1.0
+  guessing: number = PSYCHOMETRICS.GUESS_SINGLE,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION,
+  sigmaB = 0
 ): number[] {
-  const base =
-    Array.isArray(prevLogPost) && prevLogPost.length === EAP_GRID_SIZE
-      ? prevLogPost
-      : createEapPriorLogPost(eloToTheta(1000), 1.35);
-  const b = eloToTheta(itemElo);
-  const w = clamp(effortWeight, 0.1, 1.25);
+  const base = isValidLogPosterior(prevLogPost) ? prevLogPost : createEapPriorLogPost();
+  const w = clamp(effortWeight, 0, 1);
+  if (w === 0) return base;
+
+  const curve = getItemCurveByParams(itemElo, guessing, discrimination, sigmaB);
+  const llVec = isCorrect ? curve.logP : curve.log1mP;
 
   const next = new Array<number>(EAP_GRID_SIZE);
   for (let k = 0; k < EAP_GRID_SIZE; k++) {
-    const p = irt3plProb(EAP_THETA_GRID[k], b, discrimination, guessing);
-    const ll = isCorrect ? Math.log(p) : Math.log(1 - p);
-    next[k] = base[k] + w * ll;
+    next[k] = base[k] + w * llVec[k];
   }
   return normalizeLogPosterior(next);
 }
 
 /**
- * Glicko-2 inspired temporal uncertainty inflation across idle days:
- * convolves the posterior slightly toward a broader Gaussian kernel when days
- * pass without practice so ability estimates can adapt faster upon return.
+ * Variance-preserving discrete heat-equation diffusion across idle days.
+ * Uses multi-step nearest-neighbor diffusion with reflecting boundaries so
+ * small intervals (even < 1 day) inject the exact target interior variance
+ * sigma^2 = min((volatility * sqrt(days))^2, 1.2^2) without grid under-resolution.
  */
 export function diffuseEapPosterior(
   logPost: number[],
   daysElapsed: number,
   volatilityPerSqrtDay = 0.08
 ): number[] {
-  if (!Array.isArray(logPost) || logPost.length !== EAP_GRID_SIZE) {
-    return createEapPriorLogPost(eloToTheta(1000), 1.35);
+  if (!isValidLogPosterior(logPost)) {
+    return createEapPriorLogPost();
   }
   const days = Math.max(0, Number.isFinite(daysElapsed) ? daysElapsed : 0);
-  if (days < 0.25) return logPost;
+  if (days <= 0) return logPost;
 
-  const sigma = clamp(volatilityPerSqrtDay * Math.sqrt(days), 0.02, 1.2);
-  const probs = logPost.map((lp) => Math.exp(clamp(lp, -60, 0)));
-  const diffused = new Array<number>(EAP_GRID_SIZE).fill(0);
+  const vol = Math.max(0, Number.isFinite(volatilityPerSqrtDay) ? volatilityPerSqrtDay : 0.08);
+  const variance = Math.min(vol * vol * days, 1.2 * 1.2);
+  if (variance <= 1e-12) return logPost;
 
-  for (let j = 0; j < EAP_GRID_SIZE; j++) {
-    let acc = 0;
-    const thJ = EAP_THETA_GRID[j];
-    for (let k = 0; k < EAP_GRID_SIZE; k++) {
-      const diff = thJ - EAP_THETA_GRID[k];
-      if (Math.abs(diff) > 3.5 * sigma) continue;
-      acc += probs[k] * Math.exp(-0.5 * (diff / sigma) * (diff / sigma));
+  const h = EAP_THETA_STEP;
+  const steps = Math.max(1, Math.ceil(variance / (0.5 * h * h)));
+  const lambda = variance / (2 * h * h * steps);
+
+  let curr = new Float64Array(EAP_GRID_SIZE);
+  let sumP = 0;
+  for (let k = 0; k < EAP_GRID_SIZE; k++) {
+    const p = Math.exp(clamp(logPost[k], -60, 0));
+    curr[k] = p;
+    sumP += p;
+  }
+  const invSum = sumP > 0 ? 1 / sumP : 1 / EAP_GRID_SIZE;
+  for (let k = 0; k < EAP_GRID_SIZE; k++) curr[k] *= invSum;
+
+  let next = new Float64Array(EAP_GRID_SIZE);
+  const last = EAP_GRID_SIZE - 1;
+  for (let s = 0; s < steps; s++) {
+    next[0] = (1 - lambda) * curr[0] + lambda * curr[1];
+    for (let k = 1; k < last; k++) {
+      next[k] = lambda * curr[k - 1] + (1 - 2 * lambda) * curr[k] + lambda * curr[k + 1];
     }
-    diffused[j] = Math.log(Math.max(acc, 1e-30));
+    next[last] = (1 - lambda) * curr[last] + lambda * curr[last - 1];
+    const tmp = curr;
+    curr = next;
+    next = tmp;
+  }
+
+  const diffused = new Array<number>(EAP_GRID_SIZE);
+  for (let k = 0; k < EAP_GRID_SIZE; k++) {
+    diffused[k] = Math.log(Math.max(curr[k], 1e-30));
   }
   return normalizeLogPosterior(diffused);
+}
+
+/**
+ * Retrieve a topic's valid 41-node EAP log-posterior, or build a neutral/Elo-centered
+ * prior when no valid posterior is stored yet. Pure & non-mutating.
+ */
+export function getTopicLogPost(topicStat: TopicStats | undefined): number[] {
+  if (isValidLogPosterior(topicStat?.eapLogPost)) {
+    return topicStat.eapLogPost;
+  }
+  if (topicStat && typeof topicStat.elo === 'number' && Number.isFinite(topicStat.elo)) {
+    return createEapPriorLogPost(eloToTheta(topicStat.elo), PSYCHOMETRICS.PRIOR_SD);
+  }
+  return createEapPriorLogPost();
+}
+
+/**
+ * Retrieve a topic's diffusion anchor timestamp (ms), falling back to legacy
+ * `lastAnsweredTimestamp`, or 0 if no prior observation timestamp exists.
+ */
+export function getTopicDiffusionAnchorMs(topicStat: TopicStats | undefined): number {
+  if (!topicStat) return 0;
+  if (
+    typeof topicStat.lastDiffusionAt === 'number' &&
+    Number.isFinite(topicStat.lastDiffusionAt) &&
+    topicStat.lastDiffusionAt > 0
+  ) {
+    return topicStat.lastDiffusionAt;
+  }
+  if (
+    typeof topicStat.lastAnsweredTimestamp === 'number' &&
+    Number.isFinite(topicStat.lastAnsweredTimestamp) &&
+    topicStat.lastAnsweredTimestamp > 0
+  ) {
+    return topicStat.lastAnsweredTimestamp;
+  }
+  return 0;
+}
+
+/**
+ * Pure, non-mutating helper returning a topic's 41-node EAP log-posterior
+ * time-adjusted (diffused) to `nowMs`. Shared across question selection, frozen
+ * predictions, submission updates, and exam readiness forecasting.
+ */
+export function getTopicPosteriorAt(
+  topicStat: TopicStats | undefined,
+  nowMs: number
+): number[] {
+  const base = getTopicLogPost(topicStat);
+  const anchorMs = getTopicDiffusionAnchorMs(topicStat);
+  if (anchorMs <= 0 || !Number.isFinite(nowMs) || nowMs <= anchorMs) {
+    return base;
+  }
+  const elapsedDays = (nowMs - anchorMs) / 86_400_000;
+  return elapsedDays > 0 ? diffuseEapPosterior(base, elapsedDays) : base;
 }
 
 export interface EapSummary {
@@ -163,22 +678,9 @@ export interface EapSummary {
  * the 41-node EAP log-posterior.
  */
 export function summarizeEapPosterior(logPost: number[] | undefined): EapSummary {
-  const lp =
-    Array.isArray(logPost) && logPost.length === EAP_GRID_SIZE
-      ? logPost
-      : createEapPriorLogPost(eloToTheta(1000), 1.35);
-
+  const probs = logPostToProbs(logPost);
   let mean = 0;
-  const probs = new Array<number>(EAP_GRID_SIZE);
-  let sumP = 0;
   for (let k = 0; k < EAP_GRID_SIZE; k++) {
-    const p = Math.exp(clamp(lp[k], -60, 0));
-    probs[k] = p;
-    sumP += p;
-  }
-  const invSum = sumP > 0 ? 1 / sumP : 1 / EAP_GRID_SIZE;
-  for (let k = 0; k < EAP_GRID_SIZE; k++) {
-    probs[k] *= invSum;
     mean += probs[k] * EAP_THETA_GRID[k];
   }
 
@@ -195,8 +697,8 @@ export function summarizeEapPosterior(logPost: number[] | undefined): EapSummary
     se,
     elo,
     eloSe,
-    ci95LowElo: Math.max(400, Math.round(elo - 1.96 * eloSe)),
-    ci95HighElo: Math.min(2200, Math.round(elo + 1.96 * eloSe)),
+    ci95LowElo: Math.max(ELO_MIN, Math.round(elo - 1.96 * eloSe)),
+    ci95HighElo: Math.min(ELO_MAX, Math.round(elo + 1.96 * eloSe)),
   };
 }
 
@@ -204,27 +706,25 @@ export function summarizeEapPosterior(logPost: number[] | undefined): EapSummary
  * Chang & Ying (1996) Global Kullback-Leibler (KL) Information integrated over
  * the current EAP posterior:
  *   KL_i(theta_hat) = sum_k pi(theta_k) * D_KL(P_i(theta_hat) || P_i(theta_k))
- * Outperforms local Fisher information early in an exam when theta_hat is uncertain.
+ * Retained for compatibility; prefer `computeMutualInformation` for new selection code.
  */
 export function computeKlInformation(
   logPost: number[] | undefined,
   itemElo: number,
-  guessing = 0.25,
-  discrimination = 1.0
+  guessing: number = PSYCHOMETRICS.GUESS_SINGLE,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION
 ): number {
-  const lp =
-    Array.isArray(logPost) && logPost.length === EAP_GRID_SIZE
-      ? logPost
-      : createEapPriorLogPost(eloToTheta(1000), 1.35);
-  const { theta: thetaHat } = summarizeEapPosterior(lp);
+  const probs = logPostToProbs(logPost);
+  const { theta: thetaHat } = summarizeEapPosterior(logPost);
   const b = eloToTheta(itemElo);
   const pHat = irt3plProb(thetaHat, b, discrimination, guessing);
+  const curve = getItemCurveByParams(itemElo, guessing, discrimination, 0);
 
   let kl = 0;
   for (let k = 0; k < EAP_GRID_SIZE; k++) {
-    const weight = Math.exp(clamp(lp[k], -60, 0));
+    const weight = probs[k];
     if (weight < 1e-9) continue;
-    const pk = irt3plProb(EAP_THETA_GRID[k], b, discrimination, guessing);
+    const pk = curve.p[k];
     kl +=
       weight *
       (pHat * Math.log(pHat / pk) + (1 - pHat) * Math.log((1 - pHat) / (1 - pk)));
@@ -253,83 +753,714 @@ export function optimalLearningTargetProb(
   return clamp(c + (1 - c) * latentTarget, c + 0.05, 0.96);
 }
 
-export interface ExamReadinessPrediction {
-  expectedGrade20: number;
-  std20: number;
-  ci95Low20: number;
-  ci95High20: number;
-  meanProb: number;
-  coveredRatio: number;
+// ============================================================================
+// Step 4 (v2): Blueprint Quota Apportionment & Exact Exam Predictive PMF
+// ============================================================================
+
+export interface ExamQuotaOptions {
+  /** Optional explicit blueprint topic weights (positive numbers; defaults to equal across eligible topics, never raw twin count). */
+  weights?: Record<string, number>;
+  /** Optional deterministic rotation offset for breaking remainder ties across exams. */
+  tieBreakOffset?: number;
+  /** Optional historical topic exposure counts across completed exams (underrepresented topics win ties first). */
+  priorExposureCounts?: Record<string, number>;
+}
+
+export interface ExamQuotaAllocation {
+  quotas: Record<string, number>;
+  actualN: number;
+  targetN: number;
+  totalDistinctConcepts: number;
+  isShortened: boolean;
+  /** Effective normalized topic weights (quotas[t] / actualN when actualN > 0, else 0). */
+  effectiveWeights: Record<string, number>;
 }
 
 /**
- * Poisson-Binomial exam-day /20 grade prediction with 95% credible interval.
- * Combines 3PL-IRT topic ability with FSRS-6 concept retrievability projected
- * `daysAhead` days into the future.
+ * Capacity-constrained largest-remainder apportionment for stratified mock exams.
+ *
+ * Guarantees:
+ * - Every topic satisfies 0 <= quotas[t] <= conceptCounts[t] (at most 1 item per distinct concept).
+ * - Sum of quotas equals actualN = min(targetN, eligible distinct concept capacity).
+ * - Handles > targetN topics cleanly without forcing a minimum of 1 for every topic.
+ * - Shortens actualN gracefully when total distinct concepts < targetN.
+ * - Uses equal topic weights by default (or explicit blueprint weights), never raw twin counts.
+ * - Breaks remainder ties by ascending historical exposure count, then rotating index order.
+ */
+export function allocateExamQuotas(
+  topics: readonly string[],
+  conceptCounts: Record<string, number>,
+  targetN: number = EXAM_PREDICTION.DEFAULT_EXAM_LENGTH,
+  options?: ExamQuotaOptions
+): ExamQuotaAllocation {
+  const uniqueTopics: string[] = [];
+  const seenTopicSet = new Set<string>();
+  for (const t of topics) {
+    if (!seenTopicSet.has(t)) {
+      seenTopicSet.add(t);
+      uniqueTopics.push(t);
+    }
+  }
+
+  const safeTargetN = Math.max(
+    0,
+    Math.floor(Number.isFinite(targetN) ? targetN : EXAM_PREDICTION.DEFAULT_EXAM_LENGTH)
+  );
+  const quotas: Record<string, number> = {};
+  const effectiveWeights: Record<string, number> = {};
+  const capMap = new Map<string, number>();
+  let totalDistinctConcepts = 0;
+
+  for (const t of uniqueTopics) {
+    const rawCap = conceptCounts[t];
+    const cap =
+      typeof rawCap === 'number' && Number.isFinite(rawCap) ? Math.max(0, Math.floor(rawCap)) : 0;
+    capMap.set(t, cap);
+    totalDistinctConcepts += cap;
+    quotas[t] = 0;
+    effectiveWeights[t] = 0;
+  }
+
+  const weightMap = new Map<string, number>();
+  let customWeightSum = 0;
+  if (options?.weights) {
+    for (const t of uniqueTopics) {
+      if ((capMap.get(t) ?? 0) <= 0) continue;
+      const w = options.weights[t];
+      if (typeof w === 'number' && Number.isFinite(w) && w > 0) {
+        weightMap.set(t, w);
+        customWeightSum += w;
+      }
+    }
+  }
+  if (customWeightSum <= 0) {
+    weightMap.clear();
+    for (const t of uniqueTopics) {
+      if ((capMap.get(t) ?? 0) > 0) {
+        weightMap.set(t, 1);
+      }
+    }
+  }
+
+  const eligible = uniqueTopics.filter(
+    (t) => (capMap.get(t) ?? 0) > 0 && (weightMap.get(t) ?? 0) > 0
+  );
+  let eligibleCapacity = 0;
+  for (const t of eligible) eligibleCapacity += capMap.get(t) ?? 0;
+
+  const actualN = Math.min(safeTargetN, eligibleCapacity);
+  const isShortened = actualN < safeTargetN;
+
+  if (actualN === 0 || eligible.length === 0) {
+    return {
+      quotas,
+      actualN: 0,
+      targetN: safeTargetN,
+      totalDistinctConcepts,
+      isShortened,
+      effectiveWeights,
+    };
+  }
+
+  // Iterative water-filling: lock any topic whose ideal quota reaches its concept capacity,
+  // then apportion the remaining seats via largest remainders among strictly unsaturated topics.
+  let active = [...eligible];
+  let remainingN = actualN;
+  const indexMap = new Map<string, number>();
+  uniqueTopics.forEach((t, idx) => indexMap.set(t, idx));
+
+  while (remainingN > 0 && active.length > 0) {
+    let weightSum = 0;
+    for (const t of active) weightSum += weightMap.get(t) ?? 0;
+
+    const ideals = new Map<string, number>();
+    const saturated: string[] = [];
+    for (const t of active) {
+      const rawIdeal = (remainingN * (weightMap.get(t) ?? 0)) / weightSum;
+      const snapped =
+        Math.abs(rawIdeal - Math.round(rawIdeal)) < 1e-12 ? Math.round(rawIdeal) : rawIdeal;
+      ideals.set(t, snapped);
+      if (snapped >= (capMap.get(t) ?? 0)) {
+        saturated.push(t);
+      }
+    }
+
+    if (saturated.length > 0) {
+      const satSet = new Set(saturated);
+      for (const t of saturated) {
+        const cap = capMap.get(t) ?? 0;
+        quotas[t] = cap;
+        remainingN -= cap;
+      }
+      active = active.filter((t) => !satSet.has(t));
+      continue;
+    }
+
+    let assigned = 0;
+    const remainders = new Map<string, number>();
+    for (const t of active) {
+      const ideal = ideals.get(t) ?? 0;
+      const fl = Math.floor(ideal);
+      quotas[t] = fl;
+      assigned += fl;
+      remainders.set(t, ideal - fl);
+    }
+
+    const leftover = remainingN - assigned;
+    if (leftover > 0) {
+      const m = uniqueTopics.length;
+      const rawOffset =
+        typeof options?.tieBreakOffset === 'number' && Number.isFinite(options.tieBreakOffset)
+          ? Math.trunc(options.tieBreakOffset)
+          : 0;
+      const normOffset = m > 0 ? ((rawOffset % m) + m) % m : 0;
+
+      const ranked = [...active].sort((a, b) => {
+        const ra = remainders.get(a) ?? 0;
+        const rb = remainders.get(b) ?? 0;
+        if (Math.abs(rb - ra) > 1e-12) return rb - ra;
+
+        const rawExpA = options?.priorExposureCounts?.[a];
+        const rawExpB = options?.priorExposureCounts?.[b];
+        const expA = typeof rawExpA === 'number' && Number.isFinite(rawExpA) ? rawExpA : 0;
+        const expB = typeof rawExpB === 'number' && Number.isFinite(rawExpB) ? rawExpB : 0;
+        if (expA !== expB) return expA - expB;
+
+        const rotA = ((indexMap.get(a) ?? 0) - normOffset + m) % m;
+        const rotB = ((indexMap.get(b) ?? 0) - normOffset + m) % m;
+        return rotA - rotB;
+      });
+
+      for (let i = 0; i < leftover && i < ranked.length; i++) {
+        quotas[ranked[i]] += 1;
+      }
+    }
+    remainingN = 0;
+  }
+
+  for (const t of uniqueTopics) {
+    effectiveWeights[t] = quotas[t] / actualN;
+  }
+
+  return {
+    quotas,
+    actualN,
+    targetN: safeTargetN,
+    totalDistinctConcepts,
+    isShortened,
+    effectiveWeights,
+  };
+}
+
+const LOG_FACTORIAL_CACHE: number[] = [0, 0];
+
+function logFactorial(n: number): number {
+  if (n <= 1) return 0;
+  while (LOG_FACTORIAL_CACHE.length <= n) {
+    const k = LOG_FACTORIAL_CACHE.length;
+    LOG_FACTORIAL_CACHE.push(LOG_FACTORIAL_CACHE[k - 1] + Math.log(k));
+  }
+  return LOG_FACTORIAL_CACHE[n];
+}
+
+/**
+ * Exact discrete Binomial(n, p) probability mass function over x in {0, ..., n}.
+ * Safe across boundary probabilities p = 0 and p = 1 as well as arbitrary n >= 0.
+ */
+export function binomialPmf(n: number, p: number): Float64Array {
+  const safeN = Math.max(0, Math.floor(Number.isFinite(n) ? n : 0));
+  const out = new Float64Array(safeN + 1);
+  if (safeN === 0) {
+    out[0] = 1;
+    return out;
+  }
+  const q = clamp(p, 0, 1);
+  if (q <= 0) {
+    out[0] = 1;
+    return out;
+  }
+  if (q >= 1) {
+    out[safeN] = 1;
+    return out;
+  }
+
+  const logN = logFactorial(safeN);
+  const logQ = Math.log(q);
+  const log1mQ = Math.log1p(-q);
+  let sum = 0;
+  for (let x = 0; x <= safeN; x++) {
+    const logProb =
+      logN - logFactorial(x) - logFactorial(safeN - x) + x * logQ + (safeN - x) * log1mQ;
+    const prob = Math.exp(logProb);
+    out[x] = prob;
+    sum += prob;
+  }
+  if (sum > 0 && Math.abs(sum - 1) > 1e-14) {
+    const inv = 1 / sum;
+    for (let x = 0; x <= safeN; x++) out[x] *= inv;
+  }
+  return out;
+}
+
+/**
+ * Exact discrete convolution of two independent non-negative integer PMFs.
+ */
+export function convolvePmfs(a: Float64Array, b: Float64Array): Float64Array {
+  const out = new Float64Array(a.length + b.length - 1);
+  for (let i = 0; i < a.length; i++) {
+    const ai = a[i];
+    if (ai === 0) continue;
+    for (let j = 0; j < b.length; j++) {
+      out[i + j] += ai * b[j];
+    }
+  }
+  return out;
+}
+
+/**
+ * Exact discrete lower quantile index: smallest x in {0, ..., N} with CDF(x) >= alpha.
+ */
+function discreteQuantileIndex(pmf: Float64Array, alpha: number): number {
+  const target = clamp(alpha, 0, 1);
+  let cdf = 0;
+  for (let x = 0; x < pmf.length; x++) {
+    cdf += pmf[x];
+    if (cdf >= target - 1e-12) return x;
+  }
+  return pmf.length - 1;
+}
+
+export type EvidenceQuality = 'insufficient' | 'low' | 'moderate' | 'high';
+
+export interface ExamReadinessOptions {
+  /** Target exam length (default 20; shortened automatically if distinct concepts < targetN). */
+  targetN?: number;
+  /** Optional explicit blueprint topic weights (default equal across topics). */
+  topicWeights?: Record<string, number>;
+  /** Optional pre-allocated integer topic quotas (overrides automatic apportionment). */
+  quotas?: Record<string, number>;
+  /** Optional item difficulty uncertainty sigmaB (default 0 baseline). */
+  sigmaB?: number;
+  /** Optional wall-clock timestamp (ms) for deterministic time alignment and testing. */
+  nowMs?: number;
+  /** Optional deterministic tie-break offset for quota apportionment. */
+  tieBreakOffset?: number;
+}
+
+export interface ExamReadinessPrediction {
+  /** Expected score on the /20 scale: 20 * E[X] / N. */
+  expectedGrade20: number;
+  /** Exact posterior predictive median on the /20 scale. */
+  median20: number;
+  /** Exact posterior predictive SD on the /20 scale (ability uncertainty + exam sampling). */
+  std20: number;
+  /** Exact discrete 2.5th percentile on /20 (model-based estimated score range lower bound). */
+  rangeLow20: number;
+  /** Exact discrete 97.5th percentile on /20 (model-based estimated score range upper bound). */
+  rangeHigh20: number;
+  /** @deprecated Alias for `rangeLow20` (model-based predictive interval, not a frequentist 95% CI). */
+  ci95Low20: number;
+  /** @deprecated Alias for `rangeHigh20` (model-based predictive interval, not a frequentist 95% CI). */
+  ci95High20: number;
+  /** Exact discrete probability of passing: Pr(20 * X / N >= 10) = Pr(2 * X >= N). */
+  passProb: number;
+  /** Blueprint-standardized expected correctness percentage (0..100, includes guessing floors). */
+  estimatedScorePct: number;
+  /** Chance-adjusted latent knowledge index (0..100): 100 * sum_i omega_i * (p_bar_i - c_i) / (1 - c_i). */
+  knowledgeIndexPct: number;
+  /** Mean blueprint-standardized expected correctness probability (0..1). */
+  meanProb: number;
+  /** Distinct-concept coverage ratio across the active pool (0..1). */
+  coveredRatio: number;
+  /** Modeled exam length N = min(targetN, distinctConcepts). */
+  examLength: number;
+  /** True when distinct concept capacity is smaller than targetN. */
+  isShortened: boolean;
+  /** Allocated integer question quota per topic. */
+  topicQuotas: Record<string, number>;
+  /** Exact discrete posterior predictive PMF over X in {0, ..., examLength} (sums to 1). */
+  pmf: readonly number[];
+  /** Qualitative indicator of evidence strength behind this estimate. */
+  evidenceQuality: EvidenceQuality;
+  /** True when daysAhead > 0 and seen concepts are too sparse for a reliable retention projection. */
+  insufficientRetentionData: boolean;
+  /** Count of valid answers across the active pool's topics. */
+  answeredInPool: number;
+  /** Count of distinct concepts in the active pool with at least one valid attempt. */
+  seenConcepts: number;
+  /** Total distinct concepts in the active pool. */
+  totalConcepts: number;
+}
+
+/**
+ * Topic-stratified Bayesian 3PL-IRT posterior predictive exam grade distribution.
+ *
+ * Models a fixed-length blueprint exam of N = min(targetN, distinctConcepts) questions:
+ * 1. Allocates integer topic quotas n_t via capacity-constrained largest-remainder
+ *    apportionment (never driven by raw twin count).
+ * 2. Within each topic, weights every distinct concept equally (averaging across
+ *    a concept's twins) so duplicating questions never alters the forecast or narrows
+ *    its predictive interval.
+ * 3. Integrates over each topic's time-adjusted 41-node EAP posterior (`getTopicPosteriorAt`)
+ *    by averaging exact `Binomial(n_t, q_tk(d))` distributions across nodes k = 0..40,
+ *    then convolving independent topics into an exact discrete PMF over {0, ..., N}.
+ * 4. For `daysAhead > 0`, applies FSRS-6 incremental decay D_j(d) to seen concepts and
+ *    smoothly shrunk hierarchical retention D_bar_t(d) (kappa_D = 4, over distinct concepts,
+ *    leaving topic t out of the deck anchor to avoid double-counting) to unseen concepts.
  */
 export function computeExamReadinessPrediction(
   pool: PoolQuestion[],
   progress: UserProgress,
-  daysAhead = 0
+  daysAhead = 0,
+  options?: ExamReadinessOptions
 ): ExamReadinessPrediction {
+  const targetN = Math.max(
+    1,
+    Math.floor(
+      typeof options?.targetN === 'number' && Number.isFinite(options.targetN)
+        ? options.targetN
+        : EXAM_PREDICTION.DEFAULT_EXAM_LENGTH
+    )
+  );
+  const extraDays = Math.max(0, Number.isFinite(daysAhead) ? daysAhead : 0);
+
   if (pool.length === 0) {
     return {
       expectedGrade20: 0,
+      median20: 0,
       std20: 0,
+      rangeLow20: 0,
+      rangeHigh20: 0,
       ci95Low20: 0,
       ci95High20: 0,
+      passProb: 0,
+      estimatedScorePct: 0,
+      knowledgeIndexPct: 0,
       meanProb: 0,
       coveredRatio: 0,
+      examLength: 0,
+      isShortened: true,
+      topicQuotas: {},
+      pmf: [1],
+      evidenceQuality: 'insufficient',
+      insufficientRetentionData: extraDays > 0,
+      answeredInPool: 0,
+      seenConcepts: 0,
+      totalConcepts: 0,
     };
   }
 
-  const extraDays = Math.max(0, Number.isFinite(daysAhead) ? daysAhead : 0);
-  const now = Date.now();
-  let sumP = 0;
-  let sumVar = 0;
-  let seenCount = 0;
+  const now =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) && options.nowMs > 0
+      ? options.nowMs
+      : Date.now();
+  const sigmaB =
+    typeof options?.sigmaB === 'number' && Number.isFinite(options.sigmaB) && options.sigmaB > 0
+      ? options.sigmaB
+      : 0;
+  const topicStats = progress.topicStats ?? {};
+  const conceptStats = progress.conceptStats ?? {};
+
+  // Group pool by topic -> distinct conceptId -> twin questions (preserving pool order)
+  const topics: string[] = [];
+  const topicConceptMap = new Map<string, Map<string, PoolQuestion[]>>();
+  const allConceptIds = new Set<string>();
 
   for (const q of pool) {
-    const tStat = progress.topicStats[q.topic];
-    const cStat = progress.conceptStats[q.conceptId];
-    const guessing = q.isMultiSelect ? 0.1 : 0.25;
-
-    // Ability estimate: prefer EAP posterior theta when available, else Elo -> theta
-    const theta = tStat?.eapLogPost
-      ? summarizeEapPosterior(tStat.eapLogPost).theta
-      : eloToTheta(tStat?.elo ?? 1000);
-    const irtP = irt3plProb(theta, eloToTheta(q.elo), 1.0, guessing);
-
-    let p = irtP;
-    if (cStat && cStat.attempts > 0) {
-      seenCount++;
-      const stepElapsed = Math.max(0, progress.questionNumber - cStat.lastSeenAt) / 6;
-      const wallDays =
-        typeof cStat.lastSeenTimestamp === 'number' && cStat.lastSeenTimestamp > 0
-          ? Math.max(0, (now - cStat.lastSeenTimestamp) / 86_400_000)
-          : 0;
-      const ret = fsrs6Retrievability(stepElapsed + wallDays + extraDays, cStat.stability);
-      // Blend 3PL-IRT skill with FSRS-6 memory retrievability
-      const latent = clamp(((irtP - guessing) / (1 - guessing)) * ret, 0, 1);
-      p = clamp(guessing + (1 - guessing) * latent, guessing, 0.99);
+    let conceptMap = topicConceptMap.get(q.topic);
+    if (!conceptMap) {
+      conceptMap = new Map<string, PoolQuestion[]>();
+      topicConceptMap.set(q.topic, conceptMap);
+      topics.push(q.topic);
     }
-
-    sumP += p;
-    sumVar += p * (1 - p);
+    let twins = conceptMap.get(q.conceptId);
+    if (!twins) {
+      twins = [];
+      conceptMap.set(q.conceptId, twins);
+    }
+    twins.push(q);
+    allConceptIds.add(q.conceptId);
   }
 
-  const m = pool.length;
-  const meanProb = sumP / m;
-  const expectedGrade20 = meanProb * 20;
-  const std20 = (20 / m) * Math.sqrt(Math.max(sumVar, 0));
+  const conceptCounts: Record<string, number> = {};
+  for (const t of topics) {
+    conceptCounts[t] = topicConceptMap.get(t)!.size;
+  }
+
+  // Allocate integer quotas per topic
+  let topicQuotas: Record<string, number>;
+  let examLength: number;
+  let isShortened: boolean;
+  if (options?.quotas) {
+    topicQuotas = {};
+    examLength = 0;
+    for (const t of topics) {
+      const rawQ = options.quotas[t];
+      const qVal =
+        typeof rawQ === 'number' && Number.isFinite(rawQ) ? Math.max(0, Math.floor(rawQ)) : 0;
+      topicQuotas[t] = qVal;
+      examLength += qVal;
+    }
+    isShortened = examLength < targetN;
+  } else {
+    const alloc = allocateExamQuotas(topics, conceptCounts, targetN, {
+      weights: options?.topicWeights,
+      tieBreakOffset: options?.tieBreakOffset,
+    });
+    topicQuotas = alloc.quotas;
+    examLength = alloc.actualN;
+    isShortened = alloc.isShortened;
+  }
+
+  const totalConcepts = allConceptIds.size;
+  let answeredInPool = 0;
+  for (const t of topics) {
+    const ans = topicStats[t]?.answered;
+    if (typeof ans === 'number' && Number.isFinite(ans) && ans > 0) {
+      answeredInPool += ans;
+    }
+  }
+
+  // Compute exact incremental decay D_j(d) once per seen distinct concept
+  const seenConceptDecay = new Map<string, number>();
+  const topicSeenDecaySum = new Map<string, number>();
+  const topicSeenCount = new Map<string, number>();
+  let deckSeenDecaySum = 0;
+
+  for (const cid of allConceptIds) {
+    const cStat = conceptStats[cid];
+    if (
+      cStat &&
+      cStat.attempts > 0 &&
+      typeof cStat.stability === 'number' &&
+      Number.isFinite(cStat.stability) &&
+      cStat.stability > 0
+    ) {
+      let decay = 1;
+      if (extraDays > 0) {
+        const wallDays =
+          typeof cStat.lastSeenTimestamp === 'number' && cStat.lastSeenTimestamp > 0
+            ? Math.max(0, (now - cStat.lastSeenTimestamp) / 86_400_000)
+            : 0;
+        decay = fsrs6IncrementalDecay(wallDays, extraDays, cStat.stability);
+      }
+      seenConceptDecay.set(cid, decay);
+      deckSeenDecaySum += decay;
+    }
+  }
+
+  const seenConcepts = seenConceptDecay.size;
+  const coveredRatio = totalConcepts > 0 ? seenConcepts / totalConcepts : 0;
+
+  if (extraDays > 0) {
+    for (const t of topics) {
+      let sumD = 0;
+      let countD = 0;
+      for (const cid of topicConceptMap.get(t)!.keys()) {
+        const d = seenConceptDecay.get(cid);
+        if (d !== undefined) {
+          sumD += d;
+          countD += 1;
+        }
+      }
+      topicSeenDecaySum.set(t, sumD);
+      topicSeenCount.set(t, countD);
+    }
+  }
+
+  const insufficientRetentionData =
+    extraDays > 0 &&
+    (seenConcepts < Math.min(EXAM_PREDICTION.MIN_RETENTION_CONCEPTS, totalConcepts) ||
+      coveredRatio < EXAM_PREDICTION.MIN_RETENTION_COVERAGE);
+
+  if (examLength <= 0) {
+    return {
+      expectedGrade20: 0,
+      median20: 0,
+      std20: 0,
+      rangeLow20: 0,
+      rangeHigh20: 0,
+      ci95Low20: 0,
+      ci95High20: 0,
+      passProb: 0,
+      estimatedScorePct: 0,
+      knowledgeIndexPct: 0,
+      meanProb: 0,
+      coveredRatio,
+      examLength: 0,
+      isShortened: true,
+      topicQuotas,
+      pmf: [1],
+      evidenceQuality: 'insufficient',
+      insufficientRetentionData,
+      answeredInPool,
+      seenConcepts,
+      totalConcepts,
+    };
+  }
+
+  // Provisional prior decay over `extraDays` for unseen concepts
+  const dPrior =
+    extraDays > 0
+      ? fsrs6IncrementalDecay(0, extraDays, EXAM_PREDICTION.RETENTION_PRIOR_STABILITY_DAYS)
+      : 1;
+  const kappaD = EXAM_PREDICTION.RETENTION_PRIOR_STRENGTH;
+
+  let totalPmf: Float64Array = new Float64Array([1]);
+  let weightedKnowledgeSum = 0;
+  let allocatedTopicsCount = 0;
+  let answeredAllocatedTopics = 0;
+
+  for (const t of topics) {
+    const nT = topicQuotas[t] ?? 0;
+    if (nT <= 0) continue;
+
+    allocatedTopicsCount += 1;
+    if ((topicStats[t]?.answered ?? 0) > 0) {
+      answeredAllocatedTopics += 1;
+    }
+
+    const conceptMap = topicConceptMap.get(t)!;
+    const cCount = conceptMap.size;
+    if (cCount === 0) continue;
+
+    // Smooth hierarchical shrunk retention for unseen concepts in topic t:
+    // anchor excludes topic t's own concepts to avoid double-counting.
+    let topicUnseenDecay = 1;
+    if (extraDays > 0) {
+      const nSeenT = topicSeenCount.get(t) ?? 0;
+      const sumSeenT = topicSeenDecaySum.get(t) ?? 0;
+      const nOther = Math.max(0, seenConcepts - nSeenT);
+      const sumOther = Math.max(0, deckSeenDecaySum - sumSeenT);
+      const deckAnchorD = (kappaD * dPrior + sumOther) / (kappaD + nOther);
+      topicUnseenDecay = (kappaD * deckAnchorD + sumSeenT) / (kappaD + nSeenT);
+    }
+
+    // Time-adjusted 41-node EAP posterior probabilities for topic t (non-mutating)
+    const probs = logPostToProbs(getTopicPosteriorAt(topicStats[t], now));
+
+    // Per-node blueprint-averaged response probability q_tk(d) and chance-adjusted latent u_tk(d)
+    const qTopic = new Float64Array(EAP_GRID_SIZE);
+    const uTopic = new Float64Array(EAP_GRID_SIZE);
+
+    for (const [cid, twins] of conceptMap.entries()) {
+      const decayMult = extraDays > 0 ? (seenConceptDecay.get(cid) ?? topicUnseenDecay) : 1;
+      const itemWeight = 1 / (cCount * twins.length);
+
+      for (const q of twins) {
+        const c = guessingFloor(q.isMultiSelect);
+        const inv1mC = 1 / (1 - c);
+        const curve = getItemCurve(q.elo, q.isMultiSelect, sigmaB);
+
+        if (extraDays > 0) {
+          for (let k = 0; k < EAP_GRID_SIZE; k++) {
+            const u0 = clamp((curve.p[k] - c) * inv1mC, 0, 1);
+            const uD = u0 * decayMult;
+            const pD = c + (1 - c) * uD;
+            qTopic[k] += itemWeight * pD;
+            uTopic[k] += itemWeight * uD;
+          }
+        } else {
+          for (let k = 0; k < EAP_GRID_SIZE; k++) {
+            const pk = curve.p[k];
+            qTopic[k] += itemWeight * pk;
+            uTopic[k] += itemWeight * clamp((pk - c) * inv1mC, 0, 1);
+          }
+        }
+      }
+    }
+
+    // Exact posterior-integrated topic score PMF: Pr(X_t = x) = sum_k pi_tk * Bin(x; n_t, q_tk)
+    const topicPmf = new Float64Array(nT + 1);
+    let topicLatentMean = 0;
+    for (let k = 0; k < EAP_GRID_SIZE; k++) {
+      const w = probs[k];
+      if (w <= 0) continue;
+      topicLatentMean += w * uTopic[k];
+      const bin = binomialPmf(nT, clamp(qTopic[k], 0, 1));
+      for (let x = 0; x <= nT; x++) {
+        topicPmf[x] += w * bin[x];
+      }
+    }
+
+    weightedKnowledgeSum += (nT / examLength) * topicLatentMean;
+    totalPmf = convolvePmfs(totalPmf, topicPmf);
+  }
+
+  // Normalize final PMF for exact unit mass
+  let pmfSum = 0;
+  for (let x = 0; x < totalPmf.length; x++) pmfSum += totalPmf[x];
+  if (pmfSum > 0) {
+    const invSum = 1 / pmfSum;
+    for (let x = 0; x < totalPmf.length; x++) totalPmf[x] *= invSum;
+  }
+
+  // Exact moments, discrete quantiles, and passing probability from the discrete PMF
+  let meanX = 0;
+  let passProbSum = 0;
+  for (let x = 0; x <= examLength; x++) {
+    const px = totalPmf[x];
+    meanX += x * px;
+    if (2 * x >= examLength) {
+      passProbSum += px;
+    }
+  }
+
+  let varX = 0;
+  for (let x = 0; x <= examLength; x++) {
+    const diff = x - meanX;
+    varX += totalPmf[x] * diff * diff;
+  }
+
+  const meanProb = clamp(meanX / examLength, 0, 1);
+  const expectedGrade20 = Number(((20 * meanX) / examLength).toFixed(1));
+  const std20 = Number(((20 * Math.sqrt(Math.max(varX, 0))) / examLength).toFixed(2));
+  const qLowIdx = discreteQuantileIndex(totalPmf, 0.025);
+  const qMedIdx = discreteQuantileIndex(totalPmf, 0.5);
+  const qHighIdx = discreteQuantileIndex(totalPmf, 0.975);
+  const rangeLow20 = Number(((20 * qLowIdx) / examLength).toFixed(1));
+  const median20 = Number(((20 * qMedIdx) / examLength).toFixed(1));
+  const rangeHigh20 = Number(((20 * qHighIdx) / examLength).toFixed(1));
+
+  // Qualitative evidence sufficiency indicator
+  const minAnswers = Math.min(EXAM_PREDICTION.MIN_EVIDENCE_ANSWERS, Math.max(1, totalConcepts));
+  const minConcepts = Math.min(EXAM_PREDICTION.MIN_EVIDENCE_CONCEPTS, totalConcepts);
+  const coveredTopicRatio =
+    allocatedTopicsCount > 0 ? answeredAllocatedTopics / allocatedTopicsCount : 0;
+
+  let evidenceQuality: EvidenceQuality;
+  if (answeredInPool < minAnswers || seenConcepts < minConcepts) {
+    evidenceQuality = 'insufficient';
+  } else if (answeredInPool >= 30 && coveredRatio >= 0.6 && coveredTopicRatio >= 0.85) {
+    evidenceQuality = 'high';
+  } else if (answeredInPool >= 15 && coveredRatio >= 0.25 && coveredTopicRatio >= 0.5) {
+    evidenceQuality = 'moderate';
+  } else {
+    evidenceQuality = 'low';
+  }
 
   return {
-    expectedGrade20: Number(expectedGrade20.toFixed(1)),
-    std20: Number(std20.toFixed(2)),
-    ci95Low20: Number(clamp(expectedGrade20 - 1.96 * std20, 0, 20).toFixed(1)),
-    ci95High20: Number(clamp(expectedGrade20 + 1.96 * std20, 0, 20).toFixed(1)),
+    expectedGrade20,
+    median20,
+    std20,
+    rangeLow20,
+    rangeHigh20,
+    ci95Low20: rangeLow20,
+    ci95High20: rangeHigh20,
+    passProb: clamp(passProbSum, 0, 1),
+    estimatedScorePct: clamp(meanProb * 100, 0, 100),
+    knowledgeIndexPct: clamp(weightedKnowledgeSum * 100, 0, 100),
     meanProb,
-    coveredRatio: seenCount / m,
+    coveredRatio,
+    examLength,
+    isShortened,
+    topicQuotas,
+    pmf: Array.from(totalPmf),
+    evidenceQuality,
+    insufficientRetentionData,
+    answeredInPool,
+    seenConcepts,
+    totalConcepts,
   };
 }
 
@@ -340,6 +1471,49 @@ export interface CalibrationMetrics {
   resolution: number;
   uncertainty: number;
   sampleCount: number;
+}
+
+/**
+ * Single authoritative calibration eligibility policy for ELO Drill v2.
+ * Includes only frozen, selection-time, independent, unhinted, non-retry v2
+ * forecasts with full measurement weight (measurementWeight === 1).
+ * Excludes legacy predictions without snapshots, legacy neural snapshots,
+ * wrong model versions, submit-time fallbacks, hints, retries, and spam clicks.
+ */
+export function isCalibrationEligible(h: AnswerHistoryEntry): boolean {
+  if (h.isValidAttempt === false) return false;
+  const snapshot = h.prediction;
+  if (!snapshot) return false;
+  if (
+    snapshot.modelKind !== 'irt-v2' ||
+    snapshot.modelVersion !== 2 ||
+    snapshot.forecastOrigin !== 'selection'
+  ) {
+    return false;
+  }
+  if (h.behavior?.measurementWeight !== 1) return false;
+  if (h.telemetry?.hintUsed === true) return false;
+  if (h.deliveryMode === 'retry_twin' || h.deliveryMode === 'retry_shuffled') {
+    return false;
+  }
+  return (
+    Number.isFinite(snapshot.predictedProb) &&
+    snapshot.predictedProb >= 0 &&
+    snapshot.predictedProb <= 1
+  );
+}
+
+/**
+ * Expected Calibration Error (ECE) + Murphy (1973) Brier Score Decomposition
+ * computed exclusively over the canonical v2 calibration cohort (`isCalibrationEligible`).
+ * Guaranteed to match `computeMasteryDiagnostics().calibration.samples` identically.
+ */
+export function computeEligibleCalibrationMetrics(
+  history: AnswerHistoryEntry[],
+  numBins = 10
+): CalibrationMetrics {
+  const eligible = history.filter(isCalibrationEligible);
+  return computeCalibrationMetrics(eligible, numBins);
 }
 
 /**
@@ -371,7 +1545,7 @@ export function computeCalibrationMetrics(
   let totalOutcome = 0;
   let sumBrier = 0;
   for (const h of history) {
-    const p = clamp(h.predictedProb, 0, 1);
+    const p = clamp(h.prediction?.predictedProb ?? h.predictedProb, 0, 1);
     const y = h.isCorrect ? 1 : 0;
     totalOutcome += y;
     sumBrier += (p - y) * (p - y);

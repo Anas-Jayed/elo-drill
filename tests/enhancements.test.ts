@@ -100,7 +100,9 @@ test('anti-cheese Focus Chain does not increment on rushed guesses, and breakthr
     { ...createDefaultTelemetry(9000), hoverCount: 3, hoverSwitches: 1 }
   );
   assert.ok(afterTwin.feedback.breakthrough, 'Expected breakthrough metadata on retry_twin recovery');
-  assert.ok(afterTwin.feedback.breakthrough!.newMastery > afterTwin.feedback.breakthrough!.previousMastery);
+  assert.equal(afterTwin.feedback.breakthrough!.previousStatus, 'needs_review');
+  assert.equal(afterTwin.feedback.breakthrough!.newStatus, 'recovered_assisted');
+  assert.equal(afterTwin.feedback.conceptStatus, 'recovered_assisted');
   assert.equal(afterTwin.nextProgress.currentStreak, 1);
 });
 

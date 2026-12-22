@@ -4,7 +4,69 @@ import type {
   DifficultyTier,
   PoolQuestion,
   QuestionTelemetry,
+  RenderedQuestion,
 } from '../types/quiz';
+
+/**
+ * Provisional rapid-response exclusion threshold (ms). Responses faster than
+ * this are treated as invalid/accidental submissions for statistical updating;
+ * kept configurable so Blitz and regular practice can be validated separately.
+ */
+export const MIN_VALID_RESPONSE_MS = 1200;
+
+/**
+ * Single centralized check for invalid/accidental rapid submissions.
+ * Distinct from assisted reviews (`retry_twin` / `retry_shuffled` / hints),
+ * which also have reduced/zero EAP weight but valid pedagogical meaning.
+ */
+export function isInvalidSubmission(
+  activeTimeMs: number,
+  explicitInvalid = false,
+  minValidMs: number = MIN_VALID_RESPONSE_MS
+): boolean {
+  if (explicitInvalid) return true;
+  return !Number.isFinite(activeTimeMs) || activeTimeMs < minValidMs;
+}
+
+/** Stage-A outcome-free context used to determine statistical measurement validity. */
+export interface MeasurementContext {
+  activeTimeMs: number;
+  hintUsed?: boolean;
+  deliveryMode?: RenderedQuestion['deliveryMode'];
+  invalidSubmission?: boolean;
+  /** True when the learner was recently exposed to this concept's solution/explanation (locally dependent). */
+  recentFeedbackExposure?: boolean;
+}
+
+/**
+ * Stage A — Outcome-Free Measurement Validity (ELO Drill v2).
+ *
+ * Returns a discrete EAP evidence weight in {0, 0.25, 1}:
+ * - 0: invalid/accidental rapid submission (`isInvalidSubmission`),
+ *      immediate feedback-assisted retry (`retry_twin` / `retry_shuffled`), or
+ *      recent solution/feedback exposure on the same concept (`recentFeedbackExposure`).
+ * - 0.25: mild Socratic hint used (`hintUsed === true`).
+ * - 1.0: clean independent or delayed attempt.
+ *
+ * Strictly independent of correctness and tab blurs (active timer already
+ * pauses when the tab is hidden).
+ */
+export function computeMeasurementWeight(ctx: MeasurementContext): number {
+  if (isInvalidSubmission(ctx.activeTimeMs, ctx.invalidSubmission === true)) {
+    return 0;
+  }
+  if (
+    ctx.deliveryMode === 'retry_twin' ||
+    ctx.deliveryMode === 'retry_shuffled' ||
+    ctx.recentFeedbackExposure === true
+  ) {
+    return 0;
+  }
+  if (ctx.hintUsed === true) {
+    return 0.25;
+  }
+  return 1.0;
+}
 
 /** Strict clamp helper — guarantees finite outputs, never NaN. */
 function clamp(v: number, min: number, max: number): number {
@@ -108,24 +170,26 @@ export function computeLogTimeZScore(
 
 /**
  * Online EWMA estimator for personal reading/working speed tau_j
- * (van der Linden, 2006). Updates only on effortful, non-distracted items
- * so spam-clicks and AFK gaps never corrupt the student's speed baseline.
+ * (van der Linden, 2006). Expects the UNADJUSTED nominal median time
+ * `baseMedianTimeMs` (not already scaled by exp(-tau)) so the estimator
+ * converges to the true speed tau* rather than tau* / 2.
  */
 export function updatePersonalSpeedTau(
   prevTau: number,
   activeTimeMs: number,
-  expectedTimeMs: number,
+  baseMedianTimeMs: number,
   rteFocusScore: number
 ): number {
   const safePrev = clamp(prevTau, -0.7, 0.7);
-  if (rteFocusScore < 0.7 || activeTimeMs < 1500) return safePrev;
-  const observedTau = clamp(
-    Math.log(clamp(expectedTimeMs, 1000, 300_000)) - Math.log(clamp(activeTimeMs, 1000, 300_000)),
-    -0.8,
-    0.8
-  );
+  if (rteFocusScore < 0.7 || !Number.isFinite(activeTimeMs) || activeTimeMs < 1500) {
+    return safePrev;
+  }
+  const observedTau =
+    Math.log(clamp(baseMedianTimeMs, 1000, 300_000)) -
+    Math.log(clamp(activeTimeMs, 1000, 300_000));
+  const innovation = clamp(observedTau - safePrev, -1, 1);
   const alpha = 0.15;
-  return clamp((1 - alpha) * safePrev + alpha * observedTau, -0.7, 0.7);
+  return clamp(safePrev + alpha * innovation, -0.7, 0.7);
 }
 
 /**
@@ -163,57 +227,61 @@ export function createDefaultTelemetry(activeTimeMs = 0): QuestionTelemetry {
 }
 
 /**
- * Analyze learner behavior from telemetry and classify into one of five
- * behavioral states. All scores are strictly clamped to [0, 1] and never NaN.
- *
- * The classification drives `learningWeight`, which cushions Elo/neural
- * updates against unfair signals (distraction, lucky guesses) and reinforces
- * genuine effort (struggling engagement).
+ * Analyze learner behavior from telemetry in two decoupled stages:
+ * - Stage A (outcome-free): computes `measurementWeight` in {0, 0.25, 1} without
+ *   consulting correctness or penalizing tab blurs (activeTimeMs already pauses
+ *   while hidden).
+ * - Stage B (pedagogical): classifies into one of five behavioral states for UX
+ *   analytics and FSRS grade suggestions.
  */
 export function analyzeBehavior(
   question: PoolQuestion,
   telemetry: QuestionTelemetry,
   isCorrect: boolean,
   predictedTimeMs?: number,
-  personalSpeedTau = 0
+  personalSpeedTau = 0,
+  deliveryMode?: RenderedQuestion['deliveryMode'],
+  recentFeedbackExposure = false
 ): BehavioralAnalysis {
   const baseExpectedTimeMs =
     typeof predictedTimeMs === 'number' && Number.isFinite(predictedTimeMs) && predictedTimeMs > 0
       ? clamp(predictedTimeMs, 1000, 300_000)
       : estimateExpectedTimeMs(question);
-  // Adjust expected time by van der Linden personal speed tau_j (exp(-tau_j))
+  // Adjust nominal median time by van der Linden personal speed tau_j (exp(-tau_j))
   const safeTau = clamp(personalSpeedTau, -0.7, 0.7);
   const expectedTimeMs = clamp(baseExpectedTimeMs * Math.exp(-safeTau), 1000, 300_000);
 
+  const rawActiveValid = Number.isFinite(telemetry.activeTimeMs);
   const activeTimeMs = clamp(telemetry.activeTimeMs, 0, 3_600_000);
-  const totalWallTimeMs = clamp(
-    Math.max(telemetry.totalWallTimeMs, activeTimeMs),
-    0,
-    7_200_000
-  );
   const timeRatio = clamp(activeTimeMs / expectedTimeMs, 0, 10);
   const logTimeZ = computeLogTimeZScore(activeTimeMs, baseExpectedTimeMs, safeTau);
 
   const tabBlurCount = Math.max(0, Math.floor(telemetry.tabBlurCount) || 0);
+  const interrupted = tabBlurCount >= 1;
   const idleMs = clamp(telemetry.idleMs, 0, 3_600_000);
   const hoverCount = Math.max(0, Math.floor(telemetry.hoverCount) || 0);
   const hoverSwitches = Math.max(0, Math.floor(telemetry.hoverSwitches) || 0);
   const uniqueOptionsHovered = clamp(Math.floor(telemetry.uniqueOptionsHovered) || 0, 0, 4);
   const selectionChanges = Math.max(0, Math.floor(telemetry.selectionChanges) || 0);
 
-  // --- Distraction: tab blur with heavy wall-time overrun, or long idle gap
-  //     with low hover activity per minute (student walked away).
-  //     Touch devices never emit mouse hover events, so we don't treat 0 hovers
-  //     as distraction on mobile/tablets unless there's a long idle gap (>30s).
+  // --- Stage A: Outcome-free statistical measurement validity ---
+  const measurementWeight = computeMeasurementWeight({
+    activeTimeMs: rawActiveValid ? activeTimeMs : Number.NaN,
+    hintUsed: telemetry.hintUsed,
+    deliveryMode,
+    recentFeedbackExposure,
+  });
+
+  // --- Stage B: Pedagogical behavioral classification ---
+  // Distraction: prolonged in-tab idle gap with low hover activity.
+  // Tab blur pauses activeTimeMs in useQuestionTelemetry and is recorded as
+  // `interrupted` rather than automatically imposing a distraction penalty.
   const isTouch = telemetry.inputMode === 'touch';
-  const hoverPerMinute = (hoverCount / Math.max(1, activeTimeMs)) * 60_000;
+  const hoverPerMinute = (hoverCount / Math.max(1, activeTimeMs, idleMs)) * 60_000;
   let distractionScore = 0;
-  const blurOverrun = tabBlurCount >= 1 && totalWallTimeMs > expectedTimeMs * 1.4;
-  if (blurOverrun) {
-    distractionScore = 0.75 + clamp((tabBlurCount - 1) * 0.1, 0, 0.15);
-  }
   const idleOverrun = idleMs > Math.max(isTouch ? 30_000 : 18_000, expectedTimeMs * (isTouch ? 1.6 : 1.2));
-  if (idleOverrun && (isTouch || hoverPerMinute < 1.5)) {
+  const lowHoverDuringIdle = isTouch || hoverCount <= 2 || hoverPerMinute < 2.0;
+  if (idleOverrun && lowHoverDuringIdle) {
     distractionScore = Math.max(
       distractionScore,
       0.7 + clamp((idleMs - (isTouch ? 30_000 : 18_000)) / 60_000, 0, 0.25)
@@ -259,29 +327,19 @@ export function analyzeBehavior(
   }
   struggleScore = clamp(struggleScore, 0, 1);
 
-  // --- Clean state classification (priority order per spec) ---
+  // --- Pedagogical state classification (priority order) ---
   let state: BehavioralState;
-  let learningWeight: number;
   if (distractionScore >= 0.6) {
     state = 'distracted_away';
-    // Cushions unfair Elo drops when distracted (and cushions lucky saves too)
-    learningWeight = isCorrect ? 0.85 : 0.35;
   } else if (guessScore >= 0.65) {
     state = 'rushed_guess';
-    // Discounts lucky guesses, but a fast wrong answer is still a real miss
-    learningWeight = isCorrect ? 0.35 : 0.65;
   } else if (struggleScore >= 0.55) {
     state = 'struggling_engaged';
-    // Reinforces genuinely tough concepts
-    learningWeight = isCorrect ? 0.75 : 1.15;
   } else if (hesitationScore >= 0.55) {
     state = 'hesitant_uncertain';
-    learningWeight = isCorrect ? 0.7 : 0.95;
   } else {
     state = 'mastered_fluent';
-    learningWeight = isCorrect ? 1.1 : 1.0;
   }
-  learningWeight = clamp(learningWeight, 0.25, 1.25);
 
   // --- Confidence: dominance of the winning score over the runner-up ---
   const scores = [distractionScore, guessScore, struggleScore, hesitationScore].sort(
@@ -305,7 +363,9 @@ export function analyzeBehavior(
     struggleScore,
     hesitationScore,
     guessScore,
-    learningWeight,
+    measurementWeight,
+    interrupted,
+    learningWeight: measurementWeight,
     summaryKey: state,
     rteFocusScore,
     logTimeZ,

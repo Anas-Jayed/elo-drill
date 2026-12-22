@@ -1,138 +1,200 @@
-import type {
-  ConceptStats,
-  DifficultyMode,
-  NeuralModelState,
-  PersistedPool,
-  SavedDeck,
-  TopicStats,
-  UserProgress,
+import {
+  INITIAL_TOPIC_ELO,
+  type ConceptStats,
+  type ConceptStatus,
+  type DifficultyMode,
+  type PersistedPool,
+  type SavedDeck,
+  type TopicStats,
+  type UserProgress,
 } from '../types/quiz';
-import { createInitialNeuralModel } from './neuralPredictor';
+import { isValidLogPosterior, summarizeEapPosterior } from './psychometrics';
 
 const VALID_DIFFICULTY_MODES: DifficultyMode[] = ['adaptive', 'easy', 'medium', 'hard'];
+const VALID_CONCEPT_STATUSES = new Set<ConceptStatus>([
+  'unseen',
+  'promising',
+  'needs_review',
+  'priority_review',
+  'recovered_assisted',
+  'recovered',
+  'retained',
+]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function migrateTopicStats(raw: unknown): Record<string, TopicStats> {
+function migrateTopicStats(
+  raw: unknown,
+  isV2State: boolean
+): Record<string, TopicStats> {
   const source = (isPlainObject(raw) ? raw : {}) as Record<string, Partial<TopicStats>>;
   const result: Record<string, TopicStats> = {};
   for (const [topic, stat] of Object.entries(source)) {
     if (!isPlainObject(stat) || typeof stat.elo !== 'number') continue;
-    result[topic] = {
+    const migrated: TopicStats = {
       elo: stat.elo,
       answered: typeof stat.answered === 'number' ? stat.answered : 0,
       correct: typeof stat.correct === 'number' ? stat.correct : 0,
       lastAskedAt: typeof stat.lastAskedAt === 'number' ? stat.lastAskedAt : 0,
-      // Phase-1 optional fields (backward-compatible defaults for legacy data)
-      rd: typeof stat.rd === 'number' ? stat.rd : undefined,
-      stability: typeof stat.stability === 'number' ? stat.stability : undefined,
+      // Phase-1 / v2 optional fields (validated on hydration)
+      rd: typeof stat.rd === 'number' && Number.isFinite(stat.rd) ? stat.rd : undefined,
+      stability:
+        typeof stat.stability === 'number' && Number.isFinite(stat.stability)
+          ? stat.stability
+          : undefined,
       recentAccuracy:
-        typeof stat.recentAccuracy === 'number' ? stat.recentAccuracy : undefined,
+        typeof stat.recentAccuracy === 'number' && Number.isFinite(stat.recentAccuracy)
+          ? stat.recentAccuracy
+          : undefined,
     };
+    // Only carry forward canonical v2 EAP posteriors (either whole state is v2 or
+    // this topic already produced a canonical v2 posterior); legacy v1 posteriors
+    // were estimated under a=1, old outcome-dependent weights, and old priors.
+    const hasCanonicalPosterior = isV2State || stat.eapModelVersion === 2;
+    if (hasCanonicalPosterior && isValidLogPosterior(stat.eapLogPost)) {
+      const logPost = [...stat.eapLogPost];
+      const summary = summarizeEapPosterior(logPost);
+      migrated.eapLogPost = logPost;
+      migrated.eapModelVersion = 2;
+      // Enforce single-source-of-truth immediately on hydration
+      migrated.elo = summary.elo;
+      migrated.rd = summary.eloSe;
+    }
+    if (
+      typeof stat.lastAnsweredTimestamp === 'number' &&
+      Number.isFinite(stat.lastAnsweredTimestamp) &&
+      stat.lastAnsweredTimestamp > 0
+    ) {
+      migrated.lastAnsweredTimestamp = stat.lastAnsweredTimestamp;
+    }
+    if (
+      typeof stat.lastDiffusionAt === 'number' &&
+      Number.isFinite(stat.lastDiffusionAt) &&
+      stat.lastDiffusionAt > 0
+    ) {
+      migrated.lastDiffusionAt = stat.lastDiffusionAt;
+    } else if (migrated.lastAnsweredTimestamp !== undefined) {
+      // Seed diffusion anchor from last valid answer timestamp so idle time survives excluded attempts
+      migrated.lastDiffusionAt = migrated.lastAnsweredTimestamp;
+    }
+    result[topic] = migrated;
   }
   return result;
+}
+
+function finitePositive(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : undefined;
 }
 
 function migrateConceptStats(raw: unknown): Record<string, ConceptStats> {
   if (!isPlainObject(raw)) return {};
   const result: Record<string, ConceptStats> = {};
   for (const [conceptId, stat] of Object.entries(raw)) {
-    if (!isPlainObject(stat) || typeof stat.elo !== 'number') continue;
+    if (!isPlainObject(stat)) continue;
+    // Accept both v2 records (without elo/rd) and legacy v1 records (with elo)
+    if (typeof stat.attempts !== 'number' && typeof stat.elo !== 'number') continue;
+    const scoreSum = finiteNumber(stat.scoreSum);
+    const informationSum =
+      typeof stat.informationSum === 'number' &&
+      Number.isFinite(stat.informationSum) &&
+      stat.informationSum >= 0
+        ? stat.informationSum
+        : undefined;
+    const independentAttempts = nonNegativeInt(stat.independentAttempts);
+    const independentCorrect = nonNegativeInt(stat.independentCorrect);
+    const consecutiveFailures = nonNegativeInt(stat.consecutiveFailures);
+    const separatedSuccessCount = nonNegativeInt(stat.separatedSuccessCount);
+    const lastIndependentAtMs = finitePositive(stat.lastIndependentAtMs);
+    const lastIndependentSuccessAtMs = finitePositive(stat.lastIndependentSuccessAtMs);
+    const lastFailureAtMs = finitePositive(stat.lastFailureAtMs);
+    const lastFeedbackAtMs = finitePositive(stat.lastFeedbackAtMs);
+    const status =
+      typeof stat.status === 'string' &&
+      VALID_CONCEPT_STATUSES.has(stat.status as ConceptStatus)
+        ? (stat.status as ConceptStatus)
+        : undefined;
+    const legacyElo = finiteNumber(stat.elo);
+    const legacyRd = finiteNumber(stat.rd);
+
     result[conceptId] = {
       conceptId: typeof stat.conceptId === 'string' ? stat.conceptId : conceptId,
       topic: typeof stat.topic === 'string' ? stat.topic : '',
-      elo: stat.elo,
-      rd: typeof stat.rd === 'number' ? stat.rd : 220,
-      attempts: typeof stat.attempts === 'number' ? stat.attempts : 0,
-      correct: typeof stat.correct === 'number' ? stat.correct : 0,
-      streak: typeof stat.streak === 'number' ? stat.streak : 0,
-      stability: typeof stat.stability === 'number' ? stat.stability : 3,
-      lastSeenAt: typeof stat.lastSeenAt === 'number' ? stat.lastSeenAt : 0,
-      struggleCount: typeof stat.struggleCount === 'number' ? stat.struggleCount : 0,
-      avgTimeRatio: typeof stat.avgTimeRatio === 'number' ? stat.avgTimeRatio : 1,
-      // Phase-2 optional fields (backward-compatible defaults for legacy data)
-      fsrsDifficulty:
-        typeof stat.fsrsDifficulty === 'number' && Number.isFinite(stat.fsrsDifficulty)
-          ? stat.fsrsDifficulty
-          : undefined,
-      lastSeenTimestamp:
-        typeof stat.lastSeenTimestamp === 'number' && Number.isFinite(stat.lastSeenTimestamp)
-          ? stat.lastSeenTimestamp
-          : undefined,
+      attempts: typeof stat.attempts === 'number' && Number.isFinite(stat.attempts) ? stat.attempts : 0,
+      correct: typeof stat.correct === 'number' && Number.isFinite(stat.correct) ? stat.correct : 0,
+      streak: typeof stat.streak === 'number' && Number.isFinite(stat.streak) ? stat.streak : 0,
+      stability:
+        typeof stat.stability === 'number' && Number.isFinite(stat.stability)
+          ? stat.stability
+          : 3,
+      lastSeenAt:
+        typeof stat.lastSeenAt === 'number' && Number.isFinite(stat.lastSeenAt)
+          ? stat.lastSeenAt
+          : 0,
+      struggleCount:
+        typeof stat.struggleCount === 'number' && Number.isFinite(stat.struggleCount)
+          ? stat.struggleCount
+          : 0,
+      avgTimeRatio:
+        typeof stat.avgTimeRatio === 'number' && Number.isFinite(stat.avgTimeRatio)
+          ? stat.avgTimeRatio
+          : 1,
+      fsrsDifficulty: finiteNumber(stat.fsrsDifficulty),
+      lastSeenTimestamp: finitePositive(stat.lastSeenTimestamp),
+      ...(scoreSum !== undefined ? { scoreSum } : {}),
+      ...(informationSum !== undefined ? { informationSum } : {}),
+      ...(independentAttempts !== undefined ? { independentAttempts } : {}),
+      ...(independentCorrect !== undefined ? { independentCorrect } : {}),
+      ...(consecutiveFailures !== undefined ? { consecutiveFailures } : {}),
+      ...(separatedSuccessCount !== undefined ? { separatedSuccessCount } : {}),
+      ...(lastIndependentAtMs !== undefined ? { lastIndependentAtMs } : {}),
+      ...(lastIndependentSuccessAtMs !== undefined ? { lastIndependentSuccessAtMs } : {}),
+      ...(lastFailureAtMs !== undefined ? { lastFailureAtMs } : {}),
+      ...(lastFeedbackAtMs !== undefined ? { lastFeedbackAtMs } : {}),
+      ...(status !== undefined ? { status } : {}),
+      ...(legacyElo !== undefined ? { elo: legacyElo } : {}),
+      ...(legacyRd !== undefined ? { rd: legacyRd } : {}),
     };
   }
   return result;
+}
+
+function migrateFeedbackExposure(raw: unknown): Record<string, number> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const result: Record<string, number> = {};
+  let hasEntries = false;
+  for (const [conceptId, ts] of Object.entries(raw)) {
+    const validTs = finitePositive(ts);
+    if (validTs !== undefined) {
+      result[conceptId] = validTs;
+      hasEntries = true;
+    }
+  }
+  return hasEntries ? result : undefined;
 }
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function migrateReplayBuffer(raw: unknown): NeuralModelState['replayBuffer'] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(
-      (s): s is NonNullable<NeuralModelState['replayBuffer']>[number] =>
-        Boolean(s) &&
-        typeof s === 'object' &&
-        Array.isArray((s as { x?: unknown }).x) &&
-        (s as { x: unknown[] }).x.length === 14 &&
-        typeof (s as { y?: unknown }).y === 'number'
-    )
-    .slice(-32);
-}
-
 /**
- * Migrate a persisted NeuralModelState: keep trained weights when the object
- * is structurally valid, and cleanly fill in the Phase-2 fields
- * (replayBuffer, IRT A/B trackers, Brier EMAs, driftGate, pretrainedSource)
- * that older app versions never wrote.
- */
-function migrateNeuralModelState(raw: unknown): NeuralModelState {
-  if (!isPlainObject(raw)) return createInitialNeuralModel();
-  const candidate = raw as unknown as Partial<NeuralModelState>;
-  const valid =
-    candidate.version === 1 &&
-    candidate.inputDim === 14 &&
-    candidate.hiddenDim === 16 &&
-    Array.isArray(candidate.w1) &&
-    candidate.w1.length === 16 &&
-    Array.isArray(candidate.w2) &&
-    candidate.w2.length === 2 &&
-    Array.isArray(candidate.b1) &&
-    Array.isArray(candidate.b2) &&
-    Array.isArray(candidate.m) &&
-    Array.isArray(candidate.v) &&
-    typeof candidate.step === 'number' &&
-    typeof candidate.samplesTrained === 'number';
-  if (!valid) return createInitialNeuralModel();
-
-  // Preserve existing trained weights; fill Phase-2 defaults for legacy data.
-  // Legacy models were trained online from a random init, so their honest
-  // provenance is 'random-init' (keeps the samplesTrained warmup ramp).
-  // The structural `valid` check above guarantees all required fields exist.
-  const driftGate = finiteNumber(candidate.driftGate);
-  return {
-    ...(candidate as NeuralModelState),
-    pretrainedSource:
-      typeof candidate.pretrainedSource === 'string' && candidate.pretrainedSource.length > 0
-        ? candidate.pretrainedSource
-        : 'random-init',
-    replayBuffer: migrateReplayBuffer(candidate.replayBuffer),
-    sumIrtBrier: finiteNumber(candidate.sumIrtBrier) ?? 0,
-    sumIrtLogLoss: finiteNumber(candidate.sumIrtLogLoss) ?? 0,
-    recentNeuralBrierEma: finiteNumber(candidate.recentNeuralBrierEma) ?? 0.22,
-    recentIrtBrierEma: finiteNumber(candidate.recentIrtBrierEma) ?? 0.22,
-    driftGate:
-      driftGate !== undefined ? Math.min(1.0, Math.max(0.15, driftGate)) : 1.0,
-  };
-}
-
-/**
- * Safely migrate a legacy persisted UserProgress object (from older app
- * versions) into the Phase-1 schema, preserving all existing data.
+ * Safely migrate a persisted UserProgress object into the current schema.
+ *
+ * - For canonical v2 state (`engineStateVersion === 2`): preserves valid EAP
+ *   posteriors and immediately re-derives `elo` and `rd` from EAP so hydrated
+ *   display metrics strictly obey the single-source-of-truth contract.
+ * - For legacy v1/unversioned state: preserves historical `answerHistory` and
+ *   topic metadata, discards disabled `neuralModel` buffers and incompatible v1
+ *   EAP posteriors (`a = 1`, outcome-dependent weights), seeds `lastDiffusionAt`
+ *   from `lastAnsweredTimestamp`, and does NOT falsely stamp `engineStateVersion: 2`
+ *   (full chronological history replay arrives in Step 6).
  */
 export function migrateUserProgress(parsed: Partial<UserProgress>): UserProgress {
   const difficultyMode = VALID_DIFFICULTY_MODES.includes(
@@ -141,8 +203,13 @@ export function migrateUserProgress(parsed: Partial<UserProgress>): UserProgress
     ? (parsed.difficultyMode as DifficultyMode)
     : 'adaptive';
 
+  const personalSpeedTau = finiteNumber(parsed.personalSpeedTau);
+  const engineStateVersion = finiteNumber(parsed.engineStateVersion);
+  const isV2State = engineStateVersion === 2;
+  const feedbackExposureAtMs = migrateFeedbackExposure(parsed.feedbackExposureAtMs);
+
   return {
-    topicStats: migrateTopicStats(parsed.topicStats),
+    topicStats: migrateTopicStats(parsed.topicStats, isV2State),
     seenQuestionIds: Array.isArray(parsed.seenQuestionIds) ? parsed.seenQuestionIds : [],
     questionStats:
       parsed.questionStats && typeof parsed.questionStats === 'object'
@@ -164,12 +231,13 @@ export function migrateUserProgress(parsed: Partial<UserProgress>): UserProgress
     skippedQuestionIds: Array.isArray(parsed.skippedQuestionIds)
       ? parsed.skippedQuestionIds
       : [],
-    // --- Phase-1 fields with safe legacy defaults ---
     conceptStats: migrateConceptStats(parsed.conceptStats),
+    ...(feedbackExposureAtMs !== undefined ? { feedbackExposureAtMs } : {}),
     answerHistory: Array.isArray(parsed.answerHistory)
       ? parsed.answerHistory.slice(-500)
       : [],
-    neuralModel: migrateNeuralModelState(parsed.neuralModel),
+    ...(engineStateVersion !== undefined ? { engineStateVersion } : {}),
+    ...(personalSpeedTau !== undefined ? { personalSpeedTau } : {}),
     difficultyMode,
     currentStreak:
       typeof parsed.currentStreak === 'number' && Number.isFinite(parsed.currentStreak)
@@ -416,8 +484,11 @@ export function loadAllDeckProgressSummaries(): Record<string, DeckProgressSumma
       const answered = typeof prog.totalAnswered === 'number' ? prog.totalAnswered : 0;
       const correct = typeof prog.totalCorrect === 'number' ? prog.totalCorrect : 0;
       const stats = prog.topicStats && typeof prog.topicStats === 'object' ? Object.values(prog.topicStats) : [];
-      const eloSum = stats.reduce((s, st) => s + (typeof st?.elo === 'number' ? st.elo : 1000), 0);
-      const avgElo = stats.length > 0 ? Math.round(eloSum / stats.length) : 1000;
+      const eloSum = stats.reduce(
+        (s, st) => s + (typeof st?.elo === 'number' ? st.elo : INITIAL_TOPIC_ELO),
+        0
+      );
+      const avgElo = stats.length > 0 ? Math.round(eloSum / stats.length) : INITIAL_TOPIC_ELO;
       out[deckId] = {
         answered,
         accuracyPct: answered > 0 ? Math.round((correct / answered) * 100) : 0,

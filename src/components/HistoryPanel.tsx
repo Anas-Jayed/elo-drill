@@ -330,7 +330,7 @@ export function HistoryPanel({ answerHistory, lang, onBack }: HistoryPanelProps)
                       <span>
                         Elo {entry.eloDelta >= 0 ? `+${entry.eloDelta}` : entry.eloDelta}
                       </span>
-                      <span>{activeSecs}s active</span>
+                      <span>{t.activeTimeLabel(activeSecs)}</span>
                       <span>{new Date(entry.timestamp).toLocaleString()}</span>
                     </div>
                   </div>

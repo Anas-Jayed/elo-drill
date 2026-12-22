@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   ChevronDown,
@@ -101,6 +101,26 @@ export function TopEloBar({
   onToggleLang,
 }: TopEloBarProps) {
   const t = UI_TEXT[lang];
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  // Publish live sticky header height via CSS custom property so sticky/fixed
+  // side panels (e.g. ScratchpadDrawer) never slide under a wrapped header or
+  // an expanded topics drawer.
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof document === 'undefined') return;
+    const syncHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty('--top-bar-height', `${h}px`);
+      }
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   // Default collapsed on narrow screens or when the drawer would crowd the
   // sticky header (> 6 topics). User's explicit choice always wins.
   const [userExpandedPref, setUserExpandedPref] = useState<boolean | null>(null);
@@ -131,7 +151,10 @@ export function TopEloBar({
   };
 
   return (
-    <header className="sticky top-0 z-40 isolate border-b border-[#1B2434] bg-[#0B0F17] shadow-md shadow-black/40">
+    <header
+      ref={headerRef}
+      className="sticky top-0 z-40 isolate border-b border-[#1B2434] bg-[#0B0F17] shadow-md shadow-black/40"
+    >
       <div className="mx-auto max-w-6xl px-4 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {/* Left: Brand + Stats + Streak + Difficulty Mode */}

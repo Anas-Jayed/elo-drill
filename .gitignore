@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# AI workflow files - never commit (see .ai-progress.md invariants)
+.ai-progress.md
+*.local.md
