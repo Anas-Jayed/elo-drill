@@ -32,6 +32,14 @@ export interface RenderedQuestion {
   correctIndices: number[];
   /** Per-option explanations remapped in the exact same shuffle order as `options` */
   optionExplanations?: [string, string, string, string] | null;
+  /**
+   * Shuffle permutation recorded at render time: rendered option position ->
+   * canonical source option index (`options[i] === source.options[optionOrder[i]]`).
+   * Lets exam review remap on-screen selections back to canonical indices.
+   * Exam answer snapshots require it to be a valid permutation of the source
+   * option indices and throw otherwise (no silent identity fallback).
+   */
+  optionOrder?: readonly number[];
   isMultiSelect: boolean;
   deliveryMode: 'adaptive' | 'retry_twin' | 'retry_shuffled' | 'recycled';
   retryId: string | null;

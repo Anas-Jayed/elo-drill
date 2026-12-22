@@ -12,6 +12,8 @@ export {
   applyAnswerToProgress,
   applyAnswerToProgressLegacy,
   applySkipToProgress,
+  buildExamAnswerSnapshot,
+  buildMockExamForm,
   computeChapterOverviews,
   computeConceptRemediationPriority,
   computeExpectedScore,
@@ -36,9 +38,12 @@ export {
 } from './adaptiveEngine';
 export type {
   ApplyAnswerOptions,
+  BuildMockExamFormOptions,
   ConceptDiagnostic,
   ConceptStatusTransitionInput,
   ConceptStatusTransitionResult,
+  ExamAnswerSnapshot,
   MasteryDiagnostics,
+  MockExamForm,
   TopicDiagnostic,
 } from './adaptiveEngine';

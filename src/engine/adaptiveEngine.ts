@@ -37,12 +37,15 @@ import {
   type FsrsRating,
 } from './fsrs';
 import {
+  allocateExamQuotas,
   computeConceptOffset,
   computeConceptScoreAndInfo,
+  computeExamBandWeights,
   CONCEPT_EVIDENCE,
   computeExamReadinessPrediction,
   createEapPriorLogPost,
   evaluateItemCurve,
+  EXAM_PREDICTION,
   getItemCurve,
   getTopicDiffusionAnchorMs,
   getTopicLogPost,
@@ -533,11 +536,14 @@ export function computeExpectedScore(
 
 /**
  * Always Fisher-Yates shuffle the 4 options at render time and accurately remap correctIndices.
+ * `rng` is injectable (default `Math.random`) so frozen exam forms can be built
+ * deterministically in tests; the recorded permutation is exposed as `optionOrder`.
  */
 export function shuffleQuestionForRender(
   source: PoolQuestion,
   deliveryMode: RenderedQuestion['deliveryMode'],
-  retryId: string | null
+  retryId: string | null,
+  rng: () => number = Math.random
 ): RenderedQuestion {
   const correctSet = new Set(source.correctIndices);
   const indexed = source.options.map((text, originalIdx) => ({
@@ -547,7 +553,8 @@ export function shuffleQuestionForRender(
   }));
 
   for (let i = indexed.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const draw = typeof rng === 'function' ? rng() : Math.random();
+    const j = Math.min(i, Math.max(0, Math.floor(draw * (i + 1))));
     [indexed[i], indexed[j]] = [indexed[j], indexed[i]];
   }
 
@@ -562,6 +569,7 @@ export function shuffleQuestionForRender(
     instanceKey: `${source.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     options,
     correctIndices,
+    optionOrder: indexed.map((item) => item.originalIdx),
     isMultiSelect: source.isMultiSelect || correctIndices.length > 1,
     deliveryMode,
     retryId,
@@ -2393,4 +2401,464 @@ export function selectBoundedSessionQuestion(
 
   // 'sprint': highest-ROI adaptive draw from remaining session questions
   return selectNextQuestion(candidates, progress, focusTopic, progress.difficultyMode);
+}
+
+// ============================================================================
+// ELO Drill v2 Step 5 (Batch 1): Fixed-Form Mock Exam builders — engine only.
+//
+// No UI wiring yet (B4/B5): `exam_sim` still streams questions through
+// selectBoundedSessionQuestion until App wiring lands. These builders freeze
+// the complete form BEFORE Q1 starts:
+//   - topic quotas come from allocateExamQuotas, reused UNCHANGED (Step 4);
+//   - the 25/50/25 difficulty blueprint comes from EXAM_DIFFICULTY_BLUEPRINT
+//     via the SAME computeExamBandWeights the forecast PMF uses, so the form
+//     and the readinessSnapshot can never drift apart;
+//   - the readinessSnapshot is computed with the form's EXACT quotas;
+//   - building NEVER mutates progress (selection != attempt: no
+//     lastAttemptAtMs / seenQuestionIds / conceptStats writes — B2 owns
+//     submission & solution timestamps).
+// Conflict priority (Astra strict order): (1) no repeated concept,
+// (2) target length, (3) topic distribution, (4) difficulty distribution,
+// (5) unseen preference, (6) random tie-break (injectable rng).
+// ============================================================================
+
+export interface BuildMockExamFormOptions {
+  /** Target form length (default EXAM_PREDICTION.DEFAULT_EXAM_LENGTH = 20). */
+  targetN?: number;
+  /** Wall-clock ms for form creation and frozen predictions (default Date.now()). */
+  nowMs?: number;
+  /** Injectable uniform [0,1) source for shuffles & tie-breaks (default Math.random). */
+  rng?: () => number;
+  /** Deterministic rotation offset forwarded to allocateExamQuotas remainder ties. */
+  tieBreakOffset?: number;
+}
+
+/** Frozen, complete mock-exam form: ordered questions + pre-exam readiness forecast. */
+export interface MockExamForm {
+  readonly id: string;
+  /** Frozen ordered questions (at most one per distinct concept). */
+  readonly questions: readonly RenderedQuestion[];
+  /** Pre-exam forecast sharing the form's EXACT topic quotas. */
+  readonly readinessSnapshot: ExamReadinessPrediction;
+  /** Integer per-topic quotas used identically by the form and the snapshot. */
+  readonly topicQuotas: Readonly<Record<string, number>>;
+  readonly targetN: number;
+  readonly actualN: number;
+  /** True when distinct-concept capacity forced a shortened form (< targetN). */
+  readonly isShortened: boolean;
+  readonly createdAtMs: number;
+}
+
+/**
+ * Immutable per-answer record for a submitted exam item. Canonical (source)
+ * option order is preserved via `optionOrder` so review UI can render the
+ * exact on-screen order and 4-state multi-select styling without re-shuffling.
+ */
+export interface ExamAnswerSnapshot {
+  readonly questionId: string;
+  readonly conceptId: string;
+  readonly topic: string;
+  readonly questionText: string;
+  readonly codeSnippet: string | null;
+  /** Rendered on-screen option position -> canonical source option index. */
+  readonly optionOrder: readonly number[];
+  /** Option texts exactly as rendered on screen (display order). */
+  readonly displayedOptions: readonly string[];
+  /** Student selections in CANONICAL source order (deduped, ascending). */
+  readonly selectedCanonicalIndices: readonly number[];
+  /** Correct answers in CANONICAL source order (ascending). */
+  readonly correctCanonicalIndices: readonly number[];
+  /** Overall explanation (canonical source text). */
+  readonly explanation: string;
+  /** Per-option explanations in CANONICAL source order (null when absent). */
+  readonly optionExplanations: readonly string[] | null;
+  readonly activeTimeMs: number;
+  readonly isCorrect: boolean;
+  readonly answeredAtMs: number;
+  /** Frozen pre-answer prediction captured at form build (never recomputed). */
+  readonly prediction?: PredictionSnapshot;
+}
+
+const EXAM_FORM_TIERS: readonly DifficultyTier[] = ['easy', 'medium', 'hard'];
+
+/**
+ * Largest-remainder integerization of the FORM-WIDE fractional band
+ * expectation (sum of quota x blueprint weights over topics) into exact
+ * per-band targets, capped by each band's distinct-concept capacity and
+ * redistributing the remainder in blueprint order (ties: easy, medium, hard).
+ * Reviewer fix (B1 objection #1): integerizing each topic separately makes
+ * the same rounding error accumulate across the form, so targets are computed
+ * once for the whole exam instead.
+ */
+function examGlobalBandTargets(
+  expected: Readonly<Record<DifficultyTier, number>>,
+  bandCapacity: Readonly<Record<DifficultyTier, number>>,
+  total: number
+): Record<DifficultyTier, number> {
+  const targets: Record<DifficultyTier, number> = { easy: 0, medium: 0, hard: 0 };
+  const fracs: Array<{ tier: DifficultyTier; frac: number; order: number }> = [];
+  let assigned = 0;
+  EXAM_FORM_TIERS.forEach((tier, order) => {
+    const exact = expected[tier] ?? 0;
+    const cap = Math.max(0, Math.floor(bandCapacity[tier] ?? 0));
+    const floored = Math.max(0, Math.min(cap, Math.floor(exact + 1e-9)));
+    targets[tier] = floored;
+    assigned += floored;
+    fracs.push({ tier, frac: exact - Math.floor(exact), order });
+  });
+  fracs.sort((a, b) => b.frac - a.frac || a.order - b.order);
+  for (const { tier } of fracs) {
+    if (assigned >= total) break;
+    const cap = Math.max(0, Math.floor(bandCapacity[tier] ?? 0));
+    if (targets[tier] < cap) {
+      targets[tier] += 1;
+      assigned += 1;
+    }
+  }
+  return targets;
+}
+
+/**
+ * Builds the frozen mock-exam form for `exam_sim` (engine-side, Batch 1).
+ *
+ * Selection contract:
+ * - Topic quotas: allocateExamQuotas unchanged (capacity-constrained
+ *   largest-remainder; at most one item per distinct concept per topic).
+ * - Fill order: least-spare-capacity topics first (slack = concept capacity -
+ *   quota; ties broken by rng), so the form list is grouped by fill order.
+ * - Difficulty bands: the form-wide fractional expectation (topic quota x
+ *   computeExamBandWeights — the SAME weights the forecast PMF uses) is
+ *   integerized once for the whole form; a shared carry allocates every slot
+ *   to its largest-carry band (rng breaks ties), so per-topic rounding can
+ *   never break the 25/50/25 blueprint. Same-topic swaps correct residual
+ *   misses when the greedy carry cannot reach the targets. Concept tie-break
+ *   prefers unseen concepts, then rng; one twin per concept, preferring an
+ *   unseen twin of the chosen band, then rng.
+ * - Each pick is rendered through shuffleQuestionForRender (optionOrder +
+ *   injectable rng) and gets its PredictionSnapshot frozen AT FORM BUILD.
+ * - readinessSnapshot = computeExamReadinessPrediction with the identical
+ *   quotas, so form and forecast cannot drift.
+ * - Pure with respect to `progress`: never writes lastAttemptAtMs,
+ *   seenQuestionIds, conceptStats or any other engine state.
+ */
+export function buildMockExamForm(
+  pool: PoolQuestion[],
+  progress: UserProgress,
+  options?: BuildMockExamFormOptions
+): MockExamForm | null {
+  if (!Array.isArray(pool) || pool.length === 0) return null;
+  const rng = typeof options?.rng === 'function' ? options.rng : Math.random;
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) && options.nowMs > 0
+      ? options.nowMs
+      : Date.now();
+  const targetN = Math.max(
+    1,
+    Math.floor(
+      typeof options?.targetN === 'number' && Number.isFinite(options.targetN)
+        ? options.targetN
+        : EXAM_PREDICTION.DEFAULT_EXAM_LENGTH
+    )
+  );
+
+  // Normalize legacy shapes defensively (ensureProgressShape never mutates input).
+  const p = ensureProgressShape(progress);
+
+  // Group pool by topic -> distinct conceptId -> twins (preserving pool order).
+  const topics: string[] = [];
+  const topicConceptMap = new Map<string, Map<string, PoolQuestion[]>>();
+  for (const q of pool) {
+    let conceptMap = topicConceptMap.get(q.topic);
+    if (!conceptMap) {
+      conceptMap = new Map<string, PoolQuestion[]>();
+      topicConceptMap.set(q.topic, conceptMap);
+      topics.push(q.topic);
+    }
+    let twins = conceptMap.get(q.conceptId);
+    if (!twins) {
+      twins = [];
+      conceptMap.set(q.conceptId, twins);
+    }
+    twins.push(q);
+  }
+  const conceptCounts: Record<string, number> = {};
+  for (const t of topics) {
+    conceptCounts[t] = topicConceptMap.get(t)!.size;
+  }
+
+  // Topic quotas — Step 4 apportionment reused unchanged (never twin counts).
+  const alloc = allocateExamQuotas(topics, conceptCounts, targetN, {
+    tieBreakOffset: options?.tieBreakOffset,
+  });
+  if (alloc.actualN <= 0) return null;
+  const topicQuotas = alloc.quotas;
+
+  const seenSet = new Set(p.seenQuestionIds);
+  const isConceptSeen = (cid: string, twins: PoolQuestion[]): boolean => {
+    const cs = p.conceptStats[cid];
+    if (cs && typeof cs.attempts === 'number' && cs.attempts > 0) return true;
+    return twins.some((q) => seenSet.has(q.id));
+  };
+
+  // Least-spare-capacity topics first; rng breaks slack ties deterministically.
+  const fillOrder = topics
+    .filter((t) => (topicQuotas[t] ?? 0) > 0)
+    .map((t) => ({
+      topic: t,
+      slack: (conceptCounts[t] ?? 0) - (topicQuotas[t] ?? 0),
+      key: rng(),
+    }))
+    .sort((a, b) => a.slack - b.slack || a.key - b.key)
+    .map((entry) => entry.topic);
+
+  // Per-topic band structure: a concept belongs to a band when ANY of its
+  // twins sits in that band (same counting as the forecast PMF). Band weights
+  // come from the SAME computeExamBandWeights (EXAM_DIFFICULTY_BLUEPRINT) the
+  // forecast uses, so the form and the readinessSnapshot describe one exam.
+  const topicBands = new Map<string, Record<DifficultyTier, string[]>>();
+  const topicWeights = new Map<string, Record<DifficultyTier, number>>();
+  const bandCapacity: Record<DifficultyTier, number> = { easy: 0, medium: 0, hard: 0 };
+  const expected: Record<DifficultyTier, number> = { easy: 0, medium: 0, hard: 0 };
+  for (const topic of fillOrder) {
+    const quota = topicQuotas[topic] ?? 0;
+    const conceptMap = topicConceptMap.get(topic)!;
+    const bandConcepts: Record<DifficultyTier, string[]> = { easy: [], medium: [], hard: [] };
+    for (const [cid, twins] of conceptMap) {
+      const tiers = new Set<DifficultyTier>();
+      for (const q of twins) tiers.add(getDifficultyTier(q.elo));
+      for (const tier of tiers) bandConcepts[tier].push(cid);
+    }
+    topicBands.set(topic, bandConcepts);
+    const weights = computeExamBandWeights(
+      {
+        easy: bandConcepts.easy.length,
+        medium: bandConcepts.medium.length,
+        hard: bandConcepts.hard.length,
+      },
+      Math.max(1, quota)
+    );
+    topicWeights.set(topic, weights);
+    for (const tier of EXAM_FORM_TIERS) {
+      bandCapacity[tier] += bandConcepts[tier].length;
+      expected[tier] += quota * weights[tier];
+    }
+  }
+
+  // Reviewer fix (B1 objection #1): integerizing each topic's quota separately
+  // accumulates the same rounding error across the form (e.g. 20 topics x
+  // quota 1 would collapse to 0/20/0 instead of 5/10/5), while the forecast
+  // PMF works with fractional weights. Carry the rounding error form-wide
+  // instead: every topic adds quota x blueprint band shares to a shared carry,
+  // and each slot takes the largest-carry band (rng breaks ties). Band
+  // availability is recomputed after every pick because a concept with twins
+  // in two tiers uses up capacity in both.
+  const targets = examGlobalBandTargets(expected, bandCapacity, alloc.actualN);
+  const carry: Record<DifficultyTier, number> = { easy: 0, medium: 0, hard: 0 };
+  const topicPicked = new Map<string, Set<string>>();
+  const picks: PoolQuestion[] = [];
+  for (const topic of fillOrder) {
+    const quota = topicQuotas[topic] ?? 0;
+    if (quota <= 0) continue;
+    const conceptMap = topicConceptMap.get(topic)!;
+    const bandConcepts = topicBands.get(topic)!;
+    const picked = new Set<string>();
+    topicPicked.set(topic, picked);
+    const weights = topicWeights.get(topic)!;
+    for (const tier of EXAM_FORM_TIERS) carry[tier] += quota * weights[tier];
+
+    for (let slot = 0; slot < quota; slot++) {
+      // (4) difficulty distribution: largest carry among bands that still have
+      // unpicked concepts.
+      const available = EXAM_FORM_TIERS.filter((tier) =>
+        bandConcepts[tier].some((cid) => !picked.has(cid))
+      );
+      if (available.length === 0) break; // quota <= capacity guarantees this is unreachable
+      let bestCarry = -Infinity;
+      for (const tier of available) bestCarry = Math.max(bestCarry, carry[tier] ?? 0);
+      const tied = available.filter((tier) => (carry[tier] ?? 0) >= bestCarry - 1e-9);
+      const band = tied.length === 1 ? tied[0] : tied[Math.floor(rng() * tied.length)] ?? tied[0];
+      carry[band] -= 1;
+
+      // (5) unseen preference, (6) rng tie-break among candidate concepts.
+      const candidates = bandConcepts[band].filter((cid) => !picked.has(cid));
+      const unseen = candidates.filter((cid) => !isConceptSeen(cid, conceptMap.get(cid)!));
+      const pickFrom = unseen.length > 0 ? unseen : candidates;
+      const cid = pickFrom[Math.floor(rng() * pickFrom.length)] ?? pickFrom[0];
+      picked.add(cid);
+
+      // (1) no repeated concept: exactly one twin per concept — prefer an
+      // unseen twin of the chosen band, then rng.
+      const twins = conceptMap.get(cid)!;
+      const tierTwins = twins.filter((q) => getDifficultyTier(q.elo) === band);
+      const twinCandidates = tierTwins.length > 0 ? tierTwins : twins;
+      const unseenTwins = twinCandidates.filter((q) => !seenSet.has(q.id));
+      const twinPool = unseenTwins.length > 0 ? unseenTwins : twinCandidates;
+      picks.push(twinPool[Math.floor(rng() * twinPool.length)] ?? twinPool[0]);
+    }
+  }
+
+  // Reviewer fix (B1 objection #1, fallback): when the greedy carry misses the
+  // integer blueprint targets (cross-tier twins, skewed capacity), correct via
+  // SAME-TOPIC swaps — replace an over-represented band's pick with an unused
+  // concept from the same topic's under-represented band. Per-topic quotas and
+  // concept uniqueness stay intact; when no same-topic partner exists the
+  // greedy composition stands (the quota is still fully filled).
+  const counts: Record<DifficultyTier, number> = { easy: 0, medium: 0, hard: 0 };
+  for (const q of picks) counts[getDifficultyTier(q.elo)] += 1;
+  for (const over of EXAM_FORM_TIERS) {
+    while (counts[over] > (targets[over] ?? 0)) {
+      const under = EXAM_FORM_TIERS.find((tier) => counts[tier] < (targets[tier] ?? 0));
+      if (!under) break;
+      let swapped = false;
+      for (let i = 0; i < picks.length && !swapped; i++) {
+        const q = picks[i];
+        if (getDifficultyTier(q.elo) !== over) continue;
+        const conceptMap = topicConceptMap.get(q.topic)!;
+        const picked = topicPicked.get(q.topic)!;
+        const candidates = [...conceptMap.entries()].filter(
+          ([cid, twins]) =>
+            !picked.has(cid) && twins.some((t2) => getDifficultyTier(t2.elo) === under)
+        );
+        if (candidates.length === 0) continue;
+        const [cid, twins] = candidates[Math.floor(rng() * candidates.length)] ?? candidates[0];
+        const underTwins = twins.filter((t2) => getDifficultyTier(t2.elo) === under);
+        const basePool = underTwins.length > 0 ? underTwins : twins;
+        const unseenSwap = basePool.filter((t2) => !seenSet.has(t2.id));
+        const finalPool = unseenSwap.length > 0 ? unseenSwap : basePool;
+        picks[i] = finalPool[Math.floor(rng() * finalPool.length)] ?? finalPool[0];
+        picked.delete(q.conceptId);
+        picked.add(cid);
+        counts[over] -= 1;
+        counts[under] += 1;
+        swapped = true;
+      }
+      if (!swapped) break; // no same-topic partner exists; accept the composition
+    }
+  }
+
+  // Render every frozen pick (injectable rng) and attach its pre-answer
+  // prediction snapshot AT FORM BUILD TIME (never recomputed at submit).
+  const topicStats = p.topicStats;
+  const topicProbsMap = new Map<string, Float64Array>();
+  for (const t of fillOrder) {
+    topicProbsMap.set(t, logPostToProbs(getTopicPosteriorAt(topicStats[t], nowMs)));
+  }
+  const questions: RenderedQuestion[] = picks.map((q) => {
+    const rendered = shuffleQuestionForRender(q, 'adaptive', null, rng);
+    const topicProbs = topicProbsMap.get(q.topic);
+    if (!topicProbs) return rendered;
+    const candidate = scoreCandidate(
+      q,
+      p,
+      seenSet,
+      DIFFICULTY_TARGET_PROB.adaptive,
+      'adaptive',
+      topicProbs,
+      nowMs
+    );
+    return attachPredictionMetadata(
+      rendered,
+      candidate,
+      'calibration_probe',
+      'Frozen mock-exam form item — prediction captured at form build.',
+      nowMs
+    );
+  });
+
+  // Readiness forecast with the IDENTICAL quotas (form + snapshot share them).
+  const readinessSnapshot = computeExamReadinessPrediction(pool, progress, 0, {
+    targetN,
+    quotas: topicQuotas,
+    nowMs,
+  });
+
+  return {
+    id: randomId('exam'),
+    questions,
+    readinessSnapshot,
+    topicQuotas,
+    targetN: alloc.targetN,
+    actualN: alloc.actualN,
+    isShortened: alloc.isShortened,
+    createdAtMs: nowMs,
+  };
+}
+
+/**
+ * Strict permutation validation for `optionOrder` (reviewer fix, B1 objection
+ * #2): a missing or corrupted permutation would silently store WRONG canonical
+ * answers, so throw instead of guessing with an identity fallback. Valid
+ * means an array holding every source option index exactly once.
+ */
+function requireCanonicalOptionOrder(rendered: RenderedQuestion): readonly number[] {
+  const n = rendered.source.options.length;
+  const order = rendered.optionOrder;
+  const invalid = (reason: string): Error =>
+    new Error(
+      `buildExamAnswerSnapshot: invalid optionOrder on question ${rendered.source.id} (${reason}); refusing to guess canonical indices.`
+    );
+  if (!Array.isArray(order)) throw invalid('missing');
+  if (order.length !== n) throw invalid(`expected ${n} entries, got ${order.length}`);
+  const seen = new Set<number>();
+  for (const idx of order) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= n) {
+      throw invalid(`out-of-range index ${String(idx)}`);
+    }
+    if (seen.has(idx)) throw invalid(`duplicate index ${idx}`);
+    seen.add(idx);
+  }
+  return order;
+}
+
+/**
+ * Records the immutable ExamAnswerSnapshot for one submitted exam item.
+ * Selections arrive in RENDERED (on-screen) positions and are mapped back to
+ * canonical source indices through `optionOrder`, which MUST be a valid
+ * permutation of the source option indices (throws otherwise — no silent
+ * identity fallback). Grading is exact-match on the canonical sets, so
+ * multi-select partial credit never counts as correct.
+ */
+export function buildExamAnswerSnapshot(
+  rendered: RenderedQuestion,
+  selectedRenderedIndices: readonly number[],
+  activeTimeMs: number,
+  answeredAtMs?: number
+): ExamAnswerSnapshot {
+  const source = rendered.source;
+  const order = requireCanonicalOptionOrder(rendered);
+
+  const selectedCanonical = Array.from(
+    new Set(
+      (selectedRenderedIndices ?? [])
+        .filter((i) => Number.isInteger(i) && i >= 0 && i < order.length)
+        .map((i) => order[i])
+    )
+  ).sort((a, b) => a - b);
+  const correctCanonical = Array.from(new Set(source.correctIndices)).sort((a, b) => a - b);
+
+  const snapshot: ExamAnswerSnapshot = {
+    questionId: source.id,
+    conceptId: source.conceptId,
+    topic: source.topic,
+    questionText: source.question,
+    codeSnippet: source.codeSnippet,
+    optionOrder: [...order],
+    displayedOptions: [...rendered.options],
+    selectedCanonicalIndices: selectedCanonical,
+    correctCanonicalIndices: correctCanonical,
+    explanation: source.explanation,
+    optionExplanations: source.optionExplanations ? [...source.optionExplanations] : null,
+    activeTimeMs:
+      typeof activeTimeMs === 'number' && Number.isFinite(activeTimeMs) && activeTimeMs >= 0
+        ? activeTimeMs
+        : 0,
+    isCorrect:
+      selectedCanonical.length > 0 && isExactAnswerMatch(selectedCanonical, correctCanonical),
+    answeredAtMs:
+      typeof answeredAtMs === 'number' && Number.isFinite(answeredAtMs) && answeredAtMs > 0
+        ? answeredAtMs
+        : Date.now(),
+    ...(rendered.prediction ? { prediction: rendered.prediction } : {}),
+  };
+  return Object.freeze(snapshot);
 }
