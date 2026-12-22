@@ -28,6 +28,37 @@ export function isInvalidSubmission(
   return !Number.isFinite(activeTimeMs) || activeTimeMs < minValidMs;
 }
 
+/**
+ * Identical-item measurement cooldown (wall-clock recency per questionId).
+ * An identical item re-presented within 24h carries no independent measurement
+ * signal (the learner may simply remember their own prior answer), so its EAP
+ * evidence weight is 0. Between 24h and 7d the weight is partial (0.25); at or
+ * beyond 7d (or when the item was never validly attempted) it counts fully (1).
+ * These cutoffs are reviewer-set judgement calls, not literature-derived.
+ * Deliberately NOT aligned with FEEDBACK_COOLDOWN_MS (concept-level exposure).
+ */
+export const ITEM_REPEAT_ZERO_MS = 24 * 60 * 60 * 1000;
+export const ITEM_REPEAT_FULL_MS = 7 * ITEM_REPEAT_ZERO_MS;
+
+/**
+ * Returns the item-repeat evidence weight for an attempt on a question whose
+ * previous VALID attempt happened at `lastAttemptAtMs` (null = never validly
+ * attempted), being presented at `presentedAtMs`. Composes with the other
+ * Stage-A rules via Math.min — never multiplied.
+ */
+export function itemRepeatWeight(
+  lastAttemptAtMs: number | null,
+  presentedAtMs: number
+): 0 | 0.25 | 1 {
+  if (lastAttemptAtMs === null || !Number.isFinite(lastAttemptAtMs)) return 1;
+  const elapsed = presentedAtMs - lastAttemptAtMs;
+  // Guard: !(elapsed >= ZERO) also covers negative elapsed (clock roll-back)
+  // and a non-finite presentation timestamp, mapping both to the safest weight.
+  if (!(elapsed >= ITEM_REPEAT_ZERO_MS)) return 0;
+  if (elapsed < ITEM_REPEAT_FULL_MS) return 0.25;
+  return 1;
+}
+
 /** Stage-A outcome-free context used to determine statistical measurement validity. */
 export interface MeasurementContext {
   activeTimeMs: number;
@@ -36,6 +67,8 @@ export interface MeasurementContext {
   invalidSubmission?: boolean;
   /** True when the learner was recently exposed to this concept's solution/explanation (locally dependent). */
   recentFeedbackExposure?: boolean;
+  /** v2: identical-item repeat weight in {0, 0.25, 1} from `itemRepeatWeight()`; omitted = full weight. */
+  itemRepeatWeight?: number;
 }
 
 /**
@@ -43,29 +76,38 @@ export interface MeasurementContext {
  *
  * Returns a discrete EAP evidence weight in {0, 0.25, 1}:
  * - 0: invalid/accidental rapid submission (`isInvalidSubmission`),
- *      immediate feedback-assisted retry (`retry_twin` / `retry_shuffled`), or
- *      recent solution/feedback exposure on the same concept (`recentFeedbackExposure`).
- * - 0.25: mild Socratic hint used (`hintUsed === true`).
+ *      immediate feedback-assisted retry (`retry_twin` / `retry_shuffled`),
+ *      recent solution/feedback exposure on the same concept (`recentFeedbackExposure`),
+ *      or an identical item re-presented inside the 24h repeat cooldown.
+ * - 0.25: mild Socratic hint used (`hintUsed === true`), or an identical item
+ *      re-presented between 24h and 7d.
  * - 1.0: clean independent or delayed attempt.
  *
- * Strictly independent of correctness and tab blurs (active timer already
- * pauses when the tab is hidden).
+ * Rules compose via Math.min (the LOWEST applicable weight wins), never by
+ * multiplication. Strictly independent of correctness and tab blurs (active
+ * timer already pauses when the tab is hidden).
  */
 export function computeMeasurementWeight(ctx: MeasurementContext): number {
   if (isInvalidSubmission(ctx.activeTimeMs, ctx.invalidSubmission === true)) {
     return 0;
   }
+  let weight = 1.0;
   if (
     ctx.deliveryMode === 'retry_twin' ||
     ctx.deliveryMode === 'retry_shuffled' ||
     ctx.recentFeedbackExposure === true
   ) {
-    return 0;
+    weight = 0;
+  } else if (ctx.hintUsed === true) {
+    weight = 0.25;
   }
-  if (ctx.hintUsed === true) {
-    return 0.25;
+  if (
+    typeof ctx.itemRepeatWeight === 'number' &&
+    Number.isFinite(ctx.itemRepeatWeight)
+  ) {
+    weight = Math.min(weight, ctx.itemRepeatWeight);
   }
-  return 1.0;
+  return weight;
 }
 
 /** Strict clamp helper — guarantees finite outputs, never NaN. */
@@ -241,7 +283,8 @@ export function analyzeBehavior(
   predictedTimeMs?: number,
   personalSpeedTau = 0,
   deliveryMode?: RenderedQuestion['deliveryMode'],
-  recentFeedbackExposure = false
+  recentFeedbackExposure = false,
+  itemRepeat?: number
 ): BehavioralAnalysis {
   const baseExpectedTimeMs =
     typeof predictedTimeMs === 'number' && Number.isFinite(predictedTimeMs) && predictedTimeMs > 0
@@ -270,6 +313,7 @@ export function analyzeBehavior(
     hintUsed: telemetry.hintUsed,
     deliveryMode,
     recentFeedbackExposure,
+    itemRepeatWeight: itemRepeat,
   });
 
   // --- Stage B: Pedagogical behavioral classification ---

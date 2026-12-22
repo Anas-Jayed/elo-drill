@@ -16,6 +16,9 @@ import {
   estimateExpectedTimeMs,
   getDifficultyTier,
   isInvalidSubmission,
+  itemRepeatWeight,
+  ITEM_REPEAT_FULL_MS,
+  ITEM_REPEAT_ZERO_MS,
   MIN_VALID_RESPONSE_MS,
 } from '../src/engine/behaviorTelemetry';
 import {
@@ -341,6 +344,270 @@ test('computeMeasurementWeight enforces discrete v2 policy {0, 0.25, 1} independ
   );
   assert.equal(computeMeasurementWeight({ activeTimeMs: 900 }), 0);
   assert.equal(computeMeasurementWeight({ activeTimeMs: 8000, invalidSubmission: true }), 0);
+});
+
+// ---------------------------------------------------------------------------
+// v2 Task B — Identical-item measurement cooldown (wall-clock recency)
+// ---------------------------------------------------------------------------
+
+test('itemRepeatWeight enforces exact 24h / 7d boundaries and clock-safety guards (v2 Task B)', () => {
+  const t0 = 1_700_000_000_000;
+  assert.equal(ITEM_REPEAT_ZERO_MS, 86_400_000);
+  assert.equal(ITEM_REPEAT_FULL_MS, 604_800_000);
+
+  // Exact cutoff boundaries: 24h and 7d are INCLUSIVE transitions
+  assert.equal(itemRepeatWeight(t0, t0 + ITEM_REPEAT_ZERO_MS - 1), 0);
+  assert.equal(itemRepeatWeight(t0, t0 + ITEM_REPEAT_ZERO_MS), 0.25);
+  assert.equal(itemRepeatWeight(t0, t0 + ITEM_REPEAT_FULL_MS - 1), 0.25);
+  assert.equal(itemRepeatWeight(t0, t0 + ITEM_REPEAT_FULL_MS), 1);
+
+  // Never validly attempted -> full weight
+  assert.equal(itemRepeatWeight(null, t0), 1);
+  // Clock roll-back (negative elapsed) and non-finite presentation ts -> safest 0
+  assert.equal(itemRepeatWeight(t0 + 5_000, t0), 0);
+  assert.equal(itemRepeatWeight(t0, Number.NaN), 0);
+  // Non-finite previous timestamp is treated as "never seen"
+  assert.equal(itemRepeatWeight(Number.NaN, t0), 1);
+});
+
+test('identical-item repeat weight is independent of correctness (v2 Task B)', () => {
+  const q = makeQuestion({ id: 'rep-1', conceptId: 'c-rep', topic: 'Topic A' });
+  const t0 = 1_700_000_000_000;
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+
+  let prog = createInitialProgress(['Topic A']);
+  const r1 = shuffleQuestionForRender(q, 'adaptive', null);
+  prog = applyAnswerToProgress(prog, r1, [wrongIndexOf(r1)], cleanTel, { nowMs: t0 }).nextProgress;
+
+  // Same item 11 minutes later answered WRONG -> weight 0 (inside 24h cooldown)
+  const rWrong = shuffleQuestionForRender(q, 'adaptive', null);
+  const wrongRes = applyAnswerToProgress(prog, rWrong, [wrongIndexOf(rWrong)], cleanTel, {
+    nowMs: t0 + 11 * 60_000,
+  });
+  assert.equal(wrongRes.feedback.behavior?.measurementWeight, 0);
+
+  // Same item 11 minutes later answered RIGHT -> also weight 0
+  const rRight = shuffleQuestionForRender(q, 'adaptive', null);
+  const rightRes = applyAnswerToProgress(prog, rRight, rRight.correctIndices, cleanTel, {
+    nowMs: t0 + 11 * 60_000,
+  });
+  assert.equal(rightRes.feedback.behavior?.measurementWeight, 0);
+});
+
+test('item repeat cooldown is per questionId: same-concept twin stays full weight while identical repeat drops (v2 Task B)', () => {
+  const q = makeQuestion({ id: 'tw-1', conceptId: 'c-tw', topic: 'Topic A', elo: 1200 });
+  const twin = makeQuestion({ id: 'tw-1b', conceptId: 'c-tw', topic: 'Topic A', elo: 1210 });
+  const t0 = 1_700_000_000_000;
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+
+  let prog = createInitialProgress(['Topic A']);
+  const r1 = shuffleQuestionForRender(q, 'adaptive', null);
+  // Feedback is revealed on submit, stamping concept feedback exposure at t0
+  prog = applyAnswerToProgress(prog, r1, r1.correctIndices, cleanTel, { nowMs: t0 }).nextProgress;
+
+  // A DIFFERENT question of the same concept 11 minutes later (past the 10-min
+  // concept feedback cooldown, so exposure cannot explain its weight): full 1.
+  const rTwin = shuffleQuestionForRender(twin, 'adaptive', null);
+  const twinRes = applyAnswerToProgress(prog, rTwin, rTwin.correctIndices, cleanTel, {
+    nowMs: t0 + 11 * 60_000,
+  });
+  assert.equal(twinRes.feedback.behavior?.measurementWeight, 1);
+
+  // The IDENTICAL item 11 minutes later drops to 0 via the item-repeat rule
+  const rSame = shuffleQuestionForRender(q, 'adaptive', null);
+  const sameRes = applyAnswerToProgress(prog, rSame, rSame.correctIndices, cleanTel, {
+    nowMs: t0 + 11 * 60_000,
+  });
+  assert.equal(sameRes.feedback.behavior?.measurementWeight, 0);
+});
+
+test('hint on a 3-day-old identical item composes to 0.25 via min, never multiplication (v2 Task B)', () => {
+  const q = makeQuestion({ id: 'hr-1', conceptId: 'c-hr', topic: 'Topic A' });
+  const t0 = 1_700_000_000_000;
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+  const hintTel = telemetryFor({
+    activeTimeMs: 9000,
+    hoverCount: 4,
+    uniqueOptionsHovered: 2,
+    hintUsed: true,
+  });
+
+  // Direct composition checks on the Stage-A policy function
+  assert.equal(
+    computeMeasurementWeight({ activeTimeMs: 8000, hintUsed: true, itemRepeatWeight: 1 }),
+    0.25
+  );
+  assert.equal(
+    computeMeasurementWeight({ activeTimeMs: 8000, hintUsed: true, itemRepeatWeight: 0 }),
+    0
+  );
+  assert.equal(
+    computeMeasurementWeight({ activeTimeMs: 8000, deliveryMode: 'retry_twin', itemRepeatWeight: 0.25 }),
+    0
+  );
+
+  // Integration: hint + 3-day repeat -> min(0.25 hint, 0.25 repeat band) = 0.25
+  let prog = createInitialProgress(['Topic A']);
+  const r1 = shuffleQuestionForRender(q, 'adaptive', null);
+  prog = applyAnswerToProgress(prog, r1, r1.correctIndices, cleanTel, { nowMs: t0 }).nextProgress;
+
+  const rHint = shuffleQuestionForRender(q, 'adaptive', null);
+  const res = applyAnswerToProgress(prog, rHint, rHint.correctIndices, hintTel, {
+    nowMs: t0 + 3 * ITEM_REPEAT_ZERO_MS,
+  });
+  assert.equal(res.feedback.behavior?.measurementWeight, 0.25);
+});
+
+test('w=0 identical repeat preserves EAP posterior & concept evidence but still updates FSRS stability (v2 Task B)', () => {
+  const q = makeQuestion({ id: 'w0-1', conceptId: 'c-w0', topic: 'Topic A' });
+  const t0 = 1_700_000_000_000;
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+
+  // First clean independent attempt initializes EAP posterior & concept evidence
+  let prog = createInitialProgress(['Topic A']);
+  const r1 = shuffleQuestionForRender(q, 'adaptive', null);
+  prog = applyAnswerToProgress(prog, r1, r1.correctIndices, cleanTel, { nowMs: t0 }).nextProgress;
+
+  const beforeTopic = prog.topicStats['Topic A'];
+  const beforeConcept = prog.conceptStats['c-w0'];
+  assert.ok(Array.isArray(beforeTopic.eapLogPost) && beforeTopic.eapLogPost.length > 0);
+  assert.ok((beforeConcept.informationSum ?? 0) > 0, 'baseline concept evidence must exist');
+
+  // Same item 5 minutes later answered WRONG -> w=0 excluded repeat. A lapse
+  // (rating 1) is used deliberately: FSRS-6 same-day reviews with a "Good"
+  // rating intentionally leave stability unchanged, so a lapse is what
+  // demonstrates the memory model still processes the valid excluded review.
+  const r2 = shuffleQuestionForRender(q, 'adaptive', null);
+  const { nextProgress } = applyAnswerToProgress(prog, r2, [wrongIndexOf(r2)], cleanTel, {
+    nowMs: t0 + 300_000,
+  });
+
+  const afterTopic = nextProgress.topicStats['Topic A'];
+  const afterConcept = nextProgress.conceptStats['c-w0'];
+
+  // Canonical EAP truth and concept Fisher evidence are untouched
+  assert.deepEqual(afterTopic.eapLogPost, beforeTopic.eapLogPost);
+  assert.equal(afterTopic.elo, beforeTopic.elo);
+  assert.equal(afterTopic.rd, beforeTopic.rd);
+  assert.equal(afterConcept.scoreSum, beforeConcept.scoreSum);
+  assert.equal(afterConcept.informationSum, beforeConcept.informationSum);
+
+  // Valid excluded repeats still update counters and FSRS memory
+  assert.equal(afterTopic.answered, beforeTopic.answered + 1);
+  assert.equal(afterConcept.attempts, beforeConcept.attempts + 1);
+  assert.ok(afterConcept.stability < beforeConcept.stability, 'lapse repeat must decay FSRS stability');
+  assert.notEqual(afterTopic.stability, beforeTopic.stability);
+
+  // Reviewer addition: a CORRECT repeat after 2 days is the common real-world
+  // case — it lands in the 0.25 band and the long-term FSRS path must grow
+  // stability again (same-day "Good" intentionally does not).
+  const r3 = shuffleQuestionForRender(q, 'adaptive', null);
+  const res3 = applyAnswerToProgress(nextProgress, r3, r3.correctIndices, cleanTel, {
+    nowMs: t0 + 2 * 86_400_000,
+  });
+  assert.equal(res3.feedback.behavior?.measurementWeight, 0.25);
+  assert.ok(
+    res3.nextProgress.conceptStats['c-w0'].stability > afterConcept.stability,
+    '2-day correct repeat must grow FSRS stability'
+  );
+});
+
+test('excluded (w=0) attempts still start the item repeat clock (v2 Task B)', () => {
+  const q = makeQuestion({ id: 'ex-1', conceptId: 'c-ex', topic: 'Topic A' });
+  const t0 = 1_700_000_000_000;
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+
+  // First attempt is an assisted retry twin: valid, w=0, but still counts as an attempt
+  const rTwin = shuffleQuestionForRender(q, 'retry_twin', null);
+  const twinRes = applyAnswerToProgress(
+    createInitialProgress(['Topic A']),
+    rTwin,
+    rTwin.correctIndices,
+    cleanTel,
+    { nowMs: t0 }
+  );
+  assert.equal(twinRes.feedback.behavior?.measurementWeight, 0);
+  const prog = twinRes.nextProgress;
+  assert.equal(prog.questionStats[q.id]?.lastAttemptAtMs, t0);
+
+  // A clean re-presentation of the identical item 1 minute later is inside the cooldown
+  const rNext = shuffleQuestionForRender(q, 'adaptive', null);
+  const res = applyAnswerToProgress(prog, rNext, rNext.correctIndices, cleanTel, {
+    nowMs: t0 + 60_000,
+  });
+  assert.equal(res.feedback.behavior?.measurementWeight, 0);
+});
+
+test('legacy questionStats entry without lastAttemptAtMs yields conservative 0.25 repeat weight (v2 Task B)', () => {
+  const q = makeQuestion({ id: 'lg-1', conceptId: 'c-lg', topic: 'Topic A' });
+  const t0 = 1_700_000_000_000;
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+
+  // Simulate a pre-Task-B snapshot: item was seen, but no timestamp existed
+  const prog: UserProgress = {
+    ...createInitialProgress(['Topic A']),
+    questionStats: { 'lg-1': { attempts: 1, correct: 1, lastSeenAt: 1 } },
+  };
+
+  const r = shuffleQuestionForRender(q, 'adaptive', null);
+  const res = applyAnswerToProgress(prog, r, r.correctIndices, cleanTel, { nowMs: t0 });
+  assert.equal(res.feedback.behavior?.measurementWeight, 0.25);
+});
+
+test('invalid spam that reveals feedback still starts the item repeat clock (v2 Task B reviewer fix)', () => {
+  const q = makeQuestion({ id: 'spam-1', conceptId: 'c-spam', topic: 'Topic A' });
+  const spamTel = telemetryFor({ activeTimeMs: 400, totalWallTimeMs: 400 });
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+  const t0 = 1_700_000_000_000;
+
+  // Rapid invalid submission — the UI still shows the full feedback panel
+  // (correctness + explanation), so the item must start the repeat clock.
+  const rSpam = shuffleQuestionForRender(q, 'adaptive', null);
+  const spamRes = applyAnswerToProgress(
+    createInitialProgress(['Topic A']),
+    rSpam,
+    [wrongIndexOf(rSpam)],
+    spamTel,
+    { nowMs: t0 }
+  );
+  const prog = spamRes.nextProgress;
+
+  // Only the clock starts: counters stay zero, seen ids untouched
+  assert.equal(prog.questionStats[q.id]?.attempts, 0);
+  assert.equal(prog.questionStats[q.id]?.correct, 0);
+  assert.equal(prog.questionStats[q.id]?.lastAttemptAtMs, t0);
+  assert.equal(prog.seenQuestionIds.includes(q.id), false);
+
+  // Same item 11 minutes later (past the 10-minute concept cooldown): w=0
+  const rAgain = shuffleQuestionForRender(q, 'adaptive', null);
+  const againRes = applyAnswerToProgress(prog, rAgain, rAgain.correctIndices, cleanTel, {
+    nowMs: t0 + 11 * 60_000,
+  });
+  assert.equal(againRes.feedback.behavior?.measurementWeight, 0);
+});
+
+test('spam-started clock is per questionId: a same-concept twin 11 minutes later keeps full weight (v2 Task B reviewer fix)', () => {
+  const q = makeQuestion({ id: 'spam-t1', conceptId: 'c-spt', topic: 'Topic A' });
+  const twin = makeQuestion({ id: 'spam-t1b', conceptId: 'c-spt', topic: 'Topic A' });
+  const spamTel = telemetryFor({ activeTimeMs: 400, totalWallTimeMs: 400 });
+  const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
+  const t0 = 1_700_000_000_000;
+
+  const rSpam = shuffleQuestionForRender(q, 'adaptive', null);
+  const prog = applyAnswerToProgress(
+    createInitialProgress(['Topic A']),
+    rSpam,
+    [wrongIndexOf(rSpam)],
+    spamTel,
+    { nowMs: t0 }
+  ).nextProgress;
+
+  // A DIFFERENT item of the same concept is unaffected by the spam clock
+  const rTwin = shuffleQuestionForRender(twin, 'adaptive', null);
+  const twinRes = applyAnswerToProgress(prog, rTwin, rTwin.correctIndices, cleanTel, {
+    nowMs: t0 + 11 * 60_000,
+  });
+  assert.equal(twinRes.feedback.behavior?.measurementWeight, 1);
 });
 
 test('analyzeBehavior never produces NaN or out-of-range scores', () => {
@@ -1800,6 +2067,9 @@ test('Step 3: ConceptStatus lifecycle — validated delayed recovery suppresses 
   const easyQ = makeQuestion({ id: 'lc-easy', conceptId: 'c-life', topic: 'Topic A', elo: 850 });
   const twinQ = makeQuestion({ id: 'lc-twin', conceptId: 'c-life', topic: 'Topic A', elo: 950 });
   const appQ = makeQuestion({ id: 'lc-app', conceptId: 'c-life', topic: 'Topic A', elo: 900 });
+  // Distinct item for the 48h-later separated success: an identical item inside
+  // the 7-day repeat cooldown cannot supply independent evidence (v2 Task B).
+  const appQ2 = makeQuestion({ id: 'lc-app2', conceptId: 'c-life', topic: 'Topic A', elo: 900 });
   const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
   const t0 = 1_700_000_000_000;
 
@@ -1852,7 +2122,7 @@ test('Step 3: ConceptStatus lifecycle — validated delayed recovery suppresses 
 
   // 4) Day 5 (48h later): second separated independent success -> retained!
   const t5 = t3 + 2 * 86_400_000;
-  const r4 = shuffleQuestionForRender(appQ, 'adaptive', null);
+  const r4 = shuffleQuestionForRender(appQ2, 'adaptive', null);
   const res4 = applyAnswerToProgress(prog, r4, r4.correctIndices, cleanTel, { nowMs: t5 });
   prog = res4.nextProgress;
   assert.equal(prog.conceptStats['c-life'].status, 'retained');
@@ -1964,13 +2234,16 @@ test('Step 3: feedback exposure is tracked independently from valid attempts & F
 
 test('Step 3: v2 ConceptStats (without legacy elo/rd) and feedbackExposureAtMs survive storage migration round-trip', () => {
   const q = makeQuestion({ id: 'st-1', conceptId: 'c-store', topic: 'Topic A', elo: 1150 });
+  // Distinct item for the 2-day-later recovery success (identical items inside
+  // the repeat cooldown cannot supply independent evidence — v2 Task B).
+  const q2 = makeQuestion({ id: 'st-1b', conceptId: 'c-store', topic: 'Topic A', elo: 1150 });
   const cleanTel = telemetryFor({ activeTimeMs: 9000, hoverCount: 4, uniqueOptionsHovered: 2 });
   const t0 = 1_700_000_000_000;
 
   let prog = createInitialProgress(['Topic A']);
   const r1 = shuffleQuestionForRender(q, 'adaptive', null);
   prog = applyAnswerToProgress(prog, r1, [wrongIndexOf(r1)], cleanTel, { nowMs: t0 }).nextProgress;
-  const r2 = shuffleQuestionForRender(q, 'adaptive', null);
+  const r2 = shuffleQuestionForRender(q2, 'adaptive', null);
   prog = applyAnswerToProgress(prog, r2, r2.correctIndices, cleanTel, {
     nowMs: t0 + 2 * 86_400_000,
   }).nextProgress;
@@ -2010,7 +2283,12 @@ test('Step 3: crossing the feedback cutoff during an answer does not restore ind
 
 test('Step 3: reviewing the solution 15 minutes ago prevents a new 12-hour retention credit', () => {
   const q = makeQuestion({ id: 'gap', conceptId: 'gap', topic: 'Topic A' });
+  // Distinct item for the second presentation: identical items inside the
+  // repeat cooldown would confound the feedback-exposure timing under test
+  // (v2 Task B). Concept-level exposure applies to any item of "gap".
+  const q2 = makeQuestion({ id: 'gap-2', conceptId: 'gap', topic: 'Topic A' });
   const r = shuffleQuestionForRender(q, 'adaptive', null);
+  const r2 = shuffleQuestionForRender(q2, 'adaptive', null);
   const tel = telemetryFor({ activeTimeMs: 9000 });
   const t = 1_700_000_000_000;
   const end = t + CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS;
@@ -2018,7 +2296,7 @@ test('Step 3: reviewing the solution 15 minutes ago prevents a new 12-hour reten
     nowMs: t,
   }).nextProgress;
   p = recordConceptFeedbackExposure(p, 'gap', end - 15 * 60_000);
-  p = applyAnswerToProgress(p, r, r.correctIndices, tel, { nowMs: end }).nextProgress;
+  p = applyAnswerToProgress(p, r2, r2.correctIndices, tel, { nowMs: end }).nextProgress;
   assert.equal(p.conceptStats.gap.independentAttempts, 2);
   assert.equal(p.conceptStats.gap.separatedSuccessCount, 1);
   assert.equal(p.conceptStats.gap.status, 'promising');
@@ -2052,7 +2330,11 @@ test('Step 3: legacy streak does not invent a verified prior success', () => {
 
 test('Step 3: a hinted first success is not a prior failure', () => {
   const q = makeQuestion({ id: 'hint-first', conceptId: 'hf', topic: 'Topic A' });
+  // Distinct item for the next-day clean success: an identical item at 24h sits
+  // inside the 24h repeat band and would not be independent evidence (v2 Task B).
+  const q2 = makeQuestion({ id: 'hint-first-2', conceptId: 'hf', topic: 'Topic A' });
   const r = shuffleQuestionForRender(q, 'adaptive', null);
+  const r2 = shuffleQuestionForRender(q2, 'adaptive', null);
   const t = 1_700_000_000_000;
   const tel = telemetryFor({ activeTimeMs: 9000 });
   let p = applyAnswerToProgress(
@@ -2062,7 +2344,7 @@ test('Step 3: a hinted first success is not a prior failure', () => {
     { ...tel, hintUsed: true },
     { nowMs: t }
   ).nextProgress;
-  p = applyAnswerToProgress(p, r, r.correctIndices, tel, { nowMs: t + 86_400_000 }).nextProgress;
+  p = applyAnswerToProgress(p, r2, r2.correctIndices, tel, { nowMs: t + 86_400_000 }).nextProgress;
   assert.equal(p.conceptStats.hf.status, 'promising');
   assert.equal(p.conceptStats.hf.independentCorrect, 1);
 });
@@ -2126,7 +2408,13 @@ test('Step 3: Course Map mastered tier requires >= 75% retained concepts (not si
   assert.notEqual(chPromising.tier, 'mastered', 'single-attempt promising concepts cannot grant mastered tier');
 
   // Second separated independent success on both concepts -> retained -> mastered!
-  for (const q of pool) {
+  // (Distinct twin items: identical items inside the 7-day repeat cooldown
+  // cannot supply independent evidence — v2 Task B.)
+  const pool2 = [
+    makeQuestion({ id: 'cm-1b', conceptId: 'cm-c1', topic: 'Topic A', elo: 1400 }),
+    makeQuestion({ id: 'cm-2b', conceptId: 'cm-c2', topic: 'Topic A', elo: 1400 }),
+  ];
+  for (const q of pool2) {
     const r = shuffleQuestionForRender(q, 'adaptive', null);
     prog = applyAnswerToProgress(prog, r, r.correctIndices, tel, { nowMs: Date.now() }).nextProgress;
   }

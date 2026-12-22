@@ -26,6 +26,7 @@ import {
   estimateExpectedTimeMs,
   getDifficultyTier,
   isInvalidSubmission,
+  itemRepeatWeight,
   updatePersonalSpeedTau,
 } from './behaviorTelemetry';
 import {
@@ -1419,6 +1420,20 @@ export function applyAnswerToProgress(
     priorFeedbackAtMs <= now &&
     presentedAtMs - priorFeedbackAtMs < CONCEPT_EVIDENCE.FEEDBACK_COOLDOWN_MS;
 
+  // Identical-item repeat weight (v2 Task B): wall-clock recency of the last
+  // VALID attempt of this exact questionId, measured at presentation time.
+  // Legacy entries that were seen before `lastAttemptAtMs` existed get a
+  // conservative 0.25 (they are "recently seen", not "never seen").
+  const priorQStatForRepeat = p.questionStats[source.id];
+  const itemRepeat: 0 | 0.25 | 1 =
+    priorQStatForRepeat === undefined
+      ? 1
+      : typeof priorQStatForRepeat.lastAttemptAtMs === 'number' &&
+          Number.isFinite(priorQStatForRepeat.lastAttemptAtMs) &&
+          priorQStatForRepeat.lastAttemptAtMs > 0
+        ? itemRepeatWeight(priorQStatForRepeat.lastAttemptAtMs, presentedAtMs)
+        : 0.25;
+
   const baseMedianTimeMs =
     typeof rendered.expectedTimeMs === 'number' &&
     Number.isFinite(rendered.expectedTimeMs) &&
@@ -1432,7 +1447,8 @@ export function applyAnswerToProgress(
     baseMedianTimeMs,
     p.personalSpeedTau ?? 0,
     rendered.deliveryMode,
-    recentFeedbackExposure
+    recentFeedbackExposure,
+    itemRepeat
   );
 
   // Explicit three-way event separation:
@@ -1758,16 +1774,40 @@ export function applyAnswerToProgress(
     correct: 0,
     lastSeenAt: 0,
   };
-  const updatedQuestionStats = isInvalid
-    ? p.questionStats
-    : {
-        ...p.questionStats,
-        [source.id]: {
-          attempts: prevQStat.attempts + 1,
-          correct: prevQStat.correct + (isCorrect ? 1 : 0),
-          lastSeenAt: p.questionNumber,
-        } satisfies QuestionHistoryStat,
-      };
+  let updatedQuestionStats = p.questionStats;
+  if (!isInvalid) {
+    updatedQuestionStats = {
+      ...p.questionStats,
+      [source.id]: {
+        attempts: prevQStat.attempts + 1,
+        correct: prevQStat.correct + (isCorrect ? 1 : 0),
+        lastSeenAt: p.questionNumber,
+        // v2 Task B: every VALID attempt (correct, wrong, or hinted) starts
+        // the identical-item cooldown clock; invalid spam does not.
+        lastAttemptAtMs: now,
+      } satisfies QuestionHistoryStat,
+    };
+  } else if (revealsFeedback) {
+    // v2 Task B (reviewer fix): the UI renders the full feedback panel —
+    // including the explanation — even for invalid rapid submissions, so a
+    // spam-revealed item must still start the repeat clock. Otherwise a
+    // student could spam-click, see the answer, wait out the 10-minute
+    // concept cooldown, and score full weight on a re-presentation. Only the
+    // timestamp is written: counters stay at their previous values so the
+    // entry never counts as a valid attempt anywhere (accuracy consumers are
+    // gated on attempts > 0), and a freshly created entry keeps lastSeenAt = 0
+    // so selection recency is untouched. Deferred-feedback exams
+    // (revealsFeedback === false) reveal nothing and correctly start no clock.
+    updatedQuestionStats = {
+      ...p.questionStats,
+      [source.id]: {
+        attempts: prevQStat.attempts,
+        correct: prevQStat.correct,
+        lastSeenAt: prevQStat.lastSeenAt,
+        lastAttemptAtMs: now,
+      } satisfies QuestionHistoryStat,
+    };
+  }
 
   // --- Retry queue (invalid spam produces no new failure or recovery evidence) ---
   let updatedRetryQueue = p.retryQueue;

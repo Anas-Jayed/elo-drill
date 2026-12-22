@@ -270,6 +270,8 @@ export interface QuestionHistoryStat {
   attempts: number;
   correct: number;
   lastSeenAt: number;
+  /** v2 (optional): wall-clock ms of the most recent VALID attempt (wrong/hinted included). Absent for legacy entries. */
+  lastAttemptAtMs?: number;
 }
 
 export interface RetryItem {
