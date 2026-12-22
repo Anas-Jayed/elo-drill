@@ -327,6 +327,16 @@ export interface UserProgress {
   bestStreak: number;
   /** van der Linden (2006) online personal reading/working speed tau_j (positive = faster) */
   personalSpeedTau?: number;
+  /**
+   * v2 Step 5 B2: ids of COMMITTED mock-exam forms (`MockExamForm.id`),
+   * oldest first, capped at the latest 50. Written in the SAME progress
+   * update as the exam's evidence (single localStorage write) and the
+   * idempotency anchor for exam commits: committing a form whose id already
+   * appears here returns the progress unchanged — so a stale tab can never
+   * re-apply an older committed exam. Absent for users who never finished an
+   * exam.
+   */
+  committedExamFormIds?: string[];
 }
 
 export interface PersistedPool {

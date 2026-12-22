@@ -238,6 +238,16 @@ export function migrateUserProgress(parsed: Partial<UserProgress>): UserProgress
       : [],
     ...(engineStateVersion !== undefined ? { engineStateVersion } : {}),
     ...(personalSpeedTau !== undefined ? { personalSpeedTau } : {}),
+    // v2 Step 5 B2: committed exam form ids (idempotency anchors), sanitised
+    // to non-empty strings and capped at the latest 50.
+    ...(Array.isArray(parsed.committedExamFormIds)
+      ? (() => {
+          const ids = parsed.committedExamFormIds
+            .filter((v): v is string => typeof v === 'string' && v.length > 0)
+            .slice(-50);
+          return ids.length > 0 ? { committedExamFormIds: ids } : {};
+        })()
+      : {}),
     difficultyMode,
     currentStreak:
       typeof parsed.currentStreak === 'number' && Number.isFinite(parsed.currentStreak)

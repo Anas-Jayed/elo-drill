@@ -546,7 +546,13 @@ test('buildExamAnswerSnapshot: maps rendered selections to canonical order; grad
   const order = rendered.optionOrder ?? [];
 
   const correctPos = rendered.correctIndices[0];
-  const ok = buildExamAnswerSnapshot(rendered, [correctPos], 12_345, 1_700_000_009_999);
+  const ok = buildExamAnswerSnapshot(
+    rendered,
+    [correctPos],
+    12_345,
+    1_700_000_009_999,
+    1_700_000_005_000
+  );
   assert.equal(ok.isCorrect, true);
   assert.deepEqual(ok.selectedCanonicalIndices, [order[correctPos]]);
   assert.deepEqual(ok.correctCanonicalIndices, [2]);
@@ -561,10 +567,11 @@ test('buildExamAnswerSnapshot: maps rendered selections to canonical order; grad
   assert.equal(ok.optionExplanations, null);
   assert.equal(ok.activeTimeMs, 12_345);
   assert.equal(ok.answeredAtMs, 1_700_000_009_999);
+  assert.equal(ok.presentedAtMs, 1_700_000_005_000);
   assert.ok(Object.isFrozen(ok), 'snapshot must be immutable');
 
   const wrongPos = [0, 1, 2, 3].find((i) => i !== correctPos)!;
-  const bad = buildExamAnswerSnapshot(rendered, [wrongPos], 999);
+  const bad = buildExamAnswerSnapshot(rendered, [wrongPos], 999, undefined, Date.now() - 500);
   assert.equal(bad.isCorrect, false);
   assert.deepEqual(bad.selectedCanonicalIndices, [order[wrongPos]]);
   assert.ok(bad.answeredAtMs > 0, 'answeredAtMs defaults to now when omitted');
@@ -576,17 +583,35 @@ test('buildExamAnswerSnapshot: multi-select requires the exact canonical set', (
   assert.equal(rendered.isMultiSelect, true);
   const order = rendered.optionOrder ?? [];
 
-  const both = buildExamAnswerSnapshot(rendered, [...rendered.correctIndices], 5_000);
+  const both = buildExamAnswerSnapshot(
+    rendered,
+    [...rendered.correctIndices],
+    5_000,
+    1_700_000_006_000,
+    1_700_000_001_000
+  );
   assert.equal(both.isCorrect, true);
   const expectedCanonical = rendered.correctIndices
     .map((p) => order[p])
     .sort((a, b) => a - b);
   assert.deepEqual(both.selectedCanonicalIndices, expectedCanonical);
 
-  const one = buildExamAnswerSnapshot(rendered, [rendered.correctIndices[0]], 5_000);
+  const one = buildExamAnswerSnapshot(
+    rendered,
+    [rendered.correctIndices[0]],
+    5_000,
+    1_700_000_006_000,
+    1_700_000_001_000
+  );
   assert.equal(one.isCorrect, false, 'partial multi-select is not correct');
 
-  const none = buildExamAnswerSnapshot(rendered, [], 5_000);
+  const none = buildExamAnswerSnapshot(
+    rendered,
+    [],
+    5_000,
+    1_700_000_006_000,
+    1_700_000_001_000
+  );
   assert.equal(none.isCorrect, false, 'blank answer is not correct');
 });
 
@@ -617,6 +642,16 @@ test('buildExamAnswerSnapshot: throws on missing or invalid optionOrder (no sile
     () => buildExamAnswerSnapshot({ ...shuffled, optionOrder: [0, 1, 2, 9] }, [0], 100, 200),
     /out-of-range/
   );
+
+  // presentedAtMs is REQUIRED and must not postdate the submission (B2 fix #3).
+  assert.throws(
+    () => buildExamAnswerSnapshot(shuffled, [0], 100, 200),
+    /presentedAtMs is required/
+  );
+  assert.throws(
+    () => buildExamAnswerSnapshot(shuffled, [0], 100, 200, 300),
+    /later than answeredAtMs/
+  );
 });
 
 test('buildExamAnswerSnapshot: carries the frozen build-time prediction by reference', () => {
@@ -628,7 +663,13 @@ test('buildExamAnswerSnapshot: carries the frozen build-time prediction by refer
   });
   assert.ok(form);
   const item = form.questions[0];
-  const withPred = buildExamAnswerSnapshot(item, [...item.correctIndices], 4_096, 1_700_000_001_000);
+  const withPred = buildExamAnswerSnapshot(
+    item,
+    [...item.correctIndices],
+    4_096,
+    1_700_000_001_000,
+    1_700_000_000_500
+  );
   assert.equal(withPred.prediction, item.prediction);
   assert.equal(withPred.prediction?.modelKind, 'irt-v2');
   assert.equal(withPred.activeTimeMs, 4_096);

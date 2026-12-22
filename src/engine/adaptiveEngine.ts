@@ -2473,6 +2473,14 @@ export interface ExamAnswerSnapshot {
   /** Per-option explanations in CANONICAL source order (null when absent). */
   readonly optionExplanations: readonly string[] | null;
   readonly activeTimeMs: number;
+  /**
+   * Actual on-screen presentation time (ms), REQUIRED (reviewer fix, B2
+   * objection #3): `activeTimeMs` excludes idle time, so a submission time
+   * minus active time cannot recover it — a guessed presentation time would
+   * silently weaken the identical-item repeat and feedback cooldowns.
+   * Must be finite, positive, and never later than `answeredAtMs`.
+   */
+  readonly presentedAtMs: number;
   readonly isCorrect: boolean;
   readonly answeredAtMs: number;
   /** Frozen pre-answer prediction captured at form build (never recomputed). */
@@ -2817,12 +2825,19 @@ function requireCanonicalOptionOrder(rendered: RenderedQuestion): readonly numbe
  * permutation of the source option indices (throws otherwise — no silent
  * identity fallback). Grading is exact-match on the canonical sets, so
  * multi-select partial credit never counts as correct.
+ *
+ * `presentedAtMs` (the actual on-screen presentation time) is REQUIRED
+ * (reviewer fix, B2 objection #3) — `answeredAtMs - activeTimeMs` cannot
+ * recover it because active time excludes idle time; guessing would weaken
+ * the identical-item repeat weight and feedback cooldowns downstream. Throws
+ * when missing or later than `answeredAtMs`.
  */
 export function buildExamAnswerSnapshot(
   rendered: RenderedQuestion,
   selectedRenderedIndices: readonly number[],
   activeTimeMs: number,
-  answeredAtMs?: number
+  answeredAtMs?: number,
+  presentedAtMs?: number
 ): ExamAnswerSnapshot {
   const source = rendered.source;
   const order = requireCanonicalOptionOrder(rendered);
@@ -2835,6 +2850,28 @@ export function buildExamAnswerSnapshot(
     )
   ).sort((a, b) => a - b);
   const correctCanonical = Array.from(new Set(source.correctIndices)).sort((a, b) => a - b);
+
+  const effectiveAnsweredAtMs =
+    typeof answeredAtMs === 'number' && Number.isFinite(answeredAtMs) && answeredAtMs > 0
+      ? answeredAtMs
+      : Date.now();
+  // Reviewer fix (B2 objection #3): the actual on-screen presentation time is
+  // REQUIRED — throw rather than guess it from activeTimeMs (which excludes
+  // idle time and would weaken the cooldown windows downstream).
+  if (
+    typeof presentedAtMs !== 'number' ||
+    !Number.isFinite(presentedAtMs) ||
+    presentedAtMs <= 0
+  ) {
+    throw new Error(
+      `buildExamAnswerSnapshot: presentedAtMs is required for question ${source.id} (got ${String(presentedAtMs)}).`
+    );
+  }
+  if (presentedAtMs > effectiveAnsweredAtMs) {
+    throw new Error(
+      `buildExamAnswerSnapshot: presentedAtMs (${presentedAtMs}) is later than answeredAtMs (${effectiveAnsweredAtMs}) for question ${source.id}.`
+    );
+  }
 
   const snapshot: ExamAnswerSnapshot = {
     questionId: source.id,
@@ -2854,11 +2891,240 @@ export function buildExamAnswerSnapshot(
         : 0,
     isCorrect:
       selectedCanonical.length > 0 && isExactAnswerMatch(selectedCanonical, correctCanonical),
-    answeredAtMs:
-      typeof answeredAtMs === 'number' && Number.isFinite(answeredAtMs) && answeredAtMs > 0
-        ? answeredAtMs
-        : Date.now(),
+    answeredAtMs: effectiveAnsweredAtMs,
+    presentedAtMs,
     ...(rendered.prediction ? { prediction: rendered.prediction } : {}),
   };
   return Object.freeze(snapshot);
+}
+
+// ============================================================================
+// ELO Drill v2 Step 5 (Batch 2): Exam submission & solution timestamps —
+// engine only (no UI wiring; `exam_sim` still streams until B4).
+//
+// Reviewer rules implemented here (Opus 5.6 B2 ruling + fix round):
+//   - answers are applied in SUBMISSION order, each at its OWN timestamp;
+//   - an unanswered item creates NO evidence at all ("Finish now" with zero
+//     submissions leaves every counter untouched);
+//   - idempotency: up to 50 committed form ids are remembered
+//     (`UserProgress.committedExamFormIds`) — committing an already-committed
+//     form returns the progress object UNCHANGED (identity), so a stale tab
+//     can never re-apply an older exam;
+//   - the committed form id is written in the SAME progress update as the
+//     evidence, so the single persistence write carries both;
+//   - foreign/duplicate snapshots and corrupt timestamps THROW before any
+//     evidence is applied or the form id stamped (never silently ignored);
+//   - snapshots store CANONICAL indices; the commit converts them to DISPLAY
+//     positions via the form's rendered `optionOrder` and throws if the
+//     engine's grade disagrees with the snapshot's frozen grade;
+//   - opening a solution in deferred Exam Review restarts that item's
+//     identical-item clock (`lastAttemptAtMs`), never backwards, and records
+//     the concept feedback exposure WITHOUT marking the question attempted
+//     (no attempts/counters/seenQuestionIds/answerHistory/EAP/FSRS writes) —
+//     but only AFTER the exam is committed (throws otherwise, so an early
+//     view cannot zero the answer's evidence weight at commit time).
+// ============================================================================
+
+export interface ExamCommitResult {
+  /** Progress with the exam evidence AND the committed form id(s) (one write). */
+  readonly progress: UserProgress;
+  /** True when this form was already committed: `progress` is returned unchanged (same object). */
+  readonly alreadyCommitted: boolean;
+  /** Number of answered snapshots applied (unanswered items create no evidence). */
+  readonly appliedCount: number;
+}
+
+/**
+ * Commits a finished (or "Finish now"-abandoned) mock exam exactly once.
+ *
+ * Applies every submitted `ExamAnswerSnapshot` through the canonical
+ * `applyAnswerToProgress` pipeline in submission order (ascending
+ * `answeredAtMs`, stable for equal timestamps), each with
+ * `revealsFeedback: false` (deferred review reveals nothing during the exam),
+ * `nowMs: answeredAtMs` (own submission timestamp) and the snapshot's
+ * recorded `presentedAtMs`. Items without a snapshot are simply absent: no
+ * EAP, no FSRS, no seen-mark, no clock.
+ *
+ * Strict validation happens BEFORE any evidence is applied or the form id is
+ * stamped (reviewer fix, B2 objection #1): snapshots for questions outside
+ * `form`, duplicate questionIds, optionOrder mismatches against the form's
+ * rendered items, out-of-range canonical selections, and invalid
+ * presentedAtMs/answeredAtMs all THROW — a wiring bug can never silently
+ * stamp the form id while losing the evidence, and the form can still be
+ * committed correctly afterwards with valid snapshots.
+ */
+export function commitMockExamSubmission(
+  progress: UserProgress,
+  form: MockExamForm,
+  snapshots: readonly ExamAnswerSnapshot[]
+): ExamCommitResult {
+  // Idempotency anchor (reviewer fix, B2 objection #2): remember up to 50
+  // committed form ids, so a stale tab can never re-commit an older exam.
+  // Return the ORIGINAL object untouched (not a copy).
+  if (progress.committedExamFormIds?.includes(form.id)) {
+    return { progress, alreadyCommitted: true, appliedCount: 0 };
+  }
+
+  const renderedById = new Map(form.questions.map((q) => [q.source.id, q]));
+
+  // --- Strict pre-validation pass: throws BEFORE any application/stamping ---
+  const seen = new Set<string>();
+  for (const snap of snapshots) {
+    const rendered = renderedById.get(snap.questionId);
+    if (!rendered) {
+      throw new Error(
+        `commitMockExamSubmission: snapshot for question ${String(snap.questionId)} does not belong to form ${form.id}; refusing to commit.`
+      );
+    }
+    if (seen.has(snap.questionId)) {
+      throw new Error(
+        `commitMockExamSubmission: duplicate snapshot for question ${snap.questionId} in form ${form.id}; refusing to commit.`
+      );
+    }
+    seen.add(snap.questionId);
+    const renderedOrder = rendered.optionOrder;
+    if (
+      !Array.isArray(snap.optionOrder) ||
+      !Array.isArray(renderedOrder) ||
+      snap.optionOrder.length !== renderedOrder.length ||
+      snap.optionOrder.some((idx, pos) => idx !== renderedOrder[pos])
+    ) {
+      throw new Error(
+        `commitMockExamSubmission: snapshot optionOrder does not match the form's rendered optionOrder for question ${snap.questionId}; refusing to commit.`
+      );
+    }
+    const n = rendered.source.options.length;
+    if (snap.selectedCanonicalIndices.some((i) => !Number.isInteger(i) || i < 0 || i >= n)) {
+      throw new Error(
+        `commitMockExamSubmission: snapshot selectedCanonicalIndices out of range for question ${snap.questionId}; refusing to commit.`
+      );
+    }
+    if (
+      !Number.isFinite(snap.answeredAtMs) ||
+      snap.answeredAtMs <= 0 ||
+      !Number.isFinite(snap.presentedAtMs) ||
+      snap.presentedAtMs <= 0 ||
+      snap.presentedAtMs > snap.answeredAtMs
+    ) {
+      throw new Error(
+        `commitMockExamSubmission: invalid presentedAtMs/answeredAtMs on snapshot for question ${snap.questionId}; refusing to commit.`
+      );
+    }
+  }
+
+  // Submission order = ascending answeredAtMs (stable sort keeps UI order for
+  // equal timestamps); unanswered items simply have no snapshot.
+  const ordered = [...snapshots].sort((a, b) => a.answeredAtMs - b.answeredAtMs);
+
+  let next = ensureProgressShape(progress);
+  for (const snap of ordered) {
+    const rendered = renderedById.get(snap.questionId)!;
+    const order = rendered.optionOrder!;
+    // Index-space conversion (reviewer confirmation): snapshots store CANONICAL
+    // indices while applyAnswerToProgress grades DISPLAY positions against
+    // rendered.correctIndices — convert canonical -> display via optionOrder.
+    const selectedDisplay = snap.selectedCanonicalIndices.map((c) => order.indexOf(c));
+    const applied = applyAnswerToProgress(
+      next,
+      rendered,
+      selectedDisplay,
+      createDefaultTelemetry(snap.activeTimeMs),
+      {
+        revealsFeedback: false,
+        nowMs: snap.answeredAtMs,
+        presentedAtMs: snap.presentedAtMs,
+      }
+    );
+    // Safety net: the engine's grade must equal the snapshot's frozen grade.
+    if (applied.feedback.isCorrect !== snap.isCorrect) {
+      throw new Error(
+        `commitMockExamSubmission: grading disagreement for question ${snap.questionId} (snapshot isCorrect=${snap.isCorrect}, engine isCorrect=${applied.feedback.isCorrect}); refusing to commit.`
+      );
+    }
+    next = applied.nextProgress;
+  }
+
+  // Committed form id rides in the SAME progress object as the evidence, so
+  // the caller's single save persists both atomically.
+  return {
+    progress: {
+      ...next,
+      committedExamFormIds: [...(next.committedExamFormIds ?? []), form.id].slice(-50),
+    },
+    alreadyCommitted: false,
+    appliedCount: ordered.length,
+  };
+}
+
+/**
+ * Records that the student opened an item's solution/explanation during
+ * deferred Exam Review (B2 rule): restarts the identical-item cooldown clock
+ * for `questionId` — `lastAttemptAtMs = max(previous, nowMs)`, never
+ * backwards — and records the concept feedback exposure via the same
+ * monotonic rule as `recordConceptFeedbackExposure`.
+ *
+ * Reviewer guard (B2): THROWS unless `formId` is already a committed exam
+ * (`progress.committedExamFormIds`). Viewing a solution before the commit
+ * would record a feedback exposure that zeroes this answer's evidence weight
+ * when the exam is finally committed.
+ *
+ * Viewing a solution NEVER marks the question attempted: attempts/correct/
+ * lastSeenAt counters, `seenQuestionIds`, `answerHistory`, `conceptStats`
+ * (EAP/FSRS/evidence) and retry queues are all untouched. A freshly created
+ * entry keeps zeroed counters, exactly like the timestamp-only writes in
+ * `applyAnswerToProgress` (accuracy consumers are gated on attempts > 0).
+ */
+export function recordExamSolutionView(
+  progress: UserProgress,
+  formId: string,
+  questionId: string,
+  conceptId: string,
+  nowMs: number = Date.now()
+): UserProgress {
+  if (!formId || !progress.committedExamFormIds?.includes(formId)) {
+    throw new Error(
+      `recordExamSolutionView: form ${String(formId)} is not a committed exam; commit the exam before recording solution views.`
+    );
+  }
+  if (!questionId || !conceptId || !Number.isFinite(nowMs) || nowMs <= 0) {
+    return ensureProgressShape(progress);
+  }
+  const p = ensureProgressShape(progress);
+  const prev = p.questionStats[questionId];
+  const prevAttemptMs =
+    typeof prev?.lastAttemptAtMs === 'number' && Number.isFinite(prev.lastAttemptAtMs)
+      ? prev.lastAttemptAtMs
+      : 0;
+  // Clock restart, never backwards: an older open (clock skew / replay) keeps
+  // the later timestamp untouched.
+  const nextAttemptMs = Math.max(prevAttemptMs, nowMs);
+  const prevFeedbackMs = p.feedbackExposureAtMs?.[conceptId] ?? 0;
+  const nextFeedbackMs = Math.max(prevFeedbackMs, nowMs);
+
+  const statsUnchanged = prev !== undefined && prev.lastAttemptAtMs === nextAttemptMs;
+  const feedbackUnchanged = prevFeedbackMs === nextFeedbackMs;
+  if (statsUnchanged && feedbackUnchanged) return p;
+
+  const questionStats =
+    prev === undefined
+      ? {
+          ...p.questionStats,
+          // Timestamp-only entry: never counts as an attempt anywhere.
+          [questionId]: { attempts: 0, correct: 0, lastSeenAt: 0, lastAttemptAtMs: nextAttemptMs },
+        }
+      : statsUnchanged
+        ? p.questionStats
+        : {
+            ...p.questionStats,
+            [questionId]: { ...prev, lastAttemptAtMs: nextAttemptMs },
+          };
+
+  return {
+    ...p,
+    questionStats,
+    feedbackExposureAtMs: {
+      ...(p.feedbackExposureAtMs ?? {}),
+      [conceptId]: nextFeedbackMs,
+    },
+  };
 }
