@@ -1,10 +1,12 @@
 import type {
   AnswerHistoryEntry,
   DifficultyMode,
+  DifficultyTier,
   PoolQuestion,
   TopicStats,
   UserProgress,
 } from '../types/quiz';
+import { getDifficultyTier } from './behaviorTelemetry';
 import { FSRS6_WEIGHTS } from './fsrs';
 
 /**
@@ -81,6 +83,55 @@ export const EXAM_PREDICTION = {
   /** Minimum distinct-concept coverage fraction for a reliable +days projection. */
   MIN_RETENTION_COVERAGE: 0.15,
 } as const;
+
+/**
+ * ELO Drill v2 — exam difficulty blueprint (scientific review fix, 2026-12-22).
+ *
+ * The predictive PMF weights each topic's questions by the 25/50/25
+ * easy/medium/hard blueprint over DISTINCT concepts instead of the pool's
+ * natural tier mix, so the readiness forecast stays invariant to how the
+ * question bank happens to be stratified.
+ */
+export const EXAM_DIFFICULTY_BLUEPRINT: Readonly<Record<DifficultyTier, number>> = {
+  easy: 0.25,
+  medium: 0.5,
+  hard: 0.25,
+};
+
+const EXAM_TIERS = ['easy', 'medium', 'hard'] as const;
+
+/**
+ * Fractional band shares of an exam quota over DISTINCT concepts per tier.
+ * Blueprint-proportional (25/50/25); tiers with no concepts get 0 and their
+ * share is redistributed in blueprint proportion; scarce tiers are capped at
+ * count/quota and the excess is redistributed. Sums to 1 whenever
+ * 0 < quota <= total distinct concepts.
+ */
+export function computeExamBandWeights(
+  conceptCounts: Readonly<Record<DifficultyTier, number>>,
+  quota: number
+): Record<DifficultyTier, number> {
+  const out: Record<DifficultyTier, number> = { easy: 0, medium: 0, hard: 0 };
+  if (!(quota > 0)) return out;
+  let open = EXAM_TIERS.filter((b) => conceptCounts[b] > 0);
+  let remaining = 1;
+  while (open.length > 0) {
+    const denom = open.reduce((s, b) => s + EXAM_DIFFICULTY_BLUEPRINT[b], 0);
+    const left = remaining;
+    const share = (b: DifficultyTier) => (left * EXAM_DIFFICULTY_BLUEPRINT[b]) / denom;
+    const capped = open.filter((b) => share(b) > conceptCounts[b] / quota + 1e-12);
+    if (capped.length === 0) {
+      for (const b of open) out[b] = share(b);
+      break;
+    }
+    for (const b of capped) {
+      out[b] = conceptCounts[b] / quota;
+      remaining -= out[b];
+    }
+    open = open.filter((b) => !capped.includes(b));
+  }
+  return out;
+}
 
 export const EAP_GRID_SIZE = PSYCHOMETRICS.GRID_SIZE;
 export const EAP_THETA_MIN = PSYCHOMETRICS.THETA_MIN;
@@ -1339,9 +1390,34 @@ export function computeExamReadinessPrediction(
     // Time-adjusted 41-node EAP posterior probabilities for topic t (non-mutating)
     const probs = logPostToProbs(getTopicPosteriorAt(topicStats[t], now));
 
-    // Per-node blueprint-averaged response probability q_tk(d) and chance-adjusted latent u_tk(d)
+    // Per-node blueprint-weighted response probability q_tk(d) and chance-adjusted
+    // latent u_tk(d). q_tk follows the 25/50/25 exam difficulty blueprint over
+    // DISTINCT concepts per tier (scarce tiers capped & redistributed), so the
+    // forecast ignores the pool's natural tier mix; u_tk stays concept-uniform
+    // because it measures pool knowledge, not the frozen exam form.
     const qTopic = new Float64Array(EAP_GRID_SIZE);
     const uTopic = new Float64Array(EAP_GRID_SIZE);
+
+    // Distinct concepts & twins per difficulty band within this topic
+    const twinsInBand: Record<DifficultyTier, Map<string, number>> = {
+      easy: new Map(),
+      medium: new Map(),
+      hard: new Map(),
+    };
+    for (const [cid, twins] of conceptMap.entries()) {
+      for (const q of twins) {
+        const bandMap = twinsInBand[getDifficultyTier(q.elo)];
+        bandMap.set(cid, (bandMap.get(cid) ?? 0) + 1);
+      }
+    }
+    const bandWeights = computeExamBandWeights(
+      {
+        easy: twinsInBand.easy.size,
+        medium: twinsInBand.medium.size,
+        hard: twinsInBand.hard.size,
+      },
+      Math.max(1, nT)
+    );
 
     for (const [cid, twins] of conceptMap.entries()) {
       const decayMult = extraDays > 0 ? (seenConceptDecay.get(cid) ?? topicUnseenDecay) : 1;
@@ -1351,19 +1427,24 @@ export function computeExamReadinessPrediction(
         const c = guessingFloor(q.isMultiSelect);
         const inv1mC = 1 / (1 - c);
         const curve = getItemCurve(q.elo, q.isMultiSelect, sigmaB);
+        const band = getDifficultyTier(q.elo);
+        // Blueprint exam weight: band share split equally over the tier's distinct
+        // concepts, then over that concept's twins within the tier.
+        const examWeight =
+          bandWeights[band] / (twinsInBand[band].size * (twinsInBand[band].get(cid) ?? 1));
 
         if (extraDays > 0) {
           for (let k = 0; k < EAP_GRID_SIZE; k++) {
             const u0 = clamp((curve.p[k] - c) * inv1mC, 0, 1);
             const uD = u0 * decayMult;
             const pD = c + (1 - c) * uD;
-            qTopic[k] += itemWeight * pD;
+            qTopic[k] += examWeight * pD;
             uTopic[k] += itemWeight * uD;
           }
         } else {
           for (let k = 0; k < EAP_GRID_SIZE; k++) {
             const pk = curve.p[k];
-            qTopic[k] += itemWeight * pk;
+            qTopic[k] += examWeight * pk;
             uTopic[k] += itemWeight * clamp((pk - c) * inv1mC, 0, 1);
           }
         }

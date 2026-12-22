@@ -14,6 +14,7 @@ import {
   computeLogTimeZScore,
   computeSignedResidualTime,
   createDefaultTelemetry,
+  getDifficultyTier,
   updatePersonalSpeedTau,
 } from '../src/engine/behaviorTelemetry';
 import {
@@ -25,6 +26,7 @@ import {
   computeConceptOffset,
   computeConceptScoreAndInfo,
   computeEdgeMass,
+  computeExamBandWeights,
   computeExamReadinessPrediction,
   computeKlInformation,
   computeMutualInformation,
@@ -32,6 +34,7 @@ import {
   convolvePmfs,
   createEapPriorLogPost,
   diffuseEapPosterior,
+  EAP_THETA_GRID,
   eloToTheta,
   evaluateItemCurve,
   EXAM_PREDICTION,
@@ -863,13 +866,31 @@ test('Step 4: single-topic PMF reproduces law of total variance over the 41-node
   const pred = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
   assert.equal(pred.examLength, 20);
 
-  // Reference: X | theta_k ~ Bin(20, q_k), q_k = mean over 25 distinct concepts
+  // Reference: X | theta_k ~ Bin(20, q_k), q_k = blueprint-weighted mean of the
+  // 25 distinct concepts' 3PL curves (25/50/25 over easy/medium/hard bands; the
+  // quota of 20 leaves all bands — 7 easy / 12 medium / 6 hard concepts — uncapped).
   const probs = logPostToProbs(logPost);
+  const byBand: Record<'easy' | 'medium' | 'hard', PoolQuestion[]> = {
+    easy: [],
+    medium: [],
+    hard: [],
+  };
+  for (const q of pool) byBand[getDifficultyTier(q.elo)].push(q);
+  assert.equal(byBand.easy.length, 7);
+  assert.equal(byBand.medium.length, 12);
+  assert.equal(byBand.hard.length, 6);
+  const bandShare = { easy: 0.25, medium: 0.5, hard: 0.25 } as const;
   let mu = 0;
   let second = 0;
   for (let k = 0; k < 41; k++) {
     let qk = 0;
-    for (const q of pool) qk += getItemCurve(q.elo, q.isMultiSelect).p[k] / pool.length;
+    for (const band of ['easy', 'medium', 'hard'] as const) {
+      const items = byBand[band];
+      qk +=
+        (bandShare[band] *
+          items.reduce((s, q) => s + getItemCurve(q.elo, q.isMultiSelect).p[k], 0)) /
+        items.length;
+    }
     const muK = 20 * qk;
     const vK = 20 * qk * (1 - qk);
     mu += probs[k] * muK;
@@ -985,6 +1006,164 @@ test('Step 4: equal retention gives coverage-invariant +7d decline (no low-cover
   // Today's forecast is unaffected by the retention model
   assert.ok(Math.abs(results[0].today.meanProb - results[2].today.meanProb) < 1e-12);
   assert.equal(results[0].today.insufficientRetentionData, false);
+});
+
+// ============================================================================
+// 10b. Scientific fix (2026-12-22) — blueprint-weighted exam PMF (Fix A)
+// ============================================================================
+
+function buildBandPool(easyCount: number, mediumCount: number, hardCount: number): PoolQuestion[] {
+  const pool: PoolQuestion[] = [];
+  const add = (prefix: string, elo: number, n: number) => {
+    for (let c = 0; c < n; c++) {
+      pool.push(
+        makeQuestion({
+          id: `${prefix}-${c}`,
+          topic: 'Topic 00',
+          conceptId: `${prefix}-c${c}`,
+          elo,
+        })
+      );
+    }
+  };
+  add('e', 1000, easyCount);
+  add('m', 1150, mediumCount);
+  add('h', 1300, hardCount);
+  return pool;
+}
+
+test('computeExamBandWeights: blueprint, empty and capped tiers', () => {
+  const full = computeExamBandWeights({ easy: 10, medium: 10, hard: 10 }, 5);
+  assert.ok(Math.abs(full.easy - 0.25) < 1e-12);
+  assert.ok(Math.abs(full.medium - 0.5) < 1e-12);
+  assert.ok(Math.abs(full.hard - 0.25) < 1e-12);
+
+  const noHard = computeExamBandWeights({ easy: 10, medium: 10, hard: 0 }, 5);
+  assert.ok(Math.abs(noHard.easy - 1 / 3) < 1e-12);
+  assert.ok(Math.abs(noHard.medium - 2 / 3) < 1e-12);
+  assert.equal(noHard.hard, 0);
+
+  // Scarce hard tier capped at 1/5; excess redistributed in blueprint proportion
+  const scarceHard = computeExamBandWeights({ easy: 8, medium: 8, hard: 1 }, 5);
+  assert.ok(Math.abs(scarceHard.easy - 4 / 15) < 1e-12);
+  assert.ok(Math.abs(scarceHard.medium - 8 / 15) < 1e-12);
+  assert.ok(Math.abs(scarceHard.hard - 0.2) < 1e-12);
+
+  const tiny = computeExamBandWeights({ easy: 1, medium: 1, hard: 1 }, 3);
+  assert.ok(Math.abs(tiny.easy - 1 / 3) < 1e-12);
+  assert.ok(Math.abs(tiny.medium - 1 / 3) < 1e-12);
+  assert.ok(Math.abs(tiny.hard - 1 / 3) < 1e-12);
+
+  const zero = computeExamBandWeights({ easy: 10, medium: 10, hard: 10 }, 0);
+  assert.deepEqual(zero, { easy: 0, medium: 0, hard: 0 });
+
+  for (const w of [full, noHard, scarceHard, tiny]) {
+    assert.ok(Math.abs(w.easy + w.medium + w.hard - 1) < 1e-12);
+  }
+});
+
+test('Fix A: exam PMF ignores pool tier mix (blueprint weighting)', () => {
+  const small = buildBandPool(20, 20, 20);
+  const big = buildBandPool(40, 20, 20);
+  const prog = createInitialProgress(['Topic 00']);
+  const predSmall = computeExamReadinessPrediction(small, prog, 0, { nowMs: STEP4_NOW });
+  const predBig = computeExamReadinessPrediction(big, prog, 0, { nowMs: STEP4_NOW });
+  assert.equal(predSmall.examLength, 20);
+  assert.equal(predBig.examLength, 20);
+  assert.equal(predBig.pmf.length, predSmall.pmf.length);
+  for (let x = 0; x < predSmall.pmf.length; x++) {
+    assert.ok(Math.abs(predBig.pmf[x] - predSmall.pmf[x]) < 1e-10, `pmf[${x}]`);
+  }
+  assert.equal(predBig.expectedGrade20, predSmall.expectedGrade20);
+  assert.equal(predBig.std20, predSmall.std20);
+
+  // The +7d retention branch must be tier-mix invariant too
+  const small7 = computeExamReadinessPrediction(small, prog, 7, { nowMs: STEP4_NOW });
+  const big7 = computeExamReadinessPrediction(big, prog, 7, { nowMs: STEP4_NOW });
+  for (let x = 0; x < small7.pmf.length; x++) {
+    assert.ok(Math.abs(big7.pmf[x] - small7.pmf[x]) < 1e-10, `+7d pmf[${x}]`);
+  }
+});
+
+test('Fix A: exam PMF ignores same-Elo twins within a concept', () => {
+  const pool = buildBandPool(20, 20, 20);
+  const firstEasy = pool.find((q) => q.conceptId === 'e-c0')!;
+  const extended = [...pool, { ...firstEasy, id: 'e-c0-twin2' }];
+  const prog = createInitialProgress(['Topic 00']);
+  const base = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+  const dup = computeExamReadinessPrediction(extended, prog, 0, { nowMs: STEP4_NOW });
+  assert.equal(dup.examLength, base.examLength);
+  for (let x = 0; x < base.pmf.length; x++) {
+    assert.ok(Math.abs(dup.pmf[x] - base.pmf[x]) < 1e-10, `pmf[${x}]`);
+  }
+});
+
+test('Fix A: expected meanProb matches the 25/50/25 blueprint mean of the 3PL curves', () => {
+  const pool = buildBandPool(20, 20, 20);
+  const logPost = createEapPriorLogPost(0.4, 0.7);
+  const prog = withTopicPosterior(createInitialProgress(['Topic 00']), 'Topic 00', logPost);
+  const pred = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+
+  // Independent derivation: E[X] = sum_k pi_k * 20 * q_k with
+  // q_k = 0.25*P(1000) + 0.5*P(1150) + 0.25*P(1300) under the single-select
+  // 3PL curve P(theta) = c + (1-c)/(1+exp(-a*(theta - (elo-1200)/200))), c = 0.25.
+  const probs = logPostToProbs(logPost);
+  const a = Math.LN10 / 2;
+  const c = 0.25;
+  const pAt = (elo: number, th: number) =>
+    c + (1 - c) / (1 + Math.exp(-a * (th - (elo - 1200) / 200)));
+  let meanX = 0;
+  for (let k = 0; k < EAP_THETA_GRID.length; k++) {
+    const th = EAP_THETA_GRID[k];
+    const qk = 0.25 * pAt(1000, th) + 0.5 * pAt(1150, th) + 0.25 * pAt(1300, th);
+    meanX += probs[k] * 20 * qk;
+  }
+  assert.equal(pred.examLength, 20);
+  assert.ok(
+    Math.abs(pred.meanProb - meanX / 20) < 1e-9,
+    `meanProb ${pred.meanProb} vs blueprint mean ${meanX / 20}`
+  );
+  assert.ok(
+    Math.abs(pred.expectedGrade20 - meanX) < 0.051,
+    `expectedGrade20 ${pred.expectedGrade20} vs blueprint mean ${meanX}`
+  );
+});
+
+test('Fix A: single-tier (all-medium) exam PMF is unchanged by blueprint weighting', () => {
+  const pool: PoolQuestion[] = [];
+  for (let c = 0; c < 10; c++) {
+    pool.push(makeQuestion({ id: `m-c${c}`, topic: 'Topic 00', conceptId: `mc${c}`, elo: 1150 }));
+  }
+  let prog = createInitialProgress(['Topic 00']);
+  prog = withTopicPosterior(prog, 'Topic 00', createEapPriorLogPost(0.4, 0.7));
+  const pred = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+
+  // Pre-fix regression fixture captured 2026-12-22. In a single-tier pool the
+  // blueprint collapses onto the old concept-uniform weights (as it does for
+  // some mixed pools too), so the PMF must be equal within 1e-11 to the
+  // captured values.
+  const captured = [
+    0.00015580931, 0.001371612739, 0.006103670278, 0.018429105073, 0.042697679872,
+    0.08113129975, 0.131163027458, 0.182796473167, 0.216175009905, 0.202188733073,
+    0.117787579375,
+  ];
+  assert.equal(pred.examLength, 10);
+  assert.equal(pred.pmf.length, captured.length);
+  for (let x = 0; x < captured.length; x++) {
+    assert.ok(Math.abs(pred.pmf[x] - captured[x]) < 1e-11, `pmf[${x}]`);
+  }
+  assert.equal(pred.expectedGrade20, 14.9);
+  assert.equal(pred.std20, 3.6);
+});
+
+test('Fix A: knowledgeIndexPct stays concept-uniform under blueprint weighting', () => {
+  const pool = buildBandPool(40, 20, 20);
+  const pred = computeExamReadinessPrediction(pool, createInitialProgress(['Topic 00']), 0, {
+    nowMs: STEP4_NOW,
+  });
+  // Pre-fix captured value 2026-12-22: the knowledge index measures pool
+  // knowledge (concept-uniform weights), never the frozen exam form's blueprint.
+  assert.ok(Math.abs(pred.knowledgeIndexPct - 58.629869269601244) < 1e-9);
 });
 
 test('Step 4: insufficient evidence gating, sparse retention flag & honest readiness', () => {
