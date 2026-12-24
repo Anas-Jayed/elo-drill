@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Bookmark,
   Check,
   ClipboardPaste,
@@ -56,6 +57,25 @@ import {
   substitutePlaceholders,
 } from '../prompts/batchPlan';
 
+/** Idea #7: UI-facing result of a backup import (rendered by this modal). */
+export interface ImportBackupUiResult {
+  /** User cancelled the confirmation dialog — show NO notice. */
+  cancelled?: boolean;
+  ok: boolean;
+  message: string;
+  /** Rescue file to offer as a download (failed restore whose rollback failed). */
+  rescueJson?: string;
+  rescueFilename?: string;
+}
+
+/** Idea #7: restore confirmation dialog state (hosted by App, rendered here). */
+export interface BackupConfirmState {
+  kind: 'v2' | 'v1';
+  dateLabel: string;
+  decks: number;
+  mistakes: number;
+}
+
 interface PoolManagerModalProps {
   mode: 'inline' | 'modal';
   isOpen: boolean;
@@ -91,7 +111,15 @@ interface PoolManagerModalProps {
   onClearProgress: () => void;
   onClearPool: () => void;
   onExportBackup?: () => void;
-  onImportBackup?: (rawJson: string) => boolean;
+  /**
+   * Idea #7: async import returning the UI result (message + optional rescue
+   * file). The modal awaits it and renders the notice; on success the page
+   * reloads, so the notice is only seen for failures/cancellations.
+   */
+  onImportBackup?: (rawJson: string) => Promise<ImportBackupUiResult>;
+  /** Idea #7: v2/v1 restore confirmation dialog state (null = hidden). */
+  backupConfirm?: BackupConfirmState | null;
+  onBackupConfirm?: (ok: boolean) => void;
   categories?: string[];
   deckProgressSummaries?: Record<string, DeckProgressSummary>;
   onAddCategory?: (name: string) => void;
@@ -210,6 +238,8 @@ export function PoolManagerModal({
   onClearPool,
   onExportBackup,
   onImportBackup,
+  backupConfirm = null,
+  onBackupConfirm,
   categories = [],
   deckProgressSummaries = {},
   onAddCategory,
@@ -286,6 +316,8 @@ export function PoolManagerModal({
     fixPrompt?: string;
     /** Idea #5: per-file import sanity badges (success notices only). */
     quality?: { name: string; metrics: PoolQualitySummary }[];
+    /** Idea #7: rescue file download (restore failed AND rollback failed). */
+    rescue?: { json: string; filename: string };
   } | null>(null);
   const [showSchema, setShowSchema] = useState(false);
   const [copiedSchema, setCopiedSchema] = useState(false);
@@ -578,17 +610,40 @@ export function PoolManagerModal({
     if (!file || !onImportBackup) return;
     try {
       const text = await file.text();
-      const ok = onImportBackup(text);
-      setStatusNotice({
-        kind: ok ? 'success' : 'error',
-        title: ok ? t.backupRestoredMsg : t.backupInvalidMsg,
-        details: [],
-      });
+      // Idea #7: App owns parse/validate/confirm/restore; this just renders
+      // the returned UI result. On success the page reloads immediately.
+      const result = await onImportBackup(text);
+      if (!result.cancelled) {
+        setStatusNotice({
+          kind: result.ok ? 'success' : 'error',
+          title: result.message,
+          details: [],
+          rescue: result.rescueJson
+            ? {
+                json: result.rescueJson,
+                filename: result.rescueFilename ?? 'elo-drill-rescue.json',
+              }
+            : undefined,
+        });
+      }
     } catch {
       setStatusNotice({ kind: 'error', title: t.backupInvalidMsg, details: [] });
     } finally {
       if (backupInputRef.current) backupInputRef.current.value = '';
     }
+  };
+
+  /** Idea #7: download a rescue file (rollback failure / corrupt evidence). */
+  const downloadRescueJson = (json: string, filename: string) => {
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   const handleCommunitySelect = async (
@@ -1301,6 +1356,18 @@ export function PoolManagerModal({
                   )}
                 </button>
               )}
+              {statusNotice.kind === 'error' && statusNotice.rescue && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadRescueJson(statusNotice.rescue!.json, statusNotice.rescue!.filename)
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[#EF4444]/40 bg-[#1A0C11] px-2 py-0.5 text-[11px] font-medium text-[#FCA5A5] transition-colors hover:border-[#EF4444]/70 hover:text-[#FEE2E2]"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>{t.backupRescueDownloadBtn}</span>
+                </button>
+              )}
             </div>
             {statusNotice.quality?.map(({ name, metrics: m }, i) => {
               const flags = getPoolQualityFlags(m);
@@ -1670,6 +1737,60 @@ export function PoolManagerModal({
                   {t.resumeQuiz}
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Idea #7: restore confirmation dialog (v2 replaces everything;
+            v1/bare replaces progress + merges the notebook). Fixed overlay
+            rendered above the panel content. */}
+        {backupConfirm && onBackupConfirm && (
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.backupConfirmTitle}
+          >
+            <div className="w-full max-w-md rounded-xl border border-[#F59E0B]/40 bg-[#0D131F] p-4 shadow-2xl">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-[#F8FAFC]">
+                    {t.backupConfirmTitle}
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#CBD5E1]">
+                    {backupConfirm.kind === 'v2'
+                      ? t.backupConfirmV2Line(
+                          backupConfirm.dateLabel,
+                          backupConfirm.decks,
+                          backupConfirm.mistakes
+                        )
+                      : t.backupConfirmV1Line(backupConfirm.dateLabel)}
+                  </p>
+                  <p className="mt-2 text-[11px] leading-relaxed text-[#94A3B8]">
+                    {t.backupConfirmCloseTabs}
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-[#94A3B8]">
+                    {t.backupConfirmExportFirst}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => onBackupConfirm(false)}
+                  className="rounded-md border border-[#243247] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#7DD3FC]"
+                >
+                  {t.backupCancelBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onBackupConfirm(true)}
+                  className="rounded-md bg-[#EF4444] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC] transition-colors hover:bg-[#F87171]"
+                >
+                  {t.backupConfirmBtn}
+                </button>
+              </div>
             </div>
           </div>
         )}

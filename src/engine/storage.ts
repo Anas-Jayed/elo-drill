@@ -306,6 +306,9 @@ export function loadPersistedPool(): PersistedPool {
 }
 
 export function savePersistedPool(pool: PersistedPool): { ok: boolean; error?: string } {
+  // Idea #7: no-op while a backup restore is in progress (deliberate block —
+  // NO error string, so the storage-warning toast never fires for it).
+  if (restoreBlocked) return { ok: false };
   try {
     window.localStorage.setItem(POOL_STORAGE_KEY, JSON.stringify(pool));
     return { ok: true };
@@ -321,6 +324,7 @@ export function savePersistedPool(pool: PersistedPool): { ok: boolean; error?: s
 }
 
 export function clearPersistedPool(): void {
+  if (restoreBlocked) return;
   try {
     window.localStorage.removeItem(POOL_STORAGE_KEY);
   } catch {
@@ -343,6 +347,7 @@ export function loadPersistedProgress(): UserProgress | null {
 export function savePersistedProgress(
   progress: UserProgress
 ): { ok: boolean; error?: string } {
+  if (restoreBlocked) return { ok: false };
   try {
     window.localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(progress));
     return { ok: true };
@@ -358,6 +363,7 @@ export function savePersistedProgress(
 }
 
 export function clearPersistedProgress(): void {
+  if (restoreBlocked) return;
   try {
     window.localStorage.removeItem(PROGRESS_STORAGE_KEY);
   } catch {
@@ -385,6 +391,7 @@ export function loadSavedDecks(): SavedDeck[] {
 }
 
 export function saveSavedDecks(decks: SavedDeck[]): { ok: boolean; error?: string } {
+  if (restoreBlocked) return { ok: false };
   try {
     window.localStorage.setItem(SAVED_DECKS_STORAGE_KEY, JSON.stringify(decks));
     return { ok: true };
@@ -408,6 +415,7 @@ export function loadActiveDeckId(): string | null {
 }
 
 export function saveActiveDeckId(deckId: string | null): void {
+  if (restoreBlocked) return;
   try {
     if (deckId) {
       window.localStorage.setItem(ACTIVE_DECK_ID_KEY, deckId);
@@ -436,6 +444,7 @@ export function saveDeckProgress(
   deckId: string,
   progress: UserProgress
 ): { ok: boolean; error?: string } {
+  if (restoreBlocked) return { ok: false };
   try {
     const raw = window.localStorage.getItem(DECK_PROGRESS_MAP_KEY);
     const map = raw ? (JSON.parse(raw) as Record<string, UserProgress>) : {};
@@ -454,6 +463,7 @@ export function saveDeckProgress(
 }
 
 export function deleteDeckProgress(deckId: string): void {
+  if (restoreBlocked) return;
   try {
     const raw = window.localStorage.getItem(DECK_PROGRESS_MAP_KEY);
     if (!raw) return;
@@ -490,6 +500,7 @@ export function loadSubjectCategories(): string[] {
 }
 
 export function saveSubjectCategories(categories: string[]): void {
+  if (restoreBlocked) return;
   try {
     window.localStorage.setItem(SUBJECT_CATEGORIES_KEY, JSON.stringify(categories));
   } catch {
@@ -555,6 +566,7 @@ export function loadMistakes(): MistakeStore | null {
  * an answer; returns success so callers can log/ignore deliberately.
  */
 export function saveMistakes(store: MistakeStore): boolean {
+  if (restoreBlocked) return false;
   try {
     window.localStorage.setItem(MISTAKES_STORAGE_KEY, JSON.stringify(store));
     return true;
@@ -562,3 +574,40 @@ export function saveMistakes(store: MistakeStore): boolean {
     return false;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Idea #7 — backup/restore support (src/engine/backup.ts owns the orchestration)
+// ---------------------------------------------------------------------------
+
+/**
+ * Restore-in-progress flag. Set by `restoreSnapshot` for the synchronous
+ * write block; while set, EVERY saver/remover above is a no-op so no React
+ * effect or late handler can overwrite restored data with stale in-memory
+ * state before the page reload. Blocked savers return `{ ok: false }` WITHOUT
+ * an error string (no false quota warning). The raw restore writer in
+ * backup.ts bypasses these functions entirely.
+ */
+let restoreBlocked = false;
+
+export function setRestoreBlocked(blocked: boolean): void {
+  restoreBlocked = blocked;
+}
+
+export function isRestoreBlocked(): boolean {
+  return restoreBlocked;
+}
+
+/**
+ * Explicit allowlist of user-data keys for backups (ruling: future keys can
+ * never leak into a backup). `elo_drill_lang_v1` (UI language preference,
+ * src/utils/i18n.ts) is deliberately NOT part of it.
+ */
+export const DATA_STORAGE_KEYS = {
+  pool: POOL_STORAGE_KEY,
+  progress: PROGRESS_STORAGE_KEY,
+  savedDecks: SAVED_DECKS_STORAGE_KEY,
+  deckProgress: DECK_PROGRESS_MAP_KEY,
+  activeDeckId: ACTIVE_DECK_ID_KEY,
+  subjectCategories: SUBJECT_CATEGORIES_KEY,
+  mistakes: MISTAKES_STORAGE_KEY,
+} as const;

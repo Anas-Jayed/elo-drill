@@ -294,6 +294,34 @@ export const UI_TEXT = {
     importBackupBtn: 'Restore Backup',
     backupRestoredMsg: 'Progress restored from backup file.',
     backupInvalidMsg: 'Could not restore backup — invalid JSON file.',
+    // Idea #7 — backup/restore v2 confirm dialog + failure messaging
+    backupConfirmTitle: 'Replace all local data?',
+    backupConfirmV2Line: (date: string, decks: number, mistakes: number) =>
+      `Backup from ${date} — ${decks} deck${decks === 1 ? '' : 's'}, ${mistakes} notebook entr${
+        mistakes === 1 ? 'y' : 'ies'
+      }. Restoring REPLACES your pool, progress, decks, categories and notebook.`,
+    backupConfirmV1Line: (date: string) =>
+      `Older backup from ${date}. Restoring REPLACES your progress and MERGES the notebook; pool, decks and categories stay untouched.`,
+    backupConfirmCloseTabs: 'Close other ELO Drill tabs before restoring.',
+    backupConfirmExportFirst: 'Tip: use "Backup Progress" first to export your current data.',
+    backupConfirmBtn: 'Restore & reload',
+    backupCancelBtn: 'Cancel',
+    backupRolledBackMsg: 'Restore failed — nothing was changed, your data is intact.',
+    backupAbortMsg:
+      'Restore could not start — storage could not be read. Nothing was changed, your data is intact.',
+    backupRescueMsg:
+      'Restore failed and automatic recovery did not complete. Download the rescue file, then stop using this tab.',
+    backupRescueDownloadBtn: 'Download rescue file',
+    backupRejectMalformedVersion: 'Could not restore — unreadable backup version.',
+    backupRejectFutureVersion:
+      'Could not restore — this backup was made by a newer version of ELO Drill.',
+    backupRejectMissingKeys: 'Could not restore — backup is incomplete (missing data sections).',
+    backupRejectInvalidPayload: 'Could not restore — backup contains invalid data.',
+    backupRejectNotProgress: 'Could not restore — file is not an ELO Drill backup or progress file.',
+    backupDateUnknown: 'unknown date',
+    corruptStorageWarning:
+      'Some stored data was corrupt and could not be loaded. A rescue copy was captured before startup overwrote it.',
+    corruptStorageRescueBtn: 'Download rescue file',
     debriefValidEffort: 'Valid effort (RTE ≥ 90%)',
     debriefFluentSub: (n: number, total: number) => `Fluent: ${n}/${total}`,
     debriefSrtLabel: 'Speed-Accuracy (SRT)',
@@ -610,6 +638,37 @@ export const UI_TEXT = {
     importBackupBtn: 'Restaurer',
     backupRestoredMsg: 'Progression restaurée depuis le fichier de sauvegarde.',
     backupInvalidMsg: 'Impossible de restaurer : fichier JSON invalide.',
+    // Idée #7 — boîte de dialogue de restauration v2 + messages d'échec
+    backupConfirmTitle: 'Remplacer toutes les données locales ?',
+    backupConfirmV2Line: (date: string, decks: number, mistakes: number) =>
+      `Sauvegarde du ${date} — ${decks} paquet${decks === 1 ? '' : 's'}, ${mistakes} entrée${
+        mistakes === 1 ? '' : 's'
+      } du carnet. Restaurer REMPLACE votre pool, votre progression, vos paquets, catégories et carnet.`,
+    backupConfirmV1Line: (date: string) =>
+      `Ancienne sauvegarde du ${date}. Restaurer REMPLACE votre progression et FUSIONNE le carnet ; le pool, les paquets et les catégories restent inchangés.`,
+    backupConfirmCloseTabs: 'Fermez les autres onglets ELO Drill avant de restaurer.',
+    backupConfirmExportFirst:
+      'Astuce : utilisez d’abord « Sauvegarder » pour exporter vos données actuelles.',
+    backupConfirmBtn: 'Restaurer et recharger',
+    backupCancelBtn: 'Annuler',
+    backupRolledBackMsg: 'Échec de la restauration — rien n’a été modifié, vos données sont intactes.',
+    backupAbortMsg:
+      'La restauration n’a pas pu démarrer — le stockage n’a pas pu être lu. Rien n’a été modifié, vos données sont intactes.',
+    backupRescueMsg:
+      'Échec de la restauration et du retour automatique. Téléchargez le fichier de secours, puis cessez d’utiliser cet onglet.',
+    backupRescueDownloadBtn: 'Télécharger le fichier de secours',
+    backupRejectMalformedVersion: 'Impossible de restaurer : version de sauvegarde illisible.',
+    backupRejectFutureVersion:
+      'Impossible de restaurer : cette sauvegarde provient d’une version plus récente d’ELO Drill.',
+    backupRejectMissingKeys:
+      'Impossible de restaurer : sauvegarde incomplète (sections de données manquantes).',
+    backupRejectInvalidPayload: 'Impossible de restaurer : la sauvegarde contient des données invalides.',
+    backupRejectNotProgress:
+      'Impossible de restaurer : le fichier n’est pas une sauvegarde ELO Drill.',
+    backupDateUnknown: 'date inconnue',
+    corruptStorageWarning:
+      'Certaines données stockées étaient corrompues et n’ont pas pu être chargées. Une copie de secours a été capturée avant que le démarrage ne les écrase.',
+    corruptStorageRescueBtn: 'Télécharger le fichier de secours',
     debriefValidEffort: 'Effort valide (RTE ≥ 90 %)',
     debriefFluentSub: (n: number, total: number) => `Fluide : ${n}/${total}`,
     debriefSrtLabel: 'Vitesse-Précision (SRT)',

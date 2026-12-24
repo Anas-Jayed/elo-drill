@@ -1,0 +1,1053 @@
+/**
+ * Idea #7 — Backup/restore + storage schema v2 tests (Opus 5.6 ruling 2026-12-24).
+ * Covers both ruling test lists:
+ *  - v2 round-trip of all 7 keys incl. explicit-null removal,
+ *  - v1/bare legacy parity (progress synced against CURRENT pool, dual write,
+ *    mistakes MERGE seeded from PRE-SYNC answerHistory, everything else untouched),
+ *  - version routing: v3/future + malformed versions refused; only an ABSENT
+ *    version is bare; the string "2" is refused,
+ *  - dangling activeDeckId → null at restore time,
+ *  - quota failure at EVERY write position with exact raw-string rollback,
+ *  - flag lifecycle: set on restore, NEVER cleared on success, cleared after
+ *    successful rollback, KEPT after failed rollback (rescue snapshot returned),
+ *  - every saver/remover is a no-op while the flag is set (no autosave between
+ *    restore and reload),
+ *  - corrupt decks/mistakes/progress captured BEFORE startup overwrites them
+ *    (add-only across StrictMode runs),
+ *  - marker `elo_drill_schema_version` stamped when absent, never lowered,
+ *  - `elo_drill_lang_v1` excluded from backups and untouched by restores.
+ * localStorage is exercised through a stubbed window (no jsdom in this repo).
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  BACKUP_SCHEMA_VERSION,
+  SCHEMA_MARKER_KEY,
+  buildBackup,
+  buildRescueFile,
+  buildRollbackRescueFile,
+  captureCorruptStorage,
+  getCorruptStorageEvidence,
+  importBackup,
+  parseBackup,
+  readDeckProgressMap,
+  restoreSnapshot,
+  stampSchemaVersion,
+  type RestoreEntry,
+  type RestoreStorage,
+} from '../src/engine/backup';
+import {
+  DATA_STORAGE_KEYS,
+  clearPersistedPool,
+  clearPersistedProgress,
+  deleteDeckProgress,
+  isRestoreBlocked,
+  loadMistakes,
+  loadPersistedPool,
+  migrateUserProgress,
+  saveActiveDeckId,
+  saveDeckProgress,
+  saveMistakes,
+  savePersistedPool,
+  savePersistedProgress,
+  saveSavedDecks,
+  saveSubjectCategories,
+  setRestoreBlocked,
+} from '../src/engine/storage';
+import { syncProgressWithPool } from '../src/engine/adaptiveEngine';
+import {
+  buildSeedStore,
+  mergeStores,
+  questionKey,
+  validateMistakeStore,
+  type MistakeStore,
+} from '../src/engine/mistakeNotebook';
+import type { AnswerHistoryEntry, PoolQuestion, UserProgress } from '../src/types/quiz';
+
+// --- Fixtures & helpers ---
+
+const LANG_KEY = 'elo_drill_lang_v1';
+
+function mistakeEntry(qk: string, overrides: Record<string, unknown> = {}) {
+  return {
+    questionKey: qk,
+    topic: 'Topic',
+    label: 'Label',
+    lastWrongOptions: ['wrong'],
+    missCount: 1,
+    lastMissedAtMs: 1000,
+    ...overrides,
+  };
+}
+
+function validStore(entries: unknown[]): MistakeStore {
+  return validateMistakeStore({ version: 1, entries })!;
+}
+
+/** A canonical PoolQuestion that passes isValidBackupQuestion (and the import validator). */
+function validQuestion(overrides: Record<string, unknown> = {}): PoolQuestion {
+  return {
+    id: 'q-1',
+    conceptId: 'c-1',
+    topic: 'Algorithms',
+    elo: 1000,
+    isMultiSelect: false,
+    question: 'What is 2+2?',
+    codeSnippet: null,
+    options: ['3', '4', '5', '6'],
+    correctIndices: [1],
+    explanation: 'Basic arithmetic.',
+    ...(overrides as Partial<PoolQuestion>),
+  };
+}
+
+interface FakeOpts {
+  initial?: Record<string, string>;
+  /** Throw (quota-style) on the n-th mutation, n counting attempts 1-based. */
+  failIf?: (mutationIndex: number) => boolean;
+}
+
+function createFakeStorage(opts: FakeOpts = {}) {
+  const mem = new Map<string, string>(Object.entries(opts.initial ?? {}));
+  let mutations = 0;
+  const storage: RestoreStorage = {
+    getItem: (k: string) => (mem.has(k) ? (mem.get(k) as string) : null),
+    setItem: (k: string, v: string) => {
+      mutations += 1;
+      if (opts.failIf?.(mutations)) throw new Error('QuotaExceededError');
+      mem.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mutations += 1;
+      if (opts.failIf?.(mutations)) throw new Error('QuotaExceededError');
+      mem.delete(k);
+    },
+  };
+  return { storage, mem };
+}
+
+function withFakeWindow<T>(storage: RestoreStorage, fn: () => T): T {
+  const g = globalThis as { window?: unknown };
+  const prev = g.window;
+  g.window = { localStorage: storage };
+  try {
+    return fn();
+  } finally {
+    if (prev === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      g.window = prev;
+    }
+  }
+}
+
+/** A full valid handcrafted v2 file (all 7 keys present, none null). */
+function fullV2File(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    app: 'elo-drill',
+    version: 2,
+    exportedAt: '2026-07-01T00:00:00.000Z',
+    pool: { questions: [validQuestion()], sources: [] },
+    progress: { topicStats: {} },
+    savedDecks: [{ id: 'A', name: 'Deck A', savedAt: 1, questions: [validQuestion()] }],
+    deckProgress: { A: { topicStats: {} } },
+    activeDeckId: 'A',
+    subjectCategories: ['C'],
+    mistakes: { version: 1, entries: [] },
+    ...overrides,
+  });
+}
+
+/** Pre-populated storage with unique sentinels for every key. */
+function sentinelStorage(): Record<string, string> {
+  return {
+    [DATA_STORAGE_KEYS.pool]: 'OLD-POOL',
+    [DATA_STORAGE_KEYS.progress]: 'OLD-PROG',
+    [DATA_STORAGE_KEYS.savedDecks]: 'OLD-DECKS',
+    [DATA_STORAGE_KEYS.deckProgress]: 'OLD-MAP',
+    [DATA_STORAGE_KEYS.activeDeckId]: 'OLD-A',
+    [DATA_STORAGE_KEYS.subjectCategories]: 'OLD-CATS',
+    [DATA_STORAGE_KEYS.mistakes]: 'OLD-MIST',
+    [SCHEMA_MARKER_KEY]: '2',
+    [LANG_KEY]: 'fr',
+  };
+}
+
+const histEntry = {
+  questionText: 'What is 2+2?',
+  options: ['3', '4', '5', '6'],
+  selectedIndices: [0],
+  correctIndices: [1],
+  isCorrect: false,
+  timestamp: 1000,
+  questionId: 'q1',
+  conceptId: 'c1',
+  topic: 'Algorithms',
+} as unknown as AnswerHistoryEntry;
+
+// --- 1. Schema constants (ruling 3) ---
+
+test('schema constants: payload version 2, marker key elo_drill_schema_version', () => {
+  assert.equal(BACKUP_SCHEMA_VERSION, 2);
+  assert.equal(SCHEMA_MARKER_KEY, 'elo_drill_schema_version');
+});
+
+// --- 2. Version routing & refusals ---
+
+test('parseBackup: refuses malformed JSON, non-objects, and non-progress bare files', () => {
+  assert.deepEqual(parseBackup('not json{'), { kind: 'reject', reason: 'invalid_json' });
+  assert.deepEqual(parseBackup('[1,2,3]'), { kind: 'reject', reason: 'not_object' });
+  // No version + no topicStats anywhere → not a progress file.
+  assert.deepEqual(parseBackup('{"foo":1}'), { kind: 'reject', reason: 'not_progress' });
+});
+
+test('parseBackup: only an ABSENT version is bare; "2"/null/1.5/0 are malformed; 3 is future', () => {
+  const bare = parseBackup(JSON.stringify({ topicStats: {} }));
+  assert.equal(bare.kind, 'bare');
+  // Wrapped bare form also accepted.
+  const wrapped = parseBackup(JSON.stringify({ progress: { topicStats: {} } }));
+  assert.equal(wrapped.kind, 'bare');
+  // The ruling explicitly refuses the STRING "2".
+  assert.deepEqual(
+    parseBackup(JSON.stringify({ version: '2', topicStats: {} })),
+    { kind: 'reject', reason: 'malformed_version' }
+  );
+  assert.equal(parseBackup(JSON.stringify({ version: null })).kind, 'reject');
+  assert.equal(parseBackup(JSON.stringify({ version: 1.5 })).kind, 'reject');
+  assert.equal(parseBackup(JSON.stringify({ version: 0 })).kind, 'reject');
+  assert.deepEqual(parseBackup(JSON.stringify({ version: 3 })), {
+    kind: 'reject',
+    reason: 'future_version',
+  });
+});
+
+test('parseBackup: v2 requires every key present; invalid payloads refused', () => {
+  // Missing one key → refused (explicit null is fine; ABSENT is not).
+  const missing = JSON.parse(fullV2File()) as Record<string, unknown>;
+  delete missing.mistakes;
+  assert.deepEqual(parseBackup(JSON.stringify(missing)), {
+    kind: 'reject',
+    reason: 'missing_keys',
+  });
+  assert.deepEqual(parseBackup(fullV2File({ pool: 'nope' })), {
+    kind: 'reject',
+    reason: 'invalid_payload',
+  });
+  assert.deepEqual(parseBackup(fullV2File({ savedDecks: {} })), {
+    kind: 'reject',
+    reason: 'invalid_payload',
+  });
+  assert.deepEqual(parseBackup(fullV2File({ mistakes: { entries: 5 } })), {
+    kind: 'reject',
+    reason: 'invalid_payload',
+  });
+});
+
+test('parseBackup: a valid v2 file parses with its payload intact', () => {
+  const parsed = parseBackup(fullV2File());
+  assert.equal(parsed.kind, 'v2');
+  if (parsed.kind !== 'v2') return;
+  assert.equal(parsed.backup.version, 2);
+  assert.equal(parsed.backup.app, 'elo-drill');
+  assert.equal(parsed.backup.exportedAt, '2026-07-01T00:00:00.000Z');
+  assert.deepEqual(parsed.backup.pool, { questions: [validQuestion()], sources: [] });
+  assert.equal(parsed.backup.activeDeckId, 'A');
+});
+
+test('parseBackup: strict payload validation (reviewer 2026-12-24 must-fix)', () => {
+  const reject = { kind: 'reject', reason: 'invalid_payload' } as const;
+  // progress: {} — the reviewer's exact case: it used to pass validation
+  // while the loader discards it (no topicStats): success + lost progress.
+  assert.deepEqual(parseBackup(fullV2File({ progress: {} })), reject);
+  assert.deepEqual(parseBackup(fullV2File({ progress: { totalAnswered: 5 } })), reject);
+  // Decks the deck loader would drop after reload → refuse the file.
+  assert.deepEqual(
+    parseBackup(fullV2File({ savedDecks: [{ id: 'A', name: 'A', savedAt: 1 }] })),
+    reject
+  );
+  assert.deepEqual(
+    parseBackup(fullV2File({ savedDecks: [{ id: 'A', name: 'A', savedAt: 1, questions: [] }] })),
+    reject
+  );
+  // Malformed questions → refuse (a malformed question crashes startup).
+  assert.deepEqual(
+    parseBackup(
+      fullV2File({ pool: { questions: [validQuestion({ options: ['a', 'b', 'c'] })], sources: [] } })
+    ),
+    reject
+  );
+  assert.deepEqual(
+    parseBackup(
+      fullV2File({ pool: { questions: [validQuestion({ correctIndices: [] })], sources: [] } })
+    ),
+    reject
+  );
+  assert.deepEqual(
+    parseBackup(
+      fullV2File({
+        pool: { questions: [validQuestion({ correctIndices: [0, 1, 2, 3] })], sources: [] },
+      })
+    ),
+    reject
+  );
+  assert.deepEqual(
+    parseBackup(fullV2File({ pool: { questions: [validQuestion({ elo: 9999 })], sources: [] } })),
+    reject
+  );
+  assert.deepEqual(
+    parseBackup(fullV2File({ pool: { questions: [{ id: 'q', question: 'x' }], sources: [] } })),
+    reject
+  );
+  // Deck-progress entry without topicStats → refuse (loadDeckProgress drops it).
+  assert.deepEqual(parseBackup(fullV2File({ deckProgress: { A: { totalAnswered: 2 } } })), reject);
+  // Canonical questions/decks still parse (round-trip sanity).
+  assert.equal(parseBackup(fullV2File()).kind, 'v2');
+});
+
+// --- 3. buildBackup: snapshot composition ---
+
+test('buildBackup: overlays the active deck progress, normalizes dangling ids, excludes lang', () => {
+  const progressIn = { topicStats: {}, totalAnswered: 7 } as unknown as UserProgress;
+  const oldA = {
+    topicStats: { Old: { elo: 1200, answered: 0, correct: 0, lastAskedAt: 0 } },
+  } as unknown as UserProgress;
+  const storeIn = validStore([mistakeEntry('k-1')]);
+  const base = {
+    pool: { questions: [], sources: [] },
+    progress: progressIn,
+    savedDecks: [
+      { id: 'A', name: 'Deck A', savedAt: 100, questions: [validQuestion()] },
+      { id: 'B', name: 'Deck B', savedAt: 200, questions: [validQuestion({ id: 'q-2' })] },
+    ],
+    activeDeckId: 'A' as string | null,
+    subjectCategories: ['Cat X'],
+    mistakes: storeIn,
+    deckProgress: { A: oldA, B: oldA } as Record<string, UserProgress>,
+  };
+
+  const b = buildBackup(base, '2026-06-01T00:00:00.000Z');
+  assert.equal(b.version, 2);
+  assert.equal(b.app, 'elo-drill');
+  assert.equal(b.exportedAt, '2026-06-01T00:00:00.000Z');
+  // Active deck's CURRENT in-memory progress wins over the stored map entry.
+  assert.deepEqual(b.deckProgress, { A: progressIn, B: oldA });
+  // Dangling active deck → null.
+  const dangling = buildBackup({ ...base, activeDeckId: 'ZZ', deckProgress: null }, 'x');
+  assert.equal(dangling.activeDeckId, null);
+  assert.equal(dangling.deckProgress, null);
+  // Map exists via the active deck alone.
+  const viaActive = buildBackup({ ...base, activeDeckId: 'A', deckProgress: null }, 'x');
+  assert.deepEqual(viaActive.deckProgress, { A: progressIn });
+  // The lang key never appears anywhere in the payload.
+  assert.equal(JSON.stringify(b).includes(LANG_KEY), false);
+  assert.equal(
+    Object.values(DATA_STORAGE_KEYS).some((k) => (k as string) === LANG_KEY),
+    false
+  );
+});
+
+test('readDeckProgressMap: raw read, null when absent/corrupt/non-object', () => {
+  const ok = createFakeStorage({
+    initial: { [DATA_STORAGE_KEYS.deckProgress]: '{"A":{"topicStats":{}}}' },
+  });
+  assert.deepEqual(readDeckProgressMap(ok.storage), { A: { topicStats: {} } });
+  const corrupt = createFakeStorage({ initial: { [DATA_STORAGE_KEYS.deckProgress]: '{broken' } });
+  assert.equal(readDeckProgressMap(corrupt.storage), null);
+  const nonObject = createFakeStorage({ initial: { [DATA_STORAGE_KEYS.deckProgress]: '"str"' } });
+  assert.equal(readDeckProgressMap(nonObject.storage), null);
+  const absent = createFakeStorage({});
+  assert.equal(readDeckProgressMap(absent.storage), null);
+});
+
+// --- 4. v2 restore ---
+
+test('buildBackup filters what restore would refuse: bad decks/questions/map entries', () => {
+  const goodQ = validQuestion();
+  const progressIn = { topicStats: {}, totalAnswered: 3 } as unknown as UserProgress;
+  const b = buildBackup({
+    pool: { questions: [goodQ, { id: 'bad' } as unknown as PoolQuestion], sources: [] },
+    progress: progressIn,
+    savedDecks: [
+      { id: 'A', name: 'Deck A', savedAt: 1, questions: [goodQ] },
+      { id: 'B', name: 'Deck B', savedAt: 2, questions: [] }, // the loader would drop it
+      {
+        id: 'C',
+        name: 'Deck C',
+        savedAt: 3,
+        questions: [{ nope: true } as unknown as PoolQuestion],
+      },
+    ],
+    activeDeckId: 'B', // filtered out → dangling → null
+    subjectCategories: [],
+    mistakes: validStore([]),
+    deckProgress: {
+      A: { topicStats: {} } as unknown as UserProgress,
+      C: { broken: true } as unknown as UserProgress, // no topicStats → filtered
+    },
+  });
+  assert.deepEqual(b.pool?.questions, [goodQ]);
+  assert.deepEqual(b.savedDecks?.map((d) => d.id), ['A']);
+  assert.equal(b.activeDeckId, null);
+  assert.deepEqual(Object.keys(b.deckProgress ?? {}).sort(), ['A']);
+  // THE INVARIANT: the exported file passes restore validation — the app
+  // never exports a file it would refuse to restore.
+  assert.equal(parseBackup(JSON.stringify(b)).kind, 'v2');
+});
+
+test('importBackup v2: round-trip writes all 7 keys, reloads once, marker+lang untouched', () => {
+  const progressIn = { topicStats: {}, totalAnswered: 7 } as unknown as UserProgress;
+  const oldA = {
+    topicStats: { Old: { elo: 1200, answered: 0, correct: 0, lastAskedAt: 0 } },
+  } as unknown as UserProgress;
+  const storeIn = validStore([mistakeEntry('k-1')]);
+  const decks = [
+    { id: 'A', name: 'Deck A', savedAt: 100, questions: [validQuestion()] },
+    { id: 'B', name: 'Deck B', savedAt: 200, questions: [validQuestion({ id: 'q-2' })] },
+  ];
+  const poolIn = { questions: [validQuestion({ id: 'q-rt' })], sources: [] };
+  const backup = buildBackup(
+    {
+      pool: poolIn,
+      progress: progressIn,
+      savedDecks: decks,
+      activeDeckId: 'A',
+      subjectCategories: ['Cat X'],
+      mistakes: storeIn,
+      deckProgress: { A: oldA, B: oldA },
+    },
+    '2026-06-01T00:00:00.000Z'
+  );
+
+  const initial = sentinelStorage();
+  const fake = createFakeStorage({ initial });
+  let reloadCalls = 0;
+  const outcome = importBackup({
+    rawJson: JSON.stringify(backup),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {
+      reloadCalls += 1;
+    },
+  });
+
+  assert.equal(outcome.kind, 'restored');
+  assert.equal(reloadCalls, 1);
+  // Every one of the 7 keys written from the file (progress migrated).
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.pool)!), poolIn);
+  assert.deepEqual(
+    JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.progress)!),
+    migrateUserProgress(progressIn)
+  );
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.savedDecks)!), decks);
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.deckProgress)!), {
+    A: progressIn,
+    B: oldA,
+  });
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.activeDeckId), 'A');
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.subjectCategories)!), ['Cat X']);
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.mistakes)!), storeIn);
+  // Marker + lang are NOT part of the backup and stay untouched.
+  assert.equal(fake.mem.get(SCHEMA_MARKER_KEY), '2');
+  assert.equal(fake.mem.get(LANG_KEY), 'fr');
+  // Ruling 1: the flag is NEVER cleared on success (page reloads instead).
+  assert.equal(isRestoreBlocked(), true);
+  setRestoreBlocked(false);
+});
+
+test('importBackup v2: explicit nulls REMOVE their keys (full replacement)', () => {
+  const initial = sentinelStorage();
+  const fake = createFakeStorage({ initial });
+  const outcome = importBackup({
+    rawJson: fullV2File({
+      progress: null,
+      savedDecks: null,
+      deckProgress: null,
+      activeDeckId: null,
+      subjectCategories: null,
+      mistakes: null,
+    }),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcome.kind, 'restored');
+  // Pool present → written; the six nulls → keys removed.
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.pool)!), {
+    questions: [validQuestion()],
+    sources: [],
+  });
+  for (const key of [
+    DATA_STORAGE_KEYS.progress,
+    DATA_STORAGE_KEYS.savedDecks,
+    DATA_STORAGE_KEYS.deckProgress,
+    DATA_STORAGE_KEYS.activeDeckId,
+    DATA_STORAGE_KEYS.subjectCategories,
+    DATA_STORAGE_KEYS.mistakes,
+  ]) {
+    assert.equal(fake.mem.has(key), false, `expected ${key} removed`);
+  }
+  setRestoreBlocked(false);
+});
+
+test('importBackup v2: dangling activeDeckId resolves to null (key removed)', () => {
+  const fake = createFakeStorage({ initial: sentinelStorage() });
+  const outcome = importBackup({
+    rawJson: fullV2File({
+      activeDeckId: 'ZZ',
+      savedDecks: [{ id: 'A', name: 'A', savedAt: 1, questions: [validQuestion()] }],
+    }),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcome.kind, 'restored');
+  assert.equal(fake.mem.has(DATA_STORAGE_KEYS.activeDeckId), false);
+  setRestoreBlocked(false);
+});
+
+// --- 5. v1 / bare legacy parity ---
+
+test('importBackup v1: progress synced vs CURRENT pool, deck map overlaid, mistakes merged, rest untouched', () => {
+  const v1Progress = {
+    topicStats: { Algorithms: { elo: 1300, answered: 4, correct: 2, lastAskedAt: 5 } },
+    answerHistory: [histEntry],
+  };
+  const existing = validStore([mistakeEntry('k-existing')]);
+  const origB = { topicStats: { B: { elo: 1100, answered: 1, correct: 1, lastAskedAt: 1 } } };
+  const initial: Record<string, string> = {
+    [DATA_STORAGE_KEYS.pool]: 'KEEP-POOL',
+    [DATA_STORAGE_KEYS.progress]: 'OLD-PROG',
+    [DATA_STORAGE_KEYS.savedDecks]: 'KEEP-DECKS',
+    [DATA_STORAGE_KEYS.deckProgress]: JSON.stringify({ A: { topicStats: {} }, B: origB }),
+    [DATA_STORAGE_KEYS.activeDeckId]: 'A',
+    [DATA_STORAGE_KEYS.subjectCategories]: 'KEEP-CATS',
+    [DATA_STORAGE_KEYS.mistakes]: JSON.stringify(existing),
+    [SCHEMA_MARKER_KEY]: '2',
+    [LANG_KEY]: 'fr',
+  };
+  const fake = createFakeStorage({ initial });
+  let reloadCalls = 0;
+  const outcome = importBackup({
+    rawJson: JSON.stringify({
+      app: 'elo-drill',
+      version: 1,
+      exportedAt: '2026-01-02T03:04:05.000Z',
+      progress: v1Progress,
+      mistakes: { version: 1, entries: [mistakeEntry('k-imported', { lastMissedAtMs: 2000 })] },
+    }),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {
+      reloadCalls += 1;
+    },
+  });
+  assert.equal(outcome.kind, 'restored');
+  assert.equal(reloadCalls, 1);
+
+  // Legacy parity: synced against the CURRENT (empty) pool — topicStats pruned.
+  const expectedSynced = syncProgressWithPool(migrateUserProgress(v1Progress), []);
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.progress)!), expectedSynced);
+  // Fixture sanity: sync actually pruned (otherwise the assertion above is vacuous).
+  const unsynced = migrateUserProgress(v1Progress);
+  assert.ok(Object.keys(unsynced.topicStats).length > 0);
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.progress)!).topicStats, {});
+
+  // Dual write: the active deck's map entry replaced, other entries untouched.
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.deckProgress)!), {
+    A: expectedSynced,
+    B: origB,
+  });
+
+  // Notebook MERGE (never replace): both entries present.
+  const mergedKeys = JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.mistakes)!)
+    .entries.map((e: { questionKey: string }) => e.questionKey)
+    .sort();
+  assert.deepEqual(mergedKeys, ['k-existing', 'k-imported']);
+
+  // Everything else untouched.
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.pool), 'KEEP-POOL');
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.savedDecks), 'KEEP-DECKS');
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.subjectCategories), 'KEEP-CATS');
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.activeDeckId), 'A');
+  assert.equal(fake.mem.get(SCHEMA_MARKER_KEY), '2');
+  assert.equal(fake.mem.get(LANG_KEY), 'fr');
+  setRestoreBlocked(false);
+});
+
+test('importBackup v1 without mistakes: seeds from PRE-SYNC answerHistory, then merges', () => {
+  const v1Progress = {
+    topicStats: {},
+    answerHistory: [histEntry],
+  };
+  const existing = validStore([mistakeEntry('k-existing')]);
+  const fake = createFakeStorage({
+    initial: {
+      [DATA_STORAGE_KEYS.mistakes]: JSON.stringify(existing),
+      [DATA_STORAGE_KEYS.activeDeckId]: '',
+      [SCHEMA_MARKER_KEY]: '2',
+    },
+  });
+  const outcome = importBackup({
+    rawJson: JSON.stringify({ version: 1, progress: v1Progress }),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcome.kind, 'restored');
+  // The seed entry comes from the PRE-SYNC history (post-sync it would be
+  // pruned to [] by the empty pool, and the seed would be empty).
+  const seedKey = questionKey('What is 2+2?', ['3', '4', '5', '6'], undefined);
+  const keys = JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.mistakes)!)
+    .entries.map((e: { questionKey: string }) => e.questionKey)
+    .sort();
+  assert.deepEqual(keys, [seedKey, 'k-existing'].sort());
+  // Cross-check against the module's own seed+merge for the same inputs.
+  const migrated = migrateUserProgress(v1Progress);
+  const expected = mergeStores(existing, buildSeedStore([migrated.answerHistory]));
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.mistakes)!), expected);
+  setRestoreBlocked(false);
+});
+
+test('importBackup bare progress: same write path as v1 (progress replaced, rest untouched)', () => {
+  const existing = validStore([mistakeEntry('k-existing')]);
+  const origB = { topicStats: { B: { elo: 1100, answered: 1, correct: 1, lastAskedAt: 1 } } };
+  const fake = createFakeStorage({
+    initial: {
+      [DATA_STORAGE_KEYS.pool]: 'KEEP-POOL',
+      [DATA_STORAGE_KEYS.progress]: 'OLD-PROG',
+      [DATA_STORAGE_KEYS.deckProgress]: JSON.stringify({ A: { topicStats: {} }, B: origB }),
+      [DATA_STORAGE_KEYS.activeDeckId]: 'A',
+      [DATA_STORAGE_KEYS.mistakes]: JSON.stringify(existing),
+      [SCHEMA_MARKER_KEY]: '2',
+    },
+  });
+  let reloadCalls = 0;
+  const outcome = importBackup({
+    rawJson: JSON.stringify({
+      topicStats: { T: { elo: 1200, answered: 1, correct: 1, lastAskedAt: 2 } },
+    }),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {
+      reloadCalls += 1;
+    },
+  });
+  assert.equal(outcome.kind, 'restored');
+  assert.equal(reloadCalls, 1);
+  const written = JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.progress)!);
+  assert.deepEqual(written.topicStats, {}); // synced vs empty pool
+  // No mistakes field → seed from (empty) migrated history → merge keeps existing.
+  assert.deepEqual(
+    JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.mistakes)!).entries.map(
+      (e: { questionKey: string }) => e.questionKey
+    ),
+    ['k-existing']
+  );
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.pool), 'KEEP-POOL');
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.activeDeckId), 'A');
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.deckProgress)!), {
+    A: written,
+    B: origB,
+  });
+  setRestoreBlocked(false);
+});
+
+// --- 6. Quota failures at every write position (ruling 5) ---
+
+test('snapshot read failure aborts BEFORE any write; flag never set; no reload', () => {
+  const initial = sentinelStorage();
+  const fake = createFakeStorage({ initial });
+  let gets = 0;
+  let writes = 0;
+  const storage: RestoreStorage = {
+    getItem: (k) => {
+      gets += 1;
+      if (gets === 3) throw new Error('read denied'); // fails mid-snapshot
+      return fake.storage.getItem(k);
+    },
+    setItem: (k, v) => {
+      writes += 1;
+      fake.storage.setItem(k, v);
+    },
+    removeItem: (k) => {
+      writes += 1;
+      fake.storage.removeItem(k);
+    },
+  };
+  let reloadCalls = 0;
+  const outcome = importBackup({
+    rawJson: fullV2File(),
+    storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {
+      reloadCalls += 1;
+    },
+  });
+  assert.equal(outcome.kind, 'aborted');
+  assert.equal(writes, 0);
+  assert.equal(reloadCalls, 0);
+  // The flag was NEVER set: aborting happens before setRestoreBlocked(true).
+  assert.equal(isRestoreBlocked(), false);
+  // Storage is byte-identical to the initial state.
+  assert.deepEqual(Object.fromEntries(fake.mem), initial);
+});
+
+test('schema marker is ALWAYS the last write, never size-sorted; null marker never written', () => {
+  const initial = sentinelStorage();
+  // Huge pre-existing marker: a naive size sort would place it FIRST
+  // (most negative delta). The ruling requires it LAST.
+  initial[SCHEMA_MARKER_KEY] = 'X'.repeat(1000);
+  const fake = createFakeStorage({ initial });
+  const log: Array<{ op: 'set' | 'remove'; key: string }> = [];
+  const recording: RestoreStorage = {
+    getItem: (k) => fake.storage.getItem(k),
+    setItem: (k, v) => {
+      log.push({ op: 'set', key: k });
+      fake.storage.setItem(k, v);
+    },
+    removeItem: (k) => {
+      log.push({ op: 'remove', key: k });
+      fake.storage.removeItem(k);
+    },
+  };
+  const entries: RestoreEntry[] = [
+    { key: DATA_STORAGE_KEYS.pool, value: JSON.stringify({ questions: [], sources: [] }) },
+    { key: DATA_STORAGE_KEYS.progress, value: '{"topicStats":{}}' },
+    { key: DATA_STORAGE_KEYS.savedDecks, value: '[]' },
+    { key: DATA_STORAGE_KEYS.deckProgress, value: '{}' },
+    { key: DATA_STORAGE_KEYS.subjectCategories, value: '[]' },
+    { key: DATA_STORAGE_KEYS.mistakes, value: '{"version":1,"entries":[]}' },
+    { key: DATA_STORAGE_KEYS.activeDeckId, value: 'A' },
+    { key: SCHEMA_MARKER_KEY, value: '2' },
+  ];
+  const outcome = restoreSnapshot(recording, entries, { reload: () => {} });
+  assert.equal(outcome.ok, true);
+  // 1 remove (activeDeckId) + 6 data writes + 1 activeDeckId write + marker.
+  assert.equal(log.length, 9);
+  assert.equal(log[log.length - 1].key, SCHEMA_MARKER_KEY);
+  assert.equal(log[log.length - 1].op, 'set');
+  assert.equal(fake.mem.get(SCHEMA_MARKER_KEY), '2');
+  setRestoreBlocked(false);
+
+  // A null marker (remove) is deliberately NEVER written by a restore.
+  const fake2 = createFakeStorage({ initial: sentinelStorage() });
+  const log2: Array<{ op: 'set' | 'remove'; key: string }> = [];
+  const recording2: RestoreStorage = {
+    getItem: (k) => fake2.storage.getItem(k),
+    setItem: (k, v) => {
+      log2.push({ op: 'set', key: k });
+      fake2.storage.setItem(k, v);
+    },
+    removeItem: (k) => {
+      log2.push({ op: 'remove', key: k });
+      fake2.storage.removeItem(k);
+    },
+  };
+  const outcome2 = restoreSnapshot(
+    recording2,
+    [
+      { key: DATA_STORAGE_KEYS.pool, value: '{"questions":[],"sources":[]}' },
+      { key: SCHEMA_MARKER_KEY, value: null },
+    ],
+    { reload: () => {} }
+  );
+  assert.equal(outcome2.ok, true);
+  assert.equal(
+    log2.some((m) => m.key === SCHEMA_MARKER_KEY),
+    false
+  );
+  setRestoreBlocked(false);
+});
+
+test('readDeckProgressMap: getItem errors PROPAGATE (export must abort, not null out a valid map)', () => {
+  const throwing: RestoreStorage = {
+    getItem: () => {
+      throw new Error('read denied');
+    },
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  assert.throws(() => readDeckProgressMap(throwing), /read denied/);
+});
+
+test('quota failure at EVERY write position rolls back to the exact raw strings', () => {
+  const initial = sentinelStorage();
+  const raw = fullV2File();
+  // Plan = 8 mutations: remove activeDeckId, 6 others (size-ordered), write activeDeckId.
+  for (let p = 1; p <= 8; p += 1) {
+    const fake = createFakeStorage({ initial, failIf: (n) => n === p });
+    let reloadCalls = 0;
+    const outcome = importBackup({
+      rawJson: raw,
+      storage: fake.storage,
+      currentPool: [],
+      currentMistakes: null,
+      reload: () => {
+        reloadCalls += 1;
+      },
+    });
+    assert.equal(outcome.kind, 'rolled_back', `position ${p}`);
+    if (outcome.kind === 'rolled_back') {
+      assert.equal(typeof outcome.error, 'string');
+    }
+    // Exact raw-string restoration of every snapshotted key.
+    assert.deepEqual(Object.fromEntries(fake.mem), initial, `position ${p}`);
+    // Ruling: successful rollback CLEARS the flag; no reload on failure.
+    assert.equal(isRestoreBlocked(), false, `position ${p}`);
+    assert.equal(reloadCalls, 0, `position ${p}`);
+  }
+});
+
+test('rollback read failure on an originally-absent key leads to the rescue path (flag kept)', () => {
+  const initial = sentinelStorage();
+  delete initial[DATA_STORAGE_KEYS.activeDeckId]; // originally absent → snapshot null
+  const mem = new Map<string, string>(Object.entries(initial));
+  const activeKey = DATA_STORAGE_KEYS.activeDeckId;
+  let writes = 0;
+  let phase: 'write' | 'rollback' = 'write';
+  const storage: RestoreStorage = {
+    getItem: (k) => {
+      // During rollback, reads of the absent key throw. Before the fix,
+      // safeGetItem swallowed it: null === null → the step was skipped and
+      // the rollback "succeeded" while new data stayed behind.
+      if (phase === 'rollback' && k === activeKey) throw new Error('read denied mid-rollback');
+      return mem.has(k) ? (mem.get(k) as string) : null;
+    },
+    setItem: (k, v) => {
+      writes += 1;
+      if (writes === 3) {
+        phase = 'rollback';
+        throw new Error('QuotaExceededError');
+      }
+      mem.set(k, v);
+    },
+    removeItem: (k) => {
+      writes += 1;
+      if (writes === 3) {
+        phase = 'rollback';
+        throw new Error('QuotaExceededError');
+      }
+      mem.delete(k);
+    },
+  };
+  let reloadCalls = 0;
+  const outcome = importBackup({
+    rawJson: fullV2File(),
+    storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {
+      reloadCalls += 1;
+    },
+  });
+  assert.equal(outcome.kind, 'rollback_failed');
+  assert.equal(isRestoreBlocked(), true); // flag kept: mixed state, no autosave
+  assert.equal(reloadCalls, 0);
+  if (outcome.kind === 'rollback_failed') {
+    // Rescue = pre-restore raws: 6 present data keys + marker, and the
+    // originally-absent activeDeckId captured as null.
+    const { [LANG_KEY]: _lang, ...rest } = initial;
+    assert.deepEqual(outcome.rescue, { ...rest, [activeKey]: null });
+  }
+  setRestoreBlocked(false);
+});
+
+test('failed rollback returns the pre-restore rescue snapshot and KEEPS the flag set', () => {
+  const initial = sentinelStorage();
+  // Mutation 1 (remove activeDeckId) succeeds; mutation 2 (a data write) throws;
+  // the rollback's own first mutation (3) throws too.
+  const fake = createFakeStorage({ initial, failIf: (n) => n === 2 || n === 3 });
+  let reloadCalls = 0;
+  const outcome = importBackup({
+    rawJson: fullV2File(),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {
+      reloadCalls += 1;
+    },
+  });
+  assert.equal(outcome.kind, 'rollback_failed');
+  if (outcome.kind === 'rollback_failed') {
+    // Rescue snapshot = every snapshotted key at its PRE-restore raw value
+    // (7 data keys + marker; lang is not a data key and never snapshotted).
+    const { [LANG_KEY]: _lang, ...expectedRescue } = initial;
+    assert.deepEqual(outcome.rescue, expectedRescue);
+  }
+  assert.equal(isRestoreBlocked(), true);
+  assert.equal(reloadCalls, 0);
+  setRestoreBlocked(false);
+});
+
+// --- 7. Restore flag lifecycle (rulings 1 + 2) ---
+
+test('successful restore keeps the flag set; autosaves are no-ops until reload', () => {
+  const fake = createFakeStorage({ initial: sentinelStorage() });
+  const outcome = importBackup({
+    rawJson: fullV2File(),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcome.kind, 'restored');
+  assert.equal(isRestoreBlocked(), true);
+
+  const restoredProgressRaw = fake.mem.get(DATA_STORAGE_KEYS.progress)!;
+  const restoredMistakesRaw = fake.mem.get(DATA_STORAGE_KEYS.mistakes)!;
+  withFakeWindow(fake.storage, () => {
+    // Every saver/remover React effects call during the pre-reload window.
+    assert.deepEqual(savePersistedProgress({ topicStats: { X: {} } } as unknown as UserProgress), {
+      ok: false,
+    });
+    assert.equal(saveMistakes(validStore([mistakeEntry('k-late')])), false);
+    assert.deepEqual(saveSavedDecks([{ id: 'Z', name: 'Z', savedAt: 1, questions: [] }]), {
+      ok: false,
+    });
+    saveActiveDeckId('ZZ');
+    assert.deepEqual(saveDeckProgress('A', { topicStats: {} } as unknown as UserProgress), {
+      ok: false,
+    });
+    saveSubjectCategories(['NEW']);
+    assert.deepEqual(savePersistedPool({ questions: [], sources: [] }), { ok: false });
+    clearPersistedPool();
+    clearPersistedProgress();
+    deleteDeckProgress('A');
+  });
+  // Nothing was overwritten: restored raw strings still in place.
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.progress), restoredProgressRaw);
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.mistakes), restoredMistakesRaw);
+  assert.equal(fake.mem.get(DATA_STORAGE_KEYS.activeDeckId), 'A');
+  assert.deepEqual(JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.subjectCategories)!), ['C']);
+  setRestoreBlocked(false);
+});
+
+test('every saver/remover is a no-op while the flag is set (and works again after)', () => {
+  const fake = createFakeStorage({});
+  withFakeWindow(fake.storage, () => {
+    setRestoreBlocked(true);
+    assert.deepEqual(savePersistedPool({ questions: [], sources: [] }), { ok: false });
+    assert.deepEqual(savePersistedProgress({ topicStats: {} } as unknown as UserProgress), {
+      ok: false,
+    });
+    assert.deepEqual(saveSavedDecks([]), { ok: false });
+    saveActiveDeckId('A');
+    assert.deepEqual(saveDeckProgress('A', { topicStats: {} } as unknown as UserProgress), {
+      ok: false,
+    });
+    saveSubjectCategories(['x']);
+    assert.equal(saveMistakes(validStore([])), false);
+    clearPersistedPool();
+    clearPersistedProgress();
+    deleteDeckProgress('A');
+    // Blocked savers return ok:false WITHOUT an error string (no false quota toast).
+    const res = savePersistedProgress({ topicStats: {} } as unknown as UserProgress);
+    assert.equal(res.error, undefined);
+    assert.equal(fake.mem.size, 0, 'no key may be written while blocked');
+    setRestoreBlocked(false);
+    // Mechanism is reversible: saves work again after the flag clears.
+    assert.deepEqual(savePersistedPool({ questions: [], sources: [] }), { ok: true });
+    assert.equal(fake.mem.size, 1);
+  });
+});
+
+// --- 8. Startup corruption capture (ruling 4) ---
+
+test('captureCorruptStorage captures corrupt raws before startup overwrites; add-only', () => {
+  const corruptMap: Record<string, string> = {
+    [DATA_STORAGE_KEYS.pool]: '{"questions":"nope"}',
+    [DATA_STORAGE_KEYS.progress]: '[1,2,3]',
+    [DATA_STORAGE_KEYS.savedDecks]: '{"a":1}',
+    [DATA_STORAGE_KEYS.deckProgress]: '"str"',
+    [DATA_STORAGE_KEYS.subjectCategories]: '5',
+    [DATA_STORAGE_KEYS.mistakes]: '{broken json',
+    [DATA_STORAGE_KEYS.activeDeckId]: 'deck_A', // plain string: never "corrupt"
+    [LANG_KEY]: 'fr', // not a data key: never captured
+  };
+  const fake = createFakeStorage({ initial: corruptMap });
+  captureCorruptStorage(fake.storage);
+
+  // Simulate the startup loaders swallowing the corrupt values (auto-seed /
+  // reseed / mount-effect overwrite would erase the evidence by export time).
+  withFakeWindow(fake.storage, () => {
+    const poolAfter = loadPersistedPool();
+    assert.ok(Array.isArray(poolAfter.questions));
+    assert.equal(loadMistakes(), null);
+  });
+
+  const ev = getCorruptStorageEvidence();
+  for (const [key, raw] of Object.entries(corruptMap)) {
+    if (key === DATA_STORAGE_KEYS.activeDeckId || key === LANG_KEY) {
+      assert.equal(ev.has(key), false, `${key} must not be captured`);
+      continue;
+    }
+    assert.equal(ev.get(key), raw, `${key} evidence`);
+  }
+
+  // A second (StrictMode) run against CLEAN storage never clears or replaces
+  // the first evidence.
+  const clean = createFakeStorage({});
+  captureCorruptStorage(clean.storage);
+  assert.equal(getCorruptStorageEvidence().get(DATA_STORAGE_KEYS.pool), corruptMap[DATA_STORAGE_KEYS.pool]);
+
+  // The rescue file carries the captured raws and is marked as rescue-only.
+  const rescue = JSON.parse(buildRescueFile('2026-12-24T00:00:00.000Z'));
+  assert.equal(rescue.kind, 'corrupt-storage-rescue');
+  assert.equal(rescue.captured[DATA_STORAGE_KEYS.mistakes], corruptMap[DATA_STORAGE_KEYS.mistakes]);
+});
+
+// --- 9. Schema marker (ruling 3) ---
+
+test('stampSchemaVersion: stamps when absent, never lowers, survives throwing storage', () => {
+  const absent = createFakeStorage({});
+  stampSchemaVersion(absent.storage);
+  assert.equal(absent.mem.get(SCHEMA_MARKER_KEY), '2');
+
+  const current = createFakeStorage({ initial: { [SCHEMA_MARKER_KEY]: '2' } });
+  stampSchemaVersion(current.storage);
+  assert.equal(current.mem.get(SCHEMA_MARKER_KEY), '2');
+
+  const higher = createFakeStorage({ initial: { [SCHEMA_MARKER_KEY]: '5' } });
+  stampSchemaVersion(higher.storage);
+  assert.equal(higher.mem.get(SCHEMA_MARKER_KEY), '5'); // never lowered
+
+  const garbage = createFakeStorage({ initial: { [SCHEMA_MARKER_KEY]: 'garbage' } });
+  stampSchemaVersion(garbage.storage);
+  assert.equal(garbage.mem.get(SCHEMA_MARKER_KEY), '2'); // malformed → restamped
+
+  const throwing: RestoreStorage = {
+    getItem: () => {
+      throw new Error('denied');
+    },
+    setItem: () => {
+      throw new Error('denied');
+    },
+    removeItem: () => {},
+  };
+  stampSchemaVersion(throwing); // must not throw (startup safety)
+});
+
+// --- 10. Rescue file builders ---
+
+test('buildRollbackRescueFile embeds the captured raw strings incl. nulls', () => {
+  const rescue = JSON.parse(
+    buildRollbackRescueFile(
+      {
+        [DATA_STORAGE_KEYS.pool]: 'RAW-POOL',
+        [SCHEMA_MARKER_KEY]: null,
+      },
+      '2026-12-24T00:00:00.000Z'
+    )
+  );
+  assert.equal(rescue.kind, 'restore-rollback-rescue');
+  assert.equal(rescue.captured[DATA_STORAGE_KEYS.pool], 'RAW-POOL');
+  assert.equal(rescue.captured[SCHEMA_MARKER_KEY], null);
+});

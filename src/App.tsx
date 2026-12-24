@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, Download, X } from 'lucide-react';
 import { AnalyticsPanel } from './components/AnalyticsPanel';
 import { CourseMapPanel } from './components/CourseMapPanel';
 import { HistoryPanel } from './components/HistoryPanel';
-import { PoolManagerModal } from './components/PoolManagerModal';
+import {
+  PoolManagerModal,
+  type BackupConfirmState,
+  type ImportBackupUiResult,
+} from './components/PoolManagerModal';
 import { QuestionCard } from './components/QuestionCard';
 import { ScratchpadDrawer } from './components/ScratchpadDrawer';
 import {
@@ -31,12 +35,23 @@ import {
   computePoolQuestionKeys,
   emptyMistakeStore,
   historyEntryToNotebookAnswer,
-  mergeStores,
   recordAnswer,
   removePoolEntries,
-  validateMistakeStore,
   type MistakeStore,
 } from './engine/mistakeNotebook';
+import {
+  buildBackup,
+  buildRescueFile,
+  buildRollbackRescueFile,
+  captureCorruptStorage,
+  getCorruptStorageEvidence,
+  importBackup,
+  parseBackup,
+  readDeckProgressMap,
+  stampSchemaVersion,
+  type BackupParseResult,
+  type BackupRejectReason,
+} from './engine/backup';
 import {
   clearPersistedPool,
   clearPersistedProgress,
@@ -49,7 +64,6 @@ import {
   loadPersistedProgress,
   loadSavedDecks,
   loadSubjectCategories,
-  migrateUserProgress,
   saveActiveDeckId,
   saveDeckProgress,
   saveMistakes,
@@ -142,6 +156,48 @@ function targetCountForMode(mode: StudySessionMode, poolSize: number): number {
   return 0;
 }
 
+/** Idea #7: trigger a client-side JSON download (backup + rescue files). */
+function downloadBackupJson(json: string, filename: string): void {
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Idea #7: human-readable backup date; falls back for missing/invalid stamps. */
+function formatBackupDate(exportedAt: string | undefined, fallback: string): string {
+  if (!exportedAt) return fallback;
+  const d = new Date(exportedAt);
+  if (Number.isNaN(d.getTime())) return fallback;
+  return d.toLocaleString();
+}
+
+/** Idea #7: localized message for a refused backup file. */
+function backupRejectMessage(
+  t: (typeof UI_TEXT)[Lang],
+  reason: BackupRejectReason
+): string {
+  switch (reason) {
+    case 'malformed_version':
+      return t.backupRejectMalformedVersion;
+    case 'future_version':
+      return t.backupRejectFutureVersion;
+    case 'missing_keys':
+      return t.backupRejectMissingKeys;
+    case 'invalid_payload':
+      return t.backupRejectInvalidPayload;
+    case 'not_progress':
+      return t.backupRejectNotProgress;
+    default:
+      return t.backupInvalidMsg;
+  }
+}
+
 function loadInitialState(): {
   pool: PoolQuestion[];
   sources: ImportedSourceMeta[];
@@ -152,6 +208,13 @@ function loadInitialState(): {
   firstQuestion: RenderedQuestion | null;
   mistakes: MistakeStore;
 } {
+  // Idea #7: capture corrupt raw strings BEFORE any loader can overwrite
+  // them — corrupt decks trigger the auto-seed below, corrupt mistakes the
+  // reseed, corrupt progress the mount-time persistence effect. Evidence is
+  // kept in a module-level add-only map (StrictMode-safe) and offered as a
+  // separate rescue file, never inside a normal v2 backup.
+  captureCorruptStorage(window.localStorage);
+
   const persistedPool = loadPersistedPool();
   let savedDecks = loadSavedDecks();
   let activeDeckId = loadActiveDeckId();
@@ -204,6 +267,11 @@ function loadInitialState(): {
     saveMistakes(mistakes);
   }
 
+  // Idea #7: storage schema marker — stamped at the END of startup, only when
+  // absent or malformed (or lower than the current version; never lowered).
+  // A failed stamp never breaks startup (stampSchemaVersion swallows errors).
+  stampSchemaVersion(window.localStorage);
+
   return {
     pool: persistedPool.questions,
     sources: persistedPool.sources,
@@ -250,6 +318,29 @@ export default function App() {
   const [lang, setLang] = useState<Lang>(() => loadPersistedLang());
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [session, setSession] = useState<BoundedSessionTracker>(() => createFreeSession());
+
+  // Idea #7: v2/v1 restore confirmation — App owns the pending promise (the
+  // modal renders the dialog and calls handleBackupConfirm to resolve it).
+  const [backupConfirm, setBackupConfirm] = useState<BackupConfirmState | null>(null);
+  const backupConfirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
+
+  const handleBackupConfirm = useCallback((ok: boolean) => {
+    const resolve = backupConfirmResolverRef.current;
+    backupConfirmResolverRef.current = null;
+    setBackupConfirm(null);
+    if (resolve) resolve(ok);
+  }, []);
+
+  // Idea #7: if the app unmounts while a confirm is pending, resolve it so
+  // the abandoned import handler can never write to storage afterwards.
+  useEffect(
+    () => () => {
+      const resolve = backupConfirmResolverRef.current;
+      backupConfirmResolverRef.current = null;
+      if (resolve) resolve(false);
+    },
+    []
+  );
 
   const [hintUsed, setHintUsed] = useState(false);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
@@ -666,63 +757,91 @@ export default function App() {
 
   const handleExportBackup = useCallback(() => {
     try {
-      const payload = {
-        app: 'elo-drill',
-        version: 1,
-        exportedAt: new Date().toISOString(),
+      // Idea #7: full v2 snapshot — in-memory state for everything React
+      // holds; the deck progress map comes from storage with the active
+      // deck's CURRENT progress overlaid (buildBackup does the overlay and
+      // normalizes dangling active-deck ids to null).
+      const backup = buildBackup({
+        pool: { questions: pool, sources, chapterNotes },
         progress,
-        // Idea #4: additive notebook field (older importers ignore unknown keys).
+        savedDecks,
+        activeDeckId,
+        subjectCategories: categories,
         mistakes: mistakeStore,
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `elo-drill-backup-${new Date().toISOString().slice(0, 10)}.elo-backup.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+        deckProgress: readDeckProgressMap(window.localStorage),
+      });
+      downloadBackupJson(
+        JSON.stringify(backup, null, 2),
+        `elo-drill-backup-${new Date().toISOString().slice(0, 10)}.elo-backup.json`
+      );
     } catch {
       // Ignore export errors
     }
-  }, [progress, mistakeStore]);
+  }, [pool, sources, chapterNotes, progress, savedDecks, activeDeckId, categories, mistakeStore]);
 
   const handleImportBackup = useCallback(
-    (rawJson: string): boolean => {
-      try {
-        const parsed = JSON.parse(rawJson) as {
-          progress?: Partial<UserProgress>;
-          mistakes?: unknown;
-        } & Partial<UserProgress>;
-        const candidate = parsed.progress ?? parsed;
-        if (!candidate || typeof candidate !== 'object' || !candidate.topicStats) return false;
-        // Notebook (idea #4): additive field. Extract + validate BEFORE any
-        // progress handling so it never enters UserProgress (migrateUserProgress
-        // drops unknown fields anyway — belt and braces).
-        const incomingMistakes =
-          validateMistakeStore(parsed.mistakes) ??
-          validateMistakeStore((candidate as { mistakes?: unknown }).mistakes);
-        const progressCandidate: Partial<UserProgress> = { ...candidate };
-        delete (progressCandidate as { mistakes?: unknown }).mistakes;
-        // Older backups without `mistakes`: rebuild from the imported
-        // answerHistory BEFORE syncProgressWithPool prunes (keeps misses that
-        // pruning would otherwise drop).
-        const importedStore = incomingMistakes ?? buildSeedStore([progressCandidate.answerHistory]);
-        // The notebook spans all decks: MERGE, never replace.
-        const merged = mergeStores(loadMistakes() ?? mistakeStore, importedStore);
-        saveMistakes(merged);
-        setMistakeStore(merged);
-        const restored = syncProgressWithPool(migrateUserProgress(progressCandidate), pool);
-        setProgress(restored);
-        savePersistedProgress(restored);
-        if (activeDeckId) saveDeckProgress(activeDeckId, restored);
-        return true;
-      } catch {
-        return false;
+    async (rawJson: string): Promise<ImportBackupUiResult> => {
+      // Parse + validate FIRST: a rejected file never touches storage.
+      const parsed: BackupParseResult = parseBackup(rawJson);
+      if (parsed.kind === 'reject') {
+        return { ok: false, message: backupRejectMessage(t, parsed.reason) };
       }
+      // Destructive restore: confirm AFTER validation (backup date + deck
+      // count + notebook count + what gets replaced + export-first hint).
+      // v1/bare replace progress too, so they confirm as well (v1 wording).
+      const confirmed = await new Promise<boolean>((resolve) => {
+        backupConfirmResolverRef.current = resolve;
+        if (parsed.kind === 'v2') {
+          setBackupConfirm({
+            kind: 'v2',
+            dateLabel: formatBackupDate(parsed.backup.exportedAt, t.backupDateUnknown),
+            decks: parsed.backup.savedDecks?.length ?? 0,
+            mistakes: parsed.backup.mistakes?.entries.length ?? 0,
+          });
+        } else {
+          const exportedAt = 'exportedAt' in parsed ? parsed.exportedAt : undefined;
+          setBackupConfirm({
+            kind: 'v1',
+            dateLabel: formatBackupDate(exportedAt, t.backupDateUnknown),
+            decks: 0,
+            mistakes: 0,
+          });
+        }
+      });
+      if (!confirmed) return { cancelled: true, ok: false, message: '' };
+
+      // v2, v1 and bare payloads all write through the SAME snapshot +
+      // rollback path (ruling C5); success ALWAYS reloads the page.
+      const outcome = importBackup({
+        rawJson,
+        storage: window.localStorage,
+        currentPool: pool,
+        currentMistakes: mistakeStore,
+      });
+      if (outcome.kind === 'restored') {
+        return { ok: true, message: t.backupRestoredMsg };
+      }
+      if (outcome.kind === 'aborted') {
+        // Snapshot read threw BEFORE any write: storage is untouched.
+        return { ok: false, message: t.backupAbortMsg };
+      }
+      if (outcome.kind === 'rolled_back') {
+        return { ok: false, message: t.backupRolledBackMsg };
+      }
+      if (outcome.kind === 'rollback_failed') {
+        // rollback_failed: offer the pre-restore raw snapshot as a rescue file.
+        return {
+          ok: false,
+          message: t.backupRescueMsg,
+          rescueJson: buildRollbackRescueFile(outcome.rescue),
+          rescueFilename: `elo-drill-rollback-rescue-${Date.now()}.json`,
+        };
+      }
+      // Unreachable in practice: the file was parsed + validated above, so
+      // importBackup cannot return 'rejected' here. Defensive fallback.
+      return { ok: false, message: t.backupInvalidMsg };
     },
-    [activeDeckId, pool, mistakeStore]
+    [pool, mistakeStore, t]
   );
 
   const handleStartSessionMode = useCallback(
@@ -1157,6 +1276,8 @@ export default function App() {
               onClearPool={handleClearPool}
               onExportBackup={handleExportBackup}
               onImportBackup={handleImportBackup}
+              backupConfirm={backupConfirm}
+              onBackupConfirm={handleBackupConfirm}
               categories={categories}
               deckProgressSummaries={deckProgressSummaries}
               onAddCategory={handleAddCategory}
@@ -1239,6 +1360,34 @@ export default function App() {
           >
             <X className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Idea #7: corrupt-at-startup evidence — captured before any loader
+          could overwrite it; offered as a SEPARATE rescue file (never part
+          of a normal v2 backup). Persistent until reload. */}
+      {getCorruptStorageEvidence().size > 0 && effectiveView !== 'pools' && (
+        <div
+          className="fixed bottom-20 right-4 z-50 flex max-w-sm items-start gap-2 rounded-lg border border-[#EF4444]/40 bg-[#1F0B10] px-3.5 py-2.5 text-xs text-[#FCA5A5] shadow-lg shadow-black/50"
+          role="alert"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div className="leading-relaxed">
+            <span>{t.corruptStorageWarning}</span>
+            <button
+              type="button"
+              onClick={() =>
+                downloadBackupJson(
+                  buildRescueFile(),
+                  `elo-drill-rescue-${new Date().toISOString().slice(0, 10)}.json`
+                )
+              }
+              className="ml-2 inline-flex items-center gap-1 font-medium underline transition-colors hover:text-[#FEE2E2]"
+            >
+              <Download className="h-3 w-3" />
+              {t.corruptStorageRescueBtn}
+            </button>
+          </div>
         </div>
       )}
 
