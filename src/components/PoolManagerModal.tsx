@@ -34,6 +34,13 @@ import {
 } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
 import { tierLabel } from '../utils/tierLabel';
+import {
+  analyzePoolQuestions,
+  buildPoolQualityReportUrl,
+  getPoolQualityFlags,
+  getPoolQualityWarnings,
+  type PoolQualitySummary,
+} from '../utils/poolQuality';
 import authoringPromptEnRaw from '../prompts/authoring-en.txt?raw';
 import authoringPromptFrRaw from '../prompts/authoring-fr.txt?raw';
 import followUpPromptEnRaw from '../prompts/followup-en.txt?raw';
@@ -231,6 +238,8 @@ export function PoolManagerModal({
     title: string;
     details: string[];
     fixPrompt?: string;
+    /** Idea #5: per-file import sanity badges (success notices only). */
+    quality?: { name: string; metrics: PoolQualitySummary }[];
   } | null>(null);
   const [showSchema, setShowSchema] = useState(false);
   const [copiedSchema, setCopiedSchema] = useState(false);
@@ -302,6 +311,9 @@ export function PoolManagerModal({
     let doneSentinelSeen = false;
     const allErrors: string[] = [];
     let storageWarning: string | undefined;
+    // Idea #5: one sanity-badge row per file, analyzed BEFORE merge/dedupe so
+    // a good file can't hide a bad one in an aggregate.
+    const qualityRows: { name: string; metrics: PoolQualitySummary }[] = [];
 
     for (const file of files) {
       if (!file.name.toLowerCase().endsWith('.json') && file.type !== 'application/json') {
@@ -326,6 +338,10 @@ export function PoolManagerModal({
         }
 
         if (parsed.questions.length > 0) {
+          qualityRows.push({
+            name: file.name,
+            metrics: analyzePoolQuestions(parsed.questions),
+          });
           const resolvedCategory =
             importTargetCategory !== '__auto__'
               ? importTargetCategory
@@ -374,6 +390,7 @@ export function PoolManagerModal({
         kind: 'success',
         title: t.mergedSuccess(totalAdded, totalUpdated),
         details,
+        ...(qualityRows.length > 0 ? { quality: qualityRows } : {}),
       });
     } else if (doneSentinelSeen && allErrors.length === 0) {
       setStatusNotice({
@@ -429,6 +446,8 @@ export function PoolManagerModal({
     const details: string[] = [];
     if (resolvedCategory) details.push(t.routedToSubject(resolvedCategory));
 
+    const quality = [{ name: label, metrics: analyzePoolQuestions(parsed.questions) }];
+
     if (importMode === 'isolated' || pool.length === 0) {
       const res = onLoadDeck(
         parsed.questions,
@@ -444,6 +463,7 @@ export function PoolManagerModal({
         kind: 'success',
         title: t.loadedPoolSuccess(label, parsed.questions.length),
         details,
+        quality,
       });
     } else {
       const res = onImportQuestions(
@@ -459,6 +479,7 @@ export function PoolManagerModal({
         kind: 'success',
         title: t.mergedSuccess(res.added, res.updated),
         details,
+        quality,
       });
     }
     setPasteText('');
@@ -551,6 +572,7 @@ export function PoolManagerModal({
           kind: 'success',
           title: t.loadedPoolSuccess(item.name, parsed.questions.length),
           details: resLoad.storageWarning ? [resLoad.storageWarning] : [],
+          quality: [{ name: item.name, metrics: analyzePoolQuestions(parsed.questions) }],
         });
       } else {
         const resMerge = onImportQuestions(parsed.questions, item.name, true, parsed.chapterNotes);
@@ -558,6 +580,7 @@ export function PoolManagerModal({
           kind: 'success',
           title: t.mergedSuccess(resMerge.added, resMerge.updated),
           details: resMerge.storageWarning ? [resMerge.storageWarning] : [],
+          quality: [{ name: item.name, metrics: analyzePoolQuestions(parsed.questions) }],
         });
       }
     } catch {
@@ -1233,6 +1256,51 @@ export function PoolManagerModal({
                 </button>
               )}
             </div>
+            {statusNotice.quality?.map(({ name, metrics: m }, i) => {
+              const flags = getPoolQualityFlags(m);
+              const warnings = getPoolQualityWarnings(m);
+              const badgeClass = (warned: boolean) =>
+                `inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 ${
+                  warned
+                    ? 'border-[#F59E0B]/40 bg-[#231A0B] text-[#FCD34D]'
+                    : 'border-[#1B2434] bg-[#0B0F17] text-[#94A3B8]'
+                }`;
+              return (
+                <div
+                  key={`${name}-${i}`}
+                  className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#CBD5E1]"
+                >
+                  <span className="max-w-full break-all font-medium">{name}</span>
+                  <span className={badgeClass(flags.lowTwins)}>
+                    {flags.lowTwins ? '⚠ ' : ''}
+                    {t.poolQualityTwins(m.twinCoveragePct)}
+                  </span>
+                  <span className={badgeClass(flags.lengthBias)}>
+                    {flags.lengthBias ? '⚠ ' : ''}
+                    {t.poolQualityLengthBias(m.lengthBiasedCount)}
+                  </span>
+                  <span className={badgeClass(flags.missingExplanations)}>
+                    {flags.missingExplanations ? '⚠ ' : ''}
+                    {t.poolQualityMissingExpl(m.missingExplanationCount, m.questionCount)}
+                  </span>
+                  <span className={badgeClass(false)}>
+                    {t.poolQualityAvgTime(m.avgExpectedTimeSec)}
+                  </span>
+                  {warnings.length > 0 && (
+                    <a
+                      href={buildPoolQualityReportUrl(name, m)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={t.poolQualityReportHint}
+                      className="inline-flex shrink-0 items-center gap-1 underline hover:text-[#F8FAFC]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      {t.poolQualityReport}
+                    </a>
+                  )}
+                </div>
+              );
+            })}
             {statusNotice.details.length > 0 && (
               <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[11px] text-[#CBD5E1]">
                 {statusNotice.details.map((line, i) => (

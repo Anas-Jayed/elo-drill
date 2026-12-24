@@ -2,6 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { parseQuestionsJson, repairInvalidEscapes } from '../src/engine/poolParser';
+import {
+  analyzePoolQuestions,
+  getPoolQualityFlags,
+} from '../src/utils/poolQuality';
 import type { PoolQuestion } from '../src/types/quiz';
 
 export interface PoolQualityReport {
@@ -92,16 +96,15 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
   const parsed = parseQuestionsJson(rawText);
   const questions = parsed.questions;
 
-  const topics: Record<string, number> = {};
-  const conceptCounts = new Map<string, number>();
-  const conceptTopics = new Map<string, Set<string>>();
-  let lengthBiasedCount = 0;
-  let singleIndexMultiSelectCount = 0;
+  const quality = analyzePoolQuestions(questions);
+
   let rawMarkupCount = 0;
   let prefixedBulletCount = 0;
 
   // Detect raw Markdown bold (`**...**`) or LaTeX (`$...$` with math syntax / common commands)
   // while avoiding false positives on shell variables like `$HOME`, `$PATH`, `$@`, `$1`.
+  // Raw-markup detection stays in the CLI (idea #5 ruling): its lookbehind
+  // regex is unsupported in Safari < 16.4 and must not enter the browser bundle.
   const MARKDOWN_BOLD_RE = /\*\*[^*\s][^*]*\*\*/;
   const LATEX_INLINE_RE =
     /(?<!\\)\$(?![\s$^<@?*(\d])([^$\n]*[\\^_{}=+\-*/0-9][^$\n]*)(?<![\\\s])\$(?![A-Za-z0-9_^<@?*(])/;
@@ -117,59 +120,10 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     );
   };
 
-  let multiSelectCount = 0;
-  let eloMin = questions.length > 0 ? Infinity : 0;
-  let eloMax = questions.length > 0 ? -Infinity : 0;
-  let eloSum = 0;
-  let easyCount = 0;
-  let mediumCount = 0;
-  let hardCount = 0;
-
-  let withHint = 0;
-  let withOptionExplanations = 0;
-  let withCodeSnippet = 0;
-  let withCustomExplanation = 0;
-
+  // Concept/length-bias/richness/Elo metrics now come from the shared
+  // src/utils/poolQuality.ts module (idea #5). The CLI keeps only the
+  // raw-text and chapterNotes scans above plus the warning wording below.
   for (const q of questions) {
-    topics[q.topic] = (topics[q.topic] ?? 0) + 1;
-    conceptCounts.set(q.conceptId, (conceptCounts.get(q.conceptId) ?? 0) + 1);
-    const topicSet = conceptTopics.get(q.conceptId) ?? new Set<string>();
-    topicSet.add(q.topic);
-    conceptTopics.set(q.conceptId, topicSet);
-
-    if (q.isMultiSelect) multiSelectCount += 1;
-    if (q.isMultiSelect && q.correctIndices.length === 1) {
-      singleIndexMultiSelectCount += 1;
-    }
-    if (q.elo < eloMin) eloMin = q.elo;
-    if (q.elo > eloMax) eloMax = q.elo;
-    eloSum += q.elo;
-
-    // Aligned with src/engine/behaviorTelemetry.ts getDifficultyTier()
-    if (q.elo < 1075) easyCount += 1;
-    else if (q.elo < 1260) mediumCount += 1;
-    else hardCount += 1;
-
-    if (!q.isMultiSelect && q.correctIndices.length === 1) {
-      const correctLen = q.options[q.correctIndices[0]]?.length ?? 0;
-      const wrongLens = q.options
-        .filter((_, idx) => idx !== q.correctIndices[0])
-        .map((o) => o.length);
-      const avgWrong = wrongLens.reduce((a, b) => a + b, 0) / Math.max(1, wrongLens.length);
-      if (avgWrong >= 15 && correctLen > avgWrong * 1.8) {
-        lengthBiasedCount += 1;
-      }
-    }
-
-    if (q.hint && q.hint.trim().length > 0) withHint += 1;
-    if (q.optionExplanations && q.optionExplanations.every((e) => e.trim().length > 0)) {
-      withOptionExplanations += 1;
-    }
-    if (q.codeSnippet && q.codeSnippet.trim().length > 0) withCodeSnippet += 1;
-    if (q.explanation && q.explanation !== 'No explanation provided in question JSON.') {
-      withCustomExplanation += 1;
-    }
-
     const textFields = [
       q.question,
       ...q.options,
@@ -195,14 +149,7 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     }
   }
 
-  const conceptCount = conceptCounts.size;
-  let pairedConceptCount = 0;
-  for (const count of conceptCounts.values()) {
-    if (count >= 2) pairedConceptCount += 1;
-  }
-
-  const twinCoveragePct =
-    conceptCount > 0 ? Math.round((pairedConceptCount / conceptCount) * 1000) / 10 : 0;
+  const flags = getPoolQualityFlags(quality);
 
   // Surface non-fatal parser advisories (e.g. ignored invalid estimatedTimeSec)
   const warnings: string[] = [...parsed.warnings];
@@ -214,27 +161,24 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
   if (duplicateIds.length > 0) {
     warnings.push(`Duplicate IDs (${duplicateIds.length}): ${duplicateIds.slice(0, 8).join(', ')}`);
   }
-  if (questions.length >= 10 && twinCoveragePct < 50) {
+  if (flags.lowTwins) {
     warnings.push(
-      `Low concept-twin coverage (${twinCoveragePct}%): aim for >=2 reworded questions per conceptId.`
+      `Low concept-twin coverage (${quality.twinCoveragePct}%): aim for >=2 reworded questions per conceptId.`
     );
   }
-  const crossTopicConcepts = [...conceptTopics.entries()]
-    .filter(([, set]) => set.size > 1)
-    .map(([cid]) => cid);
-  if (crossTopicConcepts.length > 0) {
+  if (quality.crossTopicConcepts.length > 0) {
     warnings.push(
-      `Cross-topic conceptId drift (${crossTopicConcepts.length}): ${crossTopicConcepts.slice(0, 6).join(', ')}`
+      `Cross-topic conceptId drift (${quality.crossTopicConcepts.length}): ${quality.crossTopicConcepts.slice(0, 6).join(', ')}`
     );
   }
-  if (lengthBiasedCount > 0) {
+  if (flags.lengthBias) {
     warnings.push(
-      `${lengthBiasedCount} single-choice question(s) have a noticeably longer correct option (>1.8x distractor avg length).`
+      `${quality.lengthBiasedCount} single-choice question(s) have a noticeably longer correct option (>1.8x distractor avg length).`
     );
   }
-  if (singleIndexMultiSelectCount > 0) {
+  if (quality.singleIndexMultiSelectCount > 0) {
     warnings.push(
-      `${singleIndexMultiSelectCount} question(s) have isMultiSelect=true with only 1 correct index (gets wrong c=0.10 guessing floor).`
+      `${quality.singleIndexMultiSelectCount} question(s) have isMultiSelect=true with only 1 correct index (gets wrong c=0.10 guessing floor).`
     );
   }
   if (rawMarkupCount > 0) {
@@ -247,8 +191,8 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
       `${prefixedBulletCount} chapterNotes bullet(s) start with "-", "*", or "•" (array entries should be plain text without bullet prefixes).`
     );
   }
-  if (questions.length > 0 && withCustomExplanation < questions.length) {
-    warnings.push(`${questions.length - withCustomExplanation} question(s) have no custom explanation.`);
+  if (quality.missingExplanationCount > 0) {
+    warnings.push(`${quality.missingExplanationCount} question(s) have no custom explanation.`);
   }
 
   return {
@@ -259,26 +203,14 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     warnings,
     duplicateIds,
     repairedEscapes,
-    topicCount: Object.keys(topics).length,
-    topics,
-    conceptCount,
-    pairedConceptCount,
-    twinCoveragePct,
-    multiSelectCount,
-    elo: {
-      min: eloMin,
-      max: eloMax,
-      avg: questions.length > 0 ? Math.round(eloSum / questions.length) : 0,
-      easyCount,
-      mediumCount,
-      hardCount,
-    },
-    richness: {
-      withHint,
-      withOptionExplanations,
-      withCodeSnippet,
-      withCustomExplanation,
-    },
+    topicCount: quality.topicCount,
+    topics: quality.topics,
+    conceptCount: quality.conceptCount,
+    pairedConceptCount: quality.pairedConceptCount,
+    twinCoveragePct: quality.twinCoveragePct,
+    multiSelectCount: quality.multiSelectCount,
+    elo: quality.elo,
+    richness: quality.richness,
     questions,
   };
 }
