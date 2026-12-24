@@ -48,6 +48,7 @@ import {
   importBackup,
   parseBackup,
   readDeckProgressMap,
+  selfCheckBackupJson,
   stampSchemaVersion,
   type BackupParseResult,
   type BackupRejectReason,
@@ -757,6 +758,10 @@ export default function App() {
 
   const handleExportBackup = useCallback((): { warnings: string[] } | undefined => {
     try {
+      // Reviewer 2026-12-24 GO: refresh corrupt evidence right before the
+      // build — startup-only capture misses corruption appearing later in
+      // the session. Add-only evidence map; never writes storage.
+      captureCorruptStorage(window.localStorage);
       // Idea #7: full v2 snapshot — in-memory state for everything React
       // holds; the deck progress map comes from storage with the active
       // deck's CURRENT progress overlaid (buildBackup does the overlay and
@@ -773,8 +778,10 @@ export default function App() {
       const json = JSON.stringify(backup, null, 2);
       // Reviewer 2026-12-24: self-check the EXACT string being downloaded.
       // On failure the file is STILL offered (it may be the user's only
-      // copy) — but the user must be warned.
-      const selfCheckOk = parseBackup(json).kind === 'v2';
+      // copy) — but the user must be warned. The isolation lives in
+      // selfCheckBackupJson (backup.ts): a parser throw can never reach the
+      // outer catch below and skip downloadBackupJson.
+      const selfCheckOk = selfCheckBackupJson(json);
       downloadBackupJson(
         json,
         `elo-drill-backup-${new Date().toISOString().slice(0, 10)}.elo-backup.json`
@@ -789,6 +796,12 @@ export default function App() {
       const warnings: string[] = [];
       if (!selfCheckOk) warnings.push(t.backupSelfCheckWarn);
       if (droppedTotal > 0) warnings.push(t.backupDroppedWarn(droppedTotal));
+      // Reviewer 2026-12-24 GO: the corrupt-evidence toast is hidden in the
+      // pools view where this button lives — warn at export time instead and
+      // point at the rescue file.
+      if (getCorruptStorageEvidence().size > 0) {
+        warnings.push(t.backupCorruptEvidenceWarn);
+      }
       return warnings.length > 0 ? { warnings } : undefined;
     } catch {
       // Never fail silently (reviewer 2026-12-24): no file means say so.

@@ -317,7 +317,11 @@ export function readDeckProgressMap(
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return null; // corrupt map → null; deleting a corrupt key is harmless
+    // Corrupt map → null. Harmless ON THIS DEVICE (loaders discard the same
+    // corrupt key), but restoring such a backup ELSEWHERE would delete a
+    // valid map — one more reason export warns on corrupt evidence (reviewer
+    // 2026-12-24).
+    return null;
   }
   if (!isPlainObject(parsed)) return null;
   return parsed as Record<string, UserProgress>;
@@ -488,6 +492,26 @@ export function parseBackup(rawJson: string): BackupParseResult {
   }
   if (version > BACKUP_SCHEMA_VERSION) return { kind: 'reject', reason: 'future_version' };
   return { kind: 'reject', reason: 'malformed_version' };
+}
+
+/**
+ * Self-check the EXACT string that would be downloaded (reviewer 2026-12-24,
+ * hardening of 858782c): isolated in its own try/catch. parseBackup is
+ * documented no-throw, but a throw here must NEVER skip the download — the
+ * caller's outer catch would report export failure instead. false → the UI
+ * warns via backupSelfCheckWarn and the file is still offered. The parser is
+ * injectable so the throw branch is unit-testable (parseBackup itself cannot
+ * be made to throw).
+ */
+export function selfCheckBackupJson(
+  json: string,
+  parse: (raw: string) => BackupParseResult = parseBackup
+): boolean {
+  try {
+    return parse(json).kind === 'v2';
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

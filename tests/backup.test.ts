@@ -34,6 +34,7 @@ import {
   parseBackup,
   readDeckProgressMap,
   restoreSnapshot,
+  selfCheckBackupJson,
   stampSchemaVersion,
   type RestoreEntry,
   type RestoreStorage,
@@ -1197,4 +1198,54 @@ test('buildRollbackRescueFile embeds the captured raw strings incl. nulls', () =
   assert.equal(rescue.kind, 'restore-rollback-rescue');
   assert.equal(rescue.captured[DATA_STORAGE_KEYS.pool], 'RAW-POOL');
   assert.equal(rescue.captured[SCHEMA_MARKER_KEY], null);
+});
+
+// --- 11. Export self-check + drop-count confirmations (reviewer 2026-12-24 follow-up) ---
+
+test('selfCheckBackupJson: v2 file passes, malformed rejects, parser throw is isolated', () => {
+  assert.equal(selfCheckBackupJson(fullV2File()), true);
+  assert.equal(selfCheckBackupJson('{not json at all'), false);
+  // parseBackup is documented no-throw, so the injectable seam is the only
+  // way to reach the catch: ANY throw degrades to false (the UI warns via
+  // backupSelfCheckWarn and the file still downloads) instead of propagating
+  // to the export's outer catch, which would report export failure and SKIP
+  // the download.
+  assert.equal(
+    selfCheckBackupJson(fullV2File(), () => {
+      throw new Error('boom');
+    }),
+    false
+  );
+});
+
+test('buildBackup: invalid active-deck entry is counted, active progress survives at top level', () => {
+  // Reviewer 2026-12-24 confirmation: the drop counter OVER-reports for the
+  // active deck (its invalid stored entry is counted, then the valid
+  // in-memory progress overlays it) — conservative, never under-reports —
+  // and top-level progress is never silently lost, even when activeDeckId
+  // normalizes to null. mistakes/subjectCategories pass through UNFILTERED,
+  // so they need no counters today.
+  const badActive = { topicStats: [] } as unknown as UserProgress; // truthy-malformed
+  const progressIn = { topicStats: {}, totalAnswered: 5 } as unknown as UserProgress;
+  const { backup, dropped } = buildBackup(
+    {
+      pool: { questions: [], sources: [] },
+      progress: progressIn,
+      savedDecks: [], // active deck missing from the library → dangling
+      activeDeckId: 'gone',
+      subjectCategories: ['Kept'], // never filtered
+      mistakes: validStore([mistakeEntry('k-1')]), // never filtered
+      deckProgress: {
+        gone: badActive,
+        other: { topicStats: {} } as unknown as UserProgress,
+      },
+    },
+    'x'
+  );
+  assert.equal(dropped.progressEntries, 1); // the invalid 'gone' entry IS counted
+  assert.equal(backup.activeDeckId, null); // dangling → null
+  assert.deepEqual(backup.deckProgress, { other: { topicStats: {} } });
+  assert.deepEqual(backup.progress, progressIn); // top-level progress survives
+  assert.equal(backup.subjectCategories?.length, 1);
+  assert.equal(backup.mistakes?.entries.length, 1);
 });

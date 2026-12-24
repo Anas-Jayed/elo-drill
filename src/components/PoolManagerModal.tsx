@@ -34,6 +34,7 @@ import {
   type TopicStats,
 } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import { buildExportWarningNotice } from '../utils/exportNotice';
 import { tierLabel } from '../utils/tierLabel';
 import {
   analyzePoolQuestions,
@@ -1639,14 +1640,14 @@ export function PoolManagerModal({
                   <button
                     type="button"
                     onClick={() => {
-                      const result = onExportBackup();
-                      if (result && result.warnings.length > 0) {
-                        setStatusNotice({
-                          kind: 'warning',
-                          title: t.backupExportWarnTitle,
-                          details: result.warnings,
-                        });
-                      }
+                      // Reviewer 2026-12-24: clear any stale notice FIRST so
+                      // a clean export never leaves an old warning on screen.
+                      setStatusNotice(null);
+                      const notice = buildExportWarningNotice(
+                        onExportBackup(),
+                        t.backupExportWarnTitle
+                      );
+                      if (notice) setStatusNotice(notice);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-md border border-[#243247] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#7DD3FC]"
                   >
