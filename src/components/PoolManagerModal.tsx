@@ -45,6 +45,16 @@ import authoringPromptEnRaw from '../prompts/authoring-en.txt?raw';
 import authoringPromptFrRaw from '../prompts/authoring-fr.txt?raw';
 import followUpPromptEnRaw from '../prompts/followup-en.txt?raw';
 import followUpPromptFrRaw from '../prompts/followup-fr.txt?raw';
+import {
+  BATCH_COUNT_DEFAULT,
+  BATCH_COUNT_MAX,
+  BATCH_COUNT_MIN,
+  BATCH_COUNT_STEP,
+  BATCH_TRUNCATION_HINT_ABOVE,
+  buildBatchValues,
+  normalizeQuestionCount,
+  substitutePlaceholders,
+} from '../prompts/batchPlan';
 
 interface PoolManagerModalProps {
   mode: 'inline' | 'modal';
@@ -118,7 +128,12 @@ function buildFixPrompt(lang: Lang, errorSummary: string): string {
  * categories (`JSON.stringify`-quoted) and a 3-char random `poolSeed` to stop
  * ID collisions across separate chats.
  */
-function buildAuthoringPrompt(lang: Lang, categories: string[], poolSeed: string): string {
+function buildAuthoringPrompt(
+  lang: Lang,
+  categories: string[],
+  poolSeed: string,
+  questionCount: number
+): string {
   const catList = categories.map((name) => JSON.stringify(name)).join(', ');
 
   const categoryLine =
@@ -133,9 +148,22 @@ function buildAuthoringPrompt(lang: Lang, categories: string[], poolSeed: string
   const template = normalizePromptText(
     lang === 'fr' ? authoringPromptFrRaw : authoringPromptEnRaw
   );
-  return template
-    .replaceAll('${poolSeed}', poolSeed)
-    .replace('${categoryLine}', categoryLine);
+  // Idea #6: numeric batch placeholders. Substitution is single-pass
+  // (substitutePlaceholders), so key order cannot matter — values containing
+  // "${...}" text are inserted verbatim and never rescanned.
+  return substitutePlaceholders(template, {
+    poolSeed,
+    ...buildBatchValues(questionCount),
+    categoryLine,
+  });
+}
+
+/** Idea #6: the follow-up prompt now carries the same batch counts. */
+function buildFollowUpPrompt(lang: Lang, questionCount: number): string {
+  const template = normalizePromptText(
+    lang === 'fr' ? followUpPromptFrRaw : followUpPromptEnRaw
+  );
+  return substitutePlaceholders(template, buildBatchValues(questionCount));
 }
 
 function summarizeQuestions(questions: PoolQuestion[]) {
@@ -192,10 +220,28 @@ export function PoolManagerModal({
 }: PoolManagerModalProps) {
   const t = UI_TEXT[lang];
   const [poolSeed] = useState<string>(() => generatePoolSeed());
-  const authoringPrompt = useMemo(
-    () => buildAuthoringPrompt(lang, categories, poolSeed),
-    [lang, categories, poolSeed]
+  // Idea #6: questions per batch — ephemeral by ruling; resets to the default
+  // when the modal unmounts (the header chip keeps the current count visible).
+  const [batchCount, setBatchCount] = useState<number>(BATCH_COUNT_DEFAULT);
+  const [batchCountInput, setBatchCountInput] = useState<string>(
+    String(BATCH_COUNT_DEFAULT)
   );
+  const authoringPrompt = useMemo(
+    () => buildAuthoringPrompt(lang, categories, poolSeed, batchCount),
+    [lang, categories, poolSeed, batchCount]
+  );
+  const batchValues = useMemo(() => buildBatchValues(batchCount), [batchCount]);
+  /** Normalize on blur/Enter only — never per keystroke (ruling (a)). */
+  const commitBatchCountInput = () => {
+    const normalized = normalizeQuestionCount(batchCountInput);
+    if (normalized === null) {
+      // Empty or invalid → revert to the last valid value.
+      setBatchCountInput(String(batchCount));
+      return;
+    }
+    setBatchCount(normalized);
+    setBatchCountInput(String(normalized));
+  };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<'community' | 'saved' | 'upload' | 'paste'>(
@@ -508,7 +554,7 @@ export function PoolManagerModal({
   const handleCopyFollowUp = async () => {
     try {
       await navigator.clipboard.writeText(
-        normalizePromptText(lang === 'fr' ? followUpPromptFrRaw : followUpPromptEnRaw)
+        buildFollowUpPrompt(lang, batchCount)
       );
       setCopiedFollowUp(true);
       setTimeout(() => setCopiedFollowUp(false), 1800);
@@ -1359,6 +1405,14 @@ export function PoolManagerModal({
               <span>{t.aiPromptHeading}</span>
             </button>
             <div className="flex shrink-0 items-center gap-1.5">
+              {/* Idea #6: current batch count stays visible even when the
+                  prompt section is collapsed (the follow-up copy lives here). */}
+              <span
+                className="shrink-0 font-mono text-[10px] text-[#64748B]"
+                title={t.batchCountSummary(batchCount, batchValues)}
+              >
+                {batchCount}q
+              </span>
               <button
                 type="button"
                 onClick={() => void handleCopyFollowUp()}
@@ -1397,6 +1451,48 @@ export function PoolManagerModal({
           </div>
           {showPrompt && (
             <div className="border-t border-[#1B2434] p-3.5">
+              {/* Idea #6: slider + numeric input (Anas #3). Odd values round
+                  up; the numeric input normalizes on blur/Enter only. */}
+              <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <label className="flex items-center gap-2 text-[11px] font-medium text-[#94A3B8]">
+                  <span>{t.batchCountLabel}</span>
+                  <input
+                    type="range"
+                    min={BATCH_COUNT_MIN}
+                    max={BATCH_COUNT_MAX}
+                    step={BATCH_COUNT_STEP}
+                    value={batchCount}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setBatchCount(v);
+                      setBatchCountInput(String(v));
+                    }}
+                    className="h-1.5 w-32 cursor-pointer rounded-full accent-[#38BDF8]"
+                    aria-label={t.batchCountLabel}
+                  />
+                  <input
+                    type="number"
+                    min={BATCH_COUNT_MIN}
+                    max={BATCH_COUNT_MAX}
+                    value={batchCountInput}
+                    onChange={(e) => setBatchCountInput(e.target.value)}
+                    onBlur={commitBatchCountInput}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commitBatchCountInput();
+                    }}
+                    className="w-14 rounded border border-[#1E293B] bg-[#070B12] px-1.5 py-0.5 text-center font-mono text-[11px] text-[#E2E8F0] focus:border-[#38BDF8]/60 focus:outline-none"
+                    aria-label={t.batchCountLabel}
+                  />
+                </label>
+                <span className="text-[11px] text-[#64748B]">
+                  {t.batchCountSummary(batchCount, batchValues)}
+                </span>
+              </div>
+              {batchCount > BATCH_TRUNCATION_HINT_ABOVE && (
+                <p className="mb-2 text-[11px] text-[#FBBF24]">
+                  {t.batchCountTruncationHint}
+                </p>
+              )}
               <p className="mb-2.5 text-[11px] leading-relaxed text-[#94A3B8]">
                 {t.aiPromptDesc}
               </p>

@@ -8,7 +8,7 @@ Chaque question comporte exactement ces 12 clés, laissées en anglais (seules l
 {"id":"b01-${poolSeed}-mot-cle-a","conceptId":"b01-${poolSeed}-mot-cle","topic":"...","elo":1150,"isMultiSelect":false,"question":"...","codeSnippet":null,"options":["...","...","...","..."],"correctIndices":[2],"hint":"...","explanation":"...","optionExplanations":["...","...","...","..."]}
 
 LOT
-- 8 questions = 4 paires de notions (jumelles) : 1 facile, 2 moyennes, 1 difficile. Parcours le cours dans l’ordre et retiens les notions non encore évaluées les plus susceptibles de tomber à l’examen.
+- ${questionCount} questions = ${pairCount} paire(s) de notions (jumelles) : ${easyPairs} facile(s), ${mediumPairs} moyenne(s), ${hardPairs} difficile(s). Parcours le cours dans l’ordre et retiens les notions non encore évaluées les plus susceptibles de tomber à l’examen.
 - S’il en reste moins, fournis moins de paires, toujours complètes (privilégie le niveau moyen) ; ne comble jamais avec des détails anecdotiques ou des redites. S’il n’en reste aucune, réponds exactement : ELO_DRILL_DONE : toutes les notions du cours sont couvertes.
 - topic : thème large et stable, au niveau du chapitre (40 caractères max.). Prévois 5 à 8 thèmes pour tout le cours et reprends leur orthographe exacte.
 - chapterNotes : pour chaque thème du lot, 1 à 3 points clés courts portant uniquement sur les notions de ce lot (ils s’ajoutent à ceux des lots précédents : pas de redite). Clés = valeurs exactes de topic ; aucune autre clé.

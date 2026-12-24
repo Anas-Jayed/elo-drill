@@ -1,3 +1,5 @@
+import type { BatchValues } from '../prompts/batchPlan';
+
 export type Lang = 'en' | 'fr';
 
 const LANG_STORAGE_KEY = 'elo_drill_lang_v1';
@@ -220,6 +222,14 @@ export const UI_TEXT = {
       'Paste this prompt into any LLM together with your course notes, then upload or paste the JSON output below. Rich Socratic hints and per-option trap explanations are generated right inside the JSON — no API setup, no keys.',
     copyPrompt: 'Copy Prompt',
     copyFollowUpPrompt: 'Next Batch',
+    // --- Idea #6: question count control (slider + numeric input) ---
+    batchCountLabel: 'Questions per batch:',
+    batchCountSummary: (questionCount: number, v: BatchValues) =>
+      `${questionCount} questions = ${v.pairCount} ${
+        v.pairCount === 1 ? 'pair' : 'pairs'
+      } (${v.easyPairs} easy, ${v.mediumPairs} medium, ${v.hardPairs} hard)`,
+    batchCountTruncationHint:
+      'Large batches may be truncated by some AI assistants — 20 questions or fewer is safer.',
     courseFullyCoveredTitle: 'Course fully covered ✓',
     courseFullyCoveredDesc:
       'All concepts in your notes have been covered by earlier batches — nothing left to import.',
@@ -528,6 +538,14 @@ export const UI_TEXT = {
       'Collez cette invite dans n’importe quelle IA avec vos notes de cours, puis importez ou collez le JSON obtenu ci-dessous. Les indices socratiques et les explications par option sont générés directement dans le JSON — aucune configuration API, aucune clé.',
     copyPrompt: 'Copier l’invite',
     copyFollowUpPrompt: 'Lot suivant',
+    // --- Idée #6 : contrôle du nombre de questions (curseur + saisie) ---
+    batchCountLabel: 'Questions par lot :',
+    batchCountSummary: (questionCount: number, v: BatchValues) =>
+      `${questionCount} questions = ${v.pairCount} ${
+        v.pairCount === 1 ? 'paire' : 'paires'
+      } (${v.easyPairs} facile(s), ${v.mediumPairs} moyenne(s), ${v.hardPairs} difficile(s))`,
+    batchCountTruncationHint:
+      'Les gros lots peuvent être tronqués par certaines IA — 20 questions ou moins est plus sûr.',
     courseFullyCoveredTitle: 'Cours entièrement couvert ✓',
     courseFullyCoveredDesc:
       'Toutes les notions de votre cours ont déjà été couvertes par les lots précédents — rien d’autre à importer.',
