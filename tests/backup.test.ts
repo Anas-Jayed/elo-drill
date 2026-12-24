@@ -30,6 +30,7 @@ import {
   captureCorruptStorage,
   getCorruptStorageEvidence,
   importBackup,
+  isCorruptRaw,
   parseBackup,
   readDeckProgressMap,
   restoreSnapshot,
@@ -394,18 +395,18 @@ test('buildBackup: overlays the active deck progress, normalizes dangling ids, e
     deckProgress: { A: oldA, B: oldA } as Record<string, UserProgress>,
   };
 
-  const b = buildBackup(base, '2026-06-01T00:00:00.000Z');
+  const { backup: b } = buildBackup(base, '2026-06-01T00:00:00.000Z');
   assert.equal(b.version, 2);
   assert.equal(b.app, 'elo-drill');
   assert.equal(b.exportedAt, '2026-06-01T00:00:00.000Z');
   // Active deck's CURRENT in-memory progress wins over the stored map entry.
   assert.deepEqual(b.deckProgress, { A: progressIn, B: oldA });
   // Dangling active deck → null.
-  const dangling = buildBackup({ ...base, activeDeckId: 'ZZ', deckProgress: null }, 'x');
+  const { backup: dangling } = buildBackup({ ...base, activeDeckId: 'ZZ', deckProgress: null }, 'x');
   assert.equal(dangling.activeDeckId, null);
   assert.equal(dangling.deckProgress, null);
   // Map exists via the active deck alone.
-  const viaActive = buildBackup({ ...base, activeDeckId: 'A', deckProgress: null }, 'x');
+  const { backup: viaActive } = buildBackup({ ...base, activeDeckId: 'A', deckProgress: null }, 'x');
   assert.deepEqual(viaActive.deckProgress, { A: progressIn });
   // The lang key never appears anywhere in the payload.
   assert.equal(JSON.stringify(b).includes(LANG_KEY), false);
@@ -433,7 +434,7 @@ test('readDeckProgressMap: raw read, null when absent/corrupt/non-object', () =>
 test('buildBackup filters what restore would refuse: bad decks/questions/map entries', () => {
   const goodQ = validQuestion();
   const progressIn = { topicStats: {}, totalAnswered: 3 } as unknown as UserProgress;
-  const b = buildBackup({
+  const { backup: b, dropped } = buildBackup({
     pool: { questions: [goodQ, { id: 'bad' } as unknown as PoolQuestion], sources: [] },
     progress: progressIn,
     savedDecks: [
@@ -458,6 +459,17 @@ test('buildBackup filters what restore would refuse: bad decks/questions/map ent
   assert.deepEqual(b.savedDecks?.map((d) => d.id), ['A']);
   assert.equal(b.activeDeckId, null);
   assert.deepEqual(Object.keys(b.deckProgress ?? {}).sort(), ['A']);
+  // Reviewer 2026-12-24: silent filter drops are REPORTED, never hidden —
+  // the export UI shows the total so an incomplete backup can't pass as
+  // complete. Deck C's bad question counts in BOTH deckQuestions (filtered
+  // out of it) and savedDecks (the deck itself is dropped) — honest, not
+  // de-duped, per the BackupDropCounts doc.
+  assert.deepEqual(dropped, {
+    poolQuestions: 1, // { id: 'bad' }
+    deckQuestions: 1, // deck C's { nope: true }
+    savedDecks: 2, // B (empty) + C (empty after filtering)
+    progressEntries: 1, // C's { broken: true }
+  });
   // THE INVARIANT: the exported file passes restore validation — the app
   // never exports a file it would refuse to restore.
   assert.equal(parseBackup(JSON.stringify(b)).kind, 'v2');
@@ -471,7 +483,7 @@ test('buildBackup drops multi-answer questions mislabeled single-select (export 
     isMultiSelect: false,
   });
   const progressIn = { topicStats: {}, totalAnswered: 1 } as unknown as UserProgress;
-  const b = buildBackup({
+  const { backup: b, dropped } = buildBackup({
     pool: { questions: [goodQ, mislabeled], sources: [] },
     progress: progressIn,
     savedDecks: [],
@@ -481,6 +493,7 @@ test('buildBackup drops multi-answer questions mislabeled single-select (export 
     deckProgress: null,
   });
   assert.deepEqual(b.pool?.questions, [goodQ]);
+  assert.equal(dropped.poolQuestions, 1); // the mislabeled question is reported
   // THE INVARIANT again: the exported file passes restore validation.
   assert.equal(parseBackup(JSON.stringify(b)).kind, 'v2');
 });
@@ -496,7 +509,7 @@ test('importBackup v2: round-trip writes all 7 keys, reloads once, marker+lang u
     { id: 'B', name: 'Deck B', savedAt: 200, questions: [validQuestion({ id: 'q-2' })] },
   ];
   const poolIn = { questions: [validQuestion({ id: 'q-rt' })], sources: [] };
-  const backup = buildBackup(
+  const { backup } = buildBackup(
     {
       pool: poolIn,
       progress: progressIn,
@@ -1092,6 +1105,50 @@ test('captureCorruptStorage captures corrupt raws before startup overwrites; add
   const rescue = JSON.parse(buildRescueFile('2026-12-24T00:00:00.000Z'));
   assert.equal(rescue.kind, 'corrupt-storage-rescue');
   assert.equal(rescue.captured[DATA_STORAGE_KEYS.mistakes], corruptMap[DATA_STORAGE_KEYS.mistakes]);
+});
+
+test('isCorruptRaw progress/deckProgress strictness: loader-discard parity (reviewer 2026-12-24)', () => {
+  const P = DATA_STORAGE_KEYS.progress;
+  const D = DATA_STORAGE_KEYS.deckProgress;
+
+  // CLEAN progress stays clean: plain-object topicStats.
+  assert.equal(isCorruptRaw(P, '{"topicStats":{},"totalAnswered":1}'), false);
+  assert.equal(isCorruptRaw(P, '{"topicStats":{"t1":{"reps":2}},"totalAnswered":5}'), false);
+
+  // topicStats:null — loaders DISCARD it (!topicStats), old presence-check
+  // rule saw the key and captured nothing → silent loss. Capture it.
+  assert.equal(isCorruptRaw(P, '{"topicStats":null,"totalAnswered":3}'), true);
+
+  // Truthy-but-malformed topicStats — loaders KEEP it, migrateTopicStats
+  // silently reduces it to empty stats. Capture so the rescue file has the
+  // evidence (capture MORE than the loaders discard is the safe direction).
+  assert.equal(isCorruptRaw(P, '{"topicStats":[],"totalAnswered":3}'), true);
+  assert.equal(isCorruptRaw(P, '{"topicStats":"abc","totalAnswered":3}'), true);
+  assert.equal(isCorruptRaw(P, '[]'), true); // not progress-like at all
+  assert.equal(isCorruptRaw(P, '5'), true);
+
+  // deckProgress: every entry must be progress-like; ONE malformed entry
+  // means that deck's stats are silently lost at load → capture the raw.
+  const cleanEntry = '{"topicStats":{},"totalAnswered":1}';
+  assert.equal(isCorruptRaw(D, `{"A":${cleanEntry},"B":${cleanEntry}}`), false);
+  assert.equal(isCorruptRaw(D, `{"A":${cleanEntry},"B":{"broken":true}}`), true);
+  assert.equal(isCorruptRaw(D, `{"A":{"topicStats":null}}`), true);
+  assert.equal(isCorruptRaw(D, '"str"'), true); // non-object (already covered)
+  assert.equal(isCorruptRaw(D, '{}'), false); // empty map is valid
+
+  // Unchanged rules keep their behavior: plain strings and unknown keys are
+  // never "corrupt"; unparseable JSON always is.
+  assert.equal(isCorruptRaw(DATA_STORAGE_KEYS.activeDeckId, 'deck_A'), false);
+  // Unknown (non-data) keys fall through the switch → never corrupt. NOTE:
+  // the content must be valid JSON — unparseable raws are corrupt for ANY
+  // key via the early parse-failure return (that is why the lang test in
+  // the capture test above never reaches this path with its bare 'fr').
+  assert.equal(isCorruptRaw('elo_drill_lang_v1', '"fr"'), false);
+  assert.equal(isCorruptRaw(P, '{broken json'), true);
+  // Saved decks / subject categories keep the array rule.
+  assert.equal(isCorruptRaw(DATA_STORAGE_KEYS.savedDecks, '[]'), false);
+  assert.equal(isCorruptRaw(DATA_STORAGE_KEYS.savedDecks, '{}'), true);
+  assert.equal(isCorruptRaw(DATA_STORAGE_KEYS.subjectCategories, '[]'), false);
 });
 
 // --- 9. Schema marker (ruling 3) ---

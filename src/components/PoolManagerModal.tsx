@@ -110,7 +110,10 @@ interface PoolManagerModalProps {
   onDeleteSavedDeck: (deckId: string) => void;
   onClearProgress: () => void;
   onClearPool: () => void;
-  onExportBackup?: () => void;
+  /** Reviewer 2026-12-24: export may return warnings (self-check failure,
+   * dropped items, export failure) — the file is still offered, but the
+   * user must see them. */
+  onExportBackup?: () => { warnings: string[] } | undefined;
   /**
    * Idea #7: async import returning the UI result (message + optional rescue
    * file). The modal awaits it and renders the notice; on success the page
@@ -310,7 +313,7 @@ export function PoolManagerModal({
   }, []);
   const [isDragging, setIsDragging] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{
-    kind: 'success' | 'error';
+    kind: 'success' | 'error' | 'warning';
     title: string;
     details: string[];
     fixPrompt?: string;
@@ -1325,13 +1328,17 @@ export function PoolManagerModal({
             className={`rounded-lg border px-3.5 py-2.5 text-xs ${
               statusNotice.kind === 'success'
                 ? 'border-[#10B981]/40 bg-[#0A1F1B] text-[#6EE7B7]'
-                : 'border-[#EF4444]/40 bg-[#231016] text-[#FCA5A5]'
+                : statusNotice.kind === 'warning'
+                  ? 'border-[#F59E0B]/40 bg-[#221A05] text-[#FCD34D]'
+                  : 'border-[#EF4444]/40 bg-[#231016] text-[#FCA5A5]'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
               <div className="flex items-center gap-2">
                 {statusNotice.kind === 'success' ? (
                   <Check className="h-3.5 w-3.5 shrink-0" />
+                ) : statusNotice.kind === 'warning' ? (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 ) : (
                   <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 )}
@@ -1631,7 +1638,16 @@ export function PoolManagerModal({
                 {onExportBackup && (
                   <button
                     type="button"
-                    onClick={onExportBackup}
+                    onClick={() => {
+                      const result = onExportBackup();
+                      if (result && result.warnings.length > 0) {
+                        setStatusNotice({
+                          kind: 'warning',
+                          title: t.backupExportWarnTitle,
+                          details: result.warnings,
+                        });
+                      }
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-md border border-[#243247] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#7DD3FC]"
                   >
                     <Download className="h-3.5 w-3.5" />

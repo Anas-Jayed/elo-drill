@@ -212,9 +212,12 @@ function isValidBackupDeck(d: unknown): boolean {
  * object, so only malformed files fail here. Entries INSIDE topicStats are
  * sanitized by migrateTopicStats at restore time (the same path live storage
  * takes), so the predicate guards only the accept-vs-discard shape.
- * isCorruptRaw deliberately stays at the loader-shape level: a null
- * topicStats holds no recoverable data, so there is nothing for a rescue
- * file to capture.
+ *
+ * isCorruptRaw applies the SAME strict predicate to every stored progress
+ * raw (reviewer 2026-12-24): truthy malformed values like `[]` or `"abc"`
+ * pass the loaders' falsy rule, yet migrateTopicStats silently reduces them
+ * to empty stats — capturing them keeps rescue evidence. Capturing slightly
+ * MORE than the loaders discard is the safe direction for a rescue file.
  */
 function isValidBackupProgressLike(p: unknown): p is Record<string, unknown> {
   return (
@@ -233,36 +236,71 @@ function isValidBackupProgressLike(p: unknown): p is Record<string, unknown> {
  * Everything is FILTERED with the same predicates restore validation uses
  * (reviewer 2026-12-24), so the app never exports a file it would refuse to
  * restore. The active deck is resolved AFTER deck filtering.
+ *
+ * The filters drop invalid items SILENTLY from the payload, so buildBackup
+ * also returns per-category DROP COUNTS (reviewer 2026-12-24): the export UI
+ * reports them instead of letting an incomplete backup pass as complete.
  */
+export interface BackupDropCounts {
+  /** Invalid questions filtered out of the main pool. */
+  poolQuestions: number;
+  /** Invalid questions filtered out of saved decks (per-deck filter; counts
+   * questions of decks later dropped entirely too — honest, not de-duped). */
+  deckQuestions: number;
+  /** Saved decks dropped entirely (invalid, or empty after filtering). */
+  savedDecks: number;
+  /** deckProgress entries dropped for not being progress-like. */
+  progressEntries: number;
+}
+
+export interface BuildBackupResult {
+  backup: BackupV2;
+  dropped: BackupDropCounts;
+}
+
 export function buildBackup(
   input: BuildBackupInput,
   exportedAt: string = new Date().toISOString()
-): BackupV2 {
+): BuildBackupResult {
   const questions = input.pool.questions.filter(isValidBackupQuestion);
-  const savedDecks = input.savedDecks
-    .map((d) => ({ ...d, questions: d.questions.filter(isValidBackupQuestion) }))
-    .filter((d) => isValidBackupDeck(d));
+  let deckQuestions = 0;
+  const mappedDecks = input.savedDecks.map((d) => {
+    const kept = d.questions.filter(isValidBackupQuestion);
+    deckQuestions += d.questions.length - kept.length;
+    return { ...d, questions: kept };
+  });
+  const savedDecks = mappedDecks.filter(isValidBackupDeck);
   const activeDeckId =
     input.activeDeckId !== null && savedDecks.some((d) => d.id === input.activeDeckId)
       ? input.activeDeckId
       : null;
   const map: Record<string, UserProgress> = {};
+  let progressEntries = 0;
   for (const [deckId, prog] of Object.entries(input.deckProgress ?? {})) {
     if (isValidBackupProgressLike(prog)) map[deckId] = prog;
+    else progressEntries += 1;
   }
   if (activeDeckId !== null) map[activeDeckId] = input.progress;
   const hasMap = input.deckProgress !== null || activeDeckId !== null;
   return {
-    app: 'elo-drill',
-    version: BACKUP_SCHEMA_VERSION,
-    exportedAt,
-    pool: { ...input.pool, questions },
-    progress: input.progress,
-    savedDecks,
-    deckProgress: hasMap ? map : null,
-    activeDeckId,
-    subjectCategories: input.subjectCategories,
-    mistakes: input.mistakes,
+    backup: {
+      app: 'elo-drill',
+      version: BACKUP_SCHEMA_VERSION,
+      exportedAt,
+      pool: { ...input.pool, questions },
+      progress: input.progress,
+      savedDecks,
+      deckProgress: hasMap ? map : null,
+      activeDeckId,
+      subjectCategories: input.subjectCategories,
+      mistakes: input.mistakes,
+    },
+    dropped: {
+      poolQuestions: input.pool.questions.length - questions.length,
+      deckQuestions,
+      savedDecks: input.savedDecks.length - savedDecks.length,
+      progressEntries,
+    },
   };
 }
 
@@ -793,7 +831,12 @@ export function getCorruptStorageEvidence(): ReadonlyMap<string, string> {
   return corruptStorageEvidence;
 }
 
-function isCorruptRaw(key: string, raw: string): boolean {
+/**
+ * Exported for direct unit tests of the capture rule (reviewer 2026-12-24):
+ * the module-level evidence map is add-only, so per-shape coverage needs a
+ * pure entry point.
+ */
+export function isCorruptRaw(key: string, raw: string): boolean {
   // activeDeckId is a plain string, not JSON — it cannot be "corrupt".
   if (key === DATA_STORAGE_KEYS.activeDeckId) return false;
   let parsed: unknown;
@@ -808,11 +851,18 @@ function isCorruptRaw(key: string, raw: string): boolean {
         !isPlainObject(parsed) || !Array.isArray((parsed as { questions?: unknown }).questions)
       );
     case DATA_STORAGE_KEYS.progress:
-      return !isPlainObject(parsed) || !('topicStats' in (parsed as object));
+      // STRICTER than the loader's discard rule on purpose (reviewer
+      // 2026-12-24): truthy malformed topicStats (e.g. [] or "abc") passes
+      // the loaders' falsy check, yet migrateTopicStats silently reduces it
+      // to empty stats — capture it so the rescue file keeps the evidence.
+      return !isValidBackupProgressLike(parsed);
     case DATA_STORAGE_KEYS.savedDecks:
       return !Array.isArray(parsed);
     case DATA_STORAGE_KEYS.deckProgress:
-      return !isPlainObject(parsed);
+      // Same strictness per entry: one malformed entry means that deck's
+      // stats are silently lost at load — capture the whole raw.
+      if (!isPlainObject(parsed)) return true;
+      return Object.values(parsed).some((v) => !isValidBackupProgressLike(v));
     case DATA_STORAGE_KEYS.subjectCategories:
       return !Array.isArray(parsed);
     case DATA_STORAGE_KEYS.mistakes:

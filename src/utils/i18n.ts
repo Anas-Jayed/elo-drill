@@ -304,6 +304,13 @@ export const UI_TEXT = {
     backupRejectInvalidPayload: 'Could not restore — backup contains invalid data.',
     backupRejectNotProgress: 'Could not restore — file is not an ELO Drill backup or progress file.',
     backupDateUnknown: 'unknown date',
+    // Reviewer 2026-12-24 — export self-check + dropped-item warnings
+    backupExportWarnTitle: 'Backup exported with warnings',
+    backupSelfCheckWarn:
+      'The exported file failed self-validation and may not be restorable — it is still offered because it may be your only copy.',
+    backupDroppedWarn: (n: number) =>
+      `${n} invalid item${n === 1 ? '' : 's'} were left out of this backup.`,
+    backupExportFailed: 'Backup export failed — no file was downloaded.',
     corruptStorageWarning:
       'Some stored data was corrupt and could not be loaded. A rescue copy was captured before startup overwrote it.',
     corruptStorageRescueBtn: 'Download rescue file',
@@ -634,6 +641,13 @@ export const UI_TEXT = {
     backupRejectNotProgress:
       'Impossible de restaurer : le fichier n’est pas une sauvegarde ELO Drill.',
     backupDateUnknown: 'date inconnue',
+    // Revue 2026-12-24 — auto-vérification à l'export + avertissements d'éléments exclus
+    backupExportWarnTitle: 'Sauvegarde exportée avec avertissements',
+    backupSelfCheckWarn:
+      'Le fichier exporté a échoué à l’auto-vérification et pourrait ne pas être restaurable — il est quand même proposé car c’est peut-être votre seule copie.',
+    backupDroppedWarn: (n: number) =>
+      `${n} élément${n === 1 ? '' : 's'} invalide${n === 1 ? '' : 's'} ont été exclus de cette sauvegarde.`,
+    backupExportFailed: 'Échec de l’export de la sauvegarde — aucun fichier n’a été téléchargé.',
     corruptStorageWarning:
       'Certaines données stockées étaient corrompues et n’ont pas pu être chargées. Une copie de secours a été capturée avant que le démarrage ne les écrase.',
     corruptStorageRescueBtn: 'Télécharger le fichier de secours',

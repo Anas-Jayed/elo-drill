@@ -755,13 +755,13 @@ export default function App() {
     setView('pools');
   }, [activeDeckId]);
 
-  const handleExportBackup = useCallback(() => {
+  const handleExportBackup = useCallback((): { warnings: string[] } | undefined => {
     try {
       // Idea #7: full v2 snapshot — in-memory state for everything React
       // holds; the deck progress map comes from storage with the active
       // deck's CURRENT progress overlaid (buildBackup does the overlay and
       // normalizes dangling active-deck ids to null).
-      const backup = buildBackup({
+      const { backup, dropped } = buildBackup({
         pool: { questions: pool, sources, chapterNotes },
         progress,
         savedDecks,
@@ -770,14 +770,31 @@ export default function App() {
         mistakes: mistakeStore,
         deckProgress: readDeckProgressMap(window.localStorage),
       });
+      const json = JSON.stringify(backup, null, 2);
+      // Reviewer 2026-12-24: self-check the EXACT string being downloaded.
+      // On failure the file is STILL offered (it may be the user's only
+      // copy) — but the user must be warned.
+      const selfCheckOk = parseBackup(json).kind === 'v2';
       downloadBackupJson(
-        JSON.stringify(backup, null, 2),
+        json,
         `elo-drill-backup-${new Date().toISOString().slice(0, 10)}.elo-backup.json`
       );
+      // buildBackup filters invalid items silently — report what was left
+      // out so an incomplete backup never passes as complete.
+      const droppedTotal =
+        dropped.poolQuestions +
+        dropped.deckQuestions +
+        dropped.savedDecks +
+        dropped.progressEntries;
+      const warnings: string[] = [];
+      if (!selfCheckOk) warnings.push(t.backupSelfCheckWarn);
+      if (droppedTotal > 0) warnings.push(t.backupDroppedWarn(droppedTotal));
+      return warnings.length > 0 ? { warnings } : undefined;
     } catch {
-      // Ignore export errors
+      // Never fail silently (reviewer 2026-12-24): no file means say so.
+      return { warnings: [t.backupExportFailed] };
     }
-  }, [pool, sources, chapterNotes, progress, savedDecks, activeDeckId, categories, mistakeStore]);
+  }, [pool, sources, chapterNotes, progress, savedDecks, activeDeckId, categories, mistakeStore, t]);
 
   const handleImportBackup = useCallback(
     async (rawJson: string): Promise<ImportBackupUiResult> => {
