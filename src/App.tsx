@@ -27,12 +27,24 @@ import {
   resolveMatchingCategory,
 } from './engine/poolParser';
 import {
+  buildSeedStore,
+  computePoolQuestionKeys,
+  emptyMistakeStore,
+  historyEntryToNotebookAnswer,
+  mergeStores,
+  recordAnswer,
+  removePoolEntries,
+  validateMistakeStore,
+  type MistakeStore,
+} from './engine/mistakeNotebook';
+import {
   clearPersistedPool,
   clearPersistedProgress,
   deleteDeckProgress,
   loadActiveDeckId,
   loadAllDeckProgressSummaries,
   loadDeckProgress,
+  loadMistakes,
   loadPersistedPool,
   loadPersistedProgress,
   loadSavedDecks,
@@ -40,6 +52,7 @@ import {
   migrateUserProgress,
   saveActiveDeckId,
   saveDeckProgress,
+  saveMistakes,
   savePersistedPool,
   savePersistedProgress,
   saveSavedDecks,
@@ -137,6 +150,7 @@ function loadInitialState(): {
   activeDeckId: string | null;
   progress: UserProgress;
   firstQuestion: RenderedQuestion | null;
+  mistakes: MistakeStore;
 } {
   const persistedPool = loadPersistedPool();
   let savedDecks = loadSavedDecks();
@@ -173,6 +187,23 @@ function loadInitialState(): {
       ? selectNextQuestion(persistedPool.questions, progress, null)
       : null;
 
+  // Mistake notebook (idea #4): seed ONCE from EVERY stored progress record
+  // (global key + each deck key) when the notebook key is absent. Raw reads
+  // happen before syncProgressWithPool prunes, so misses that pruning would
+  // drop are kept. The result is saved even when empty so reseeding never
+  // happens (a cleared notebook stays cleared across reloads).
+  let mistakes = loadMistakes();
+  if (mistakes === null) {
+    const seedHistories = [loadPersistedProgress()?.answerHistory];
+    const deckIds = new Set<string>(savedDecks.map((d) => d.id));
+    if (activeDeckId) deckIds.add(activeDeckId);
+    for (const deckId of deckIds) {
+      seedHistories.push(loadDeckProgress(deckId)?.answerHistory);
+    }
+    mistakes = buildSeedStore(seedHistories);
+    saveMistakes(mistakes);
+  }
+
   return {
     pool: persistedPool.questions,
     sources: persistedPool.sources,
@@ -181,6 +212,7 @@ function loadInitialState(): {
     activeDeckId,
     progress,
     firstQuestion,
+    mistakes,
   };
 }
 
@@ -205,6 +237,7 @@ export default function App() {
   });
   const [activeDeckId, setActiveDeckId] = useState<string | null>(initial.activeDeckId);
   const [progress, setProgress] = useState<UserProgress>(initial.progress);
+  const [mistakeStore, setMistakeStore] = useState<MistakeStore>(initial.mistakes);
   const [focusTopic, setFocusTopic] = useState<string | null>(null);
 
   const [currentQuestion, setCurrentQuestion] = useState<RenderedQuestion | null>(
@@ -579,6 +612,12 @@ export default function App() {
     savePersistedProgress(freshProgress);
     if (activeDeckId) saveDeckProgress(activeDeckId, freshProgress);
     setProgress(freshProgress);
+    // "Reset progress" removes ONLY the current pool's notebook entries;
+    // other decks' mistakes stay intact (the notebook spans all decks).
+    const poolKeys = computePoolQuestionKeys(pool);
+    const nextMistakes = removePoolEntries(mistakeStore, poolKeys);
+    saveMistakes(nextMistakes);
+    setMistakeStore(nextMistakes);
     setFocusTopic(null);
     setLastTelemetry(null);
     setSession(createFreeSession());
@@ -595,7 +634,15 @@ export default function App() {
       setSubmitted(false);
       setFeedback(null);
     }
-  }, [activeDeckId, pool, topics]);
+  }, [activeDeckId, pool, topics, mistakeStore]);
+
+  // "Clear notebook" empties EVERYTHING (all decks). Saving an empty store
+  // (not removing the key) prevents the startup reseed from rebuilding it.
+  const handleClearNotebook = useCallback(() => {
+    const empty = emptyMistakeStore();
+    saveMistakes(empty);
+    setMistakeStore(empty);
+  }, []);
 
   const handleClearPool = useCallback(() => {
     clearPersistedPool();
@@ -624,6 +671,8 @@ export default function App() {
         version: 1,
         exportedAt: new Date().toISOString(),
         progress,
+        // Idea #4: additive notebook field (older importers ignore unknown keys).
+        mistakes: mistakeStore,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -637,15 +686,34 @@ export default function App() {
     } catch {
       // Ignore export errors
     }
-  }, [progress]);
+  }, [progress, mistakeStore]);
 
   const handleImportBackup = useCallback(
     (rawJson: string): boolean => {
       try {
-        const parsed = JSON.parse(rawJson) as { progress?: Partial<UserProgress> } & Partial<UserProgress>;
+        const parsed = JSON.parse(rawJson) as {
+          progress?: Partial<UserProgress>;
+          mistakes?: unknown;
+        } & Partial<UserProgress>;
         const candidate = parsed.progress ?? parsed;
         if (!candidate || typeof candidate !== 'object' || !candidate.topicStats) return false;
-        const restored = syncProgressWithPool(migrateUserProgress(candidate), pool);
+        // Notebook (idea #4): additive field. Extract + validate BEFORE any
+        // progress handling so it never enters UserProgress (migrateUserProgress
+        // drops unknown fields anyway — belt and braces).
+        const incomingMistakes =
+          validateMistakeStore(parsed.mistakes) ??
+          validateMistakeStore((candidate as { mistakes?: unknown }).mistakes);
+        const progressCandidate: Partial<UserProgress> = { ...candidate };
+        delete (progressCandidate as { mistakes?: unknown }).mistakes;
+        // Older backups without `mistakes`: rebuild from the imported
+        // answerHistory BEFORE syncProgressWithPool prunes (keeps misses that
+        // pruning would otherwise drop).
+        const importedStore = incomingMistakes ?? buildSeedStore([progressCandidate.answerHistory]);
+        // The notebook spans all decks: MERGE, never replace.
+        const merged = mergeStores(loadMistakes() ?? mistakeStore, importedStore);
+        saveMistakes(merged);
+        setMistakeStore(merged);
+        const restored = syncProgressWithPool(migrateUserProgress(progressCandidate), pool);
         setProgress(restored);
         savePersistedProgress(restored);
         if (activeDeckId) saveDeckProgress(activeDeckId, restored);
@@ -654,7 +722,7 @@ export default function App() {
         return false;
       }
     },
-    [activeDeckId, pool]
+    [activeDeckId, pool, mistakeStore]
   );
 
   const handleStartSessionMode = useCallback(
@@ -735,6 +803,26 @@ export default function App() {
     );
     setLastTelemetry(telemetrySnapshot);
     setProgress(nextProgress);
+    // Mistake notebook (idea #4, Opus ruling): record EVERY valid answer —
+    // including correct ones (they can resolve entries). Read back the history
+    // entry the engine just wrote so live keys and seeded keys are identical by
+    // construction; invalid (spam) attempts carry isValidAttempt:false and are
+    // skipped by recordAnswer. Runs in the event callback, never inside a
+    // setState updater (StrictMode double-run hazard); a notebook failure can
+    // never block the answer.
+    try {
+      const lastEntry = nextProgress.answerHistory[nextProgress.answerHistory.length - 1];
+      if (lastEntry && lastEntry.questionId === currentQuestion.source.id) {
+        const notebookAnswer = historyEntryToNotebookAnswer(lastEntry);
+        if (notebookAnswer) {
+          const nextStore = recordAnswer(loadMistakes() ?? mistakeStore, notebookAnswer);
+          saveMistakes(nextStore);
+          setMistakeStore(nextStore);
+        }
+      }
+    } catch {
+      // Notebook is best-effort; never block answering
+    }
     setFeedback(result);
     setSubmitted(true);
 
@@ -758,7 +846,7 @@ export default function App() {
         };
       });
     }
-  }, [currentQuestion, hintUsed, progress, selectedIndices, session.mode, submitted, telemetry]);
+  }, [currentQuestion, hintUsed, progress, selectedIndices, session.mode, submitted, telemetry, mistakeStore]);
 
   const handleNext = useCallback(() => {
     if (!submitted || pool.length === 0) return;
@@ -1035,6 +1123,7 @@ export default function App() {
           <AnalyticsPanel
             pool={pool}
             progress={progress}
+            mistakeStore={mistakeStore}
             lang={lang}
             onBack={() => setView('quiz')}
             onDrillTopic={handleDrillTopic}
@@ -1042,8 +1131,12 @@ export default function App() {
         ) : effectiveView === 'history' ? (
           <HistoryPanel
             answerHistory={progress.answerHistory}
+            pool={pool}
+            mistakeStore={mistakeStore}
             lang={lang}
             onBack={() => setView('quiz')}
+            onClearNotebook={handleClearNotebook}
+            onDrillTopic={handleDrillTopic}
           />
         ) : effectiveView === 'pools' || !currentQuestion ? (
           <div className="my-auto w-full">

@@ -7,14 +7,19 @@ import {
   EyeOff,
   X,
 } from 'lucide-react';
-import type { AnswerHistoryEntry, BehavioralState } from '../types/quiz';
+import type { AnswerHistoryEntry, BehavioralState, PoolQuestion } from '../types/quiz';
+import { computePoolQuestionKeys, type MistakeStore } from '../engine/mistakeNotebook';
 import { FormatCodeText } from '../utils/formatCodeText';
 import { UI_TEXT, type Lang } from '../utils/i18n';
 
 interface HistoryPanelProps {
   answerHistory: AnswerHistoryEntry[];
+  pool: PoolQuestion[];
+  mistakeStore: MistakeStore;
   lang: Lang;
   onBack: () => void;
+  onClearNotebook: () => void;
+  onDrillTopic: (topic: string) => void;
 }
 
 type StatusFilter = 'all' | 'missed' | 'struggled' | 'distracted';
@@ -59,11 +64,38 @@ function tierClasses(tier: AnswerHistoryEntry['difficultyTier']): string {
   return 'border-[#EF4444]/40 bg-[#281118] text-[#F87171]';
 }
 
-export function HistoryPanel({ answerHistory, lang, onBack }: HistoryPanelProps) {
+export function HistoryPanel({
+  answerHistory,
+  pool,
+  mistakeStore,
+  lang,
+  onBack,
+  onClearNotebook,
+  onDrillTopic,
+}: HistoryPanelProps) {
   const t = UI_TEXT[lang];
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [topicFilter, setTopicFilter] = useState<string>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  // Mistake notebook (idea #4): current pool by default, "All decks" toggle;
+  // entries outside the active pool cannot be drilled.
+  const [notebookScope, setNotebookScope] = useState<'pool' | 'all'>('pool');
+  const [showResolved, setShowResolved] = useState(false);
+
+  const poolKeys = useMemo(() => computePoolQuestionKeys(pool), [pool]);
+  const notebookEntries = useMemo(() => {
+    const scoped =
+      notebookScope === 'pool'
+        ? mistakeStore.entries.filter((e) => poolKeys.has(e.questionKey))
+        : mistakeStore.entries;
+    const visible = showResolved ? scoped : scoped.filter((e) => e.resolvedAtMs === undefined);
+    // Unresolved first, then most recently missed (same order as capEntries).
+    return [...visible].sort(
+      (a, b) =>
+        Number(a.resolvedAtMs !== undefined) - Number(b.resolvedAtMs !== undefined) ||
+        b.lastMissedAtMs - a.lastMissedAtMs
+    );
+  }, [mistakeStore, notebookScope, showResolved, poolKeys]);
 
   const newestFirst = useMemo(() => [...answerHistory].reverse(), [answerHistory]);
 
@@ -159,6 +191,132 @@ export function HistoryPanel({ answerHistory, lang, onBack }: HistoryPanelProps)
           </button>
         </div>
       </div>
+
+      {/* Mistake notebook (idea #4): permanent, compact, pool-scoped */}
+      <section className="mb-5 rounded-lg border border-[#1B2434] bg-[#0C1322] p-3.5">
+        <div className="mb-2.5 flex flex-wrap items-center gap-2">
+          <h3 className="font-display text-sm font-semibold text-[#F8FAFC]">
+            {t.notebookTitle}
+            <span className="ml-2 font-mono text-xs font-normal text-[#64748B] tabular-nums">
+              {notebookEntries.length}
+            </span>
+          </h3>
+          <div className="ml-auto flex flex-wrap items-center gap-1">
+            <div className="flex items-center gap-0.5 rounded-md border border-[#1B2434] bg-[#090D15] p-0.5">
+              <button
+                type="button"
+                onClick={() => setNotebookScope('pool')}
+                aria-pressed={notebookScope === 'pool'}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                  notebookScope === 'pool'
+                    ? 'bg-[#1B2434] text-[#38BDF8]'
+                    : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+                }`}
+              >
+                {t.notebookScopePool}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNotebookScope('all')}
+                aria-pressed={notebookScope === 'all'}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                  notebookScope === 'all'
+                    ? 'bg-[#1B2434] text-[#38BDF8]'
+                    : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+                }`}
+              >
+                {t.notebookScopeAll}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowResolved((v) => !v)}
+                aria-pressed={showResolved}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                  showResolved
+                    ? 'bg-[#1B2434] text-[#38BDF8]'
+                    : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+                }`}
+              >
+                {t.notebookShowResolved}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onClearNotebook}
+              disabled={mistakeStore.entries.length === 0}
+              className="inline-flex items-center gap-1 rounded-md border border-[#1E293B] bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#EF4444]/40 hover:text-[#FCA5A5] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <X className="h-3 w-3" />
+              <span>{t.notebookClear}</span>
+            </button>
+          </div>
+        </div>
+
+        {notebookEntries.length === 0 ? (
+          <p className="text-xs text-[#64748B]">{t.notebookEmpty}</p>
+        ) : (
+          <ul className="space-y-2">
+            {notebookEntries.map((entry) => {
+              const inPool = poolKeys.has(entry.questionKey);
+              return (
+                <li
+                  key={entry.questionKey}
+                  className="rounded-md border border-[#1B2434] bg-[#090D15] px-3 py-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-[#E2E8F0]">
+                      {entry.label}
+                    </span>
+                    {entry.resolvedAtMs !== undefined ? (
+                      <span className="shrink-0 rounded border border-[#10B981]/40 bg-[#0B2620] px-1.5 py-0.5 text-[10px] font-semibold text-[#34D399]">
+                        {t.notebookResolvedBadge}
+                      </span>
+                    ) : (
+                      <span className="shrink-0 rounded border border-[#EF4444]/40 bg-[#281118] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FCA5A5] tabular-nums">
+                        {t.notebookMissesLabel(entry.missCount)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDrillTopic(entry.topic)}
+                      disabled={!inPool}
+                      title={!inPool ? t.notebookOutOfPool : undefined}
+                      className="shrink-0 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-2 py-0.5 text-[10px] font-semibold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/20 disabled:cursor-not-allowed disabled:border-[#1E293B] disabled:bg-transparent disabled:text-[#475569]"
+                    >
+                      {t.drillBtn}
+                    </button>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10px] text-[#64748B] tabular-nums">
+                    <span>{entry.topic}</span>
+                    <span>
+                      {t.notebookLastMissed}: {new Date(entry.lastMissedAtMs).toLocaleString()}
+                    </span>
+                    {entry.resolvedAtMs !== undefined && (
+                      <span>
+                        {t.notebookResolvedOn}: {new Date(entry.resolvedAtMs).toLocaleString()}
+                      </span>
+                    )}
+                    {!inPool && <span className="text-[#475569]">· {t.notebookOutOfPool}</span>}
+                  </div>
+                  {entry.lastWrongOptions.length > 0 && (
+                    <ul className="mt-1.5 space-y-1">
+                      {entry.lastWrongOptions.map((opt, idx) => (
+                        <li
+                          key={idx}
+                          className="flex items-start gap-1.5 rounded border border-[#EF4444]/25 bg-[#281118]/40 px-2 py-1 text-[11px] text-[#FCA5A5]"
+                        >
+                          <X className="mt-0.5 h-2.5 w-2.5 shrink-0" />
+                          <span className="flex-1 leading-snug">{opt}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       {/* Filter Bar */}
       {answerHistory.length > 0 && (

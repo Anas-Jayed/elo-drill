@@ -15,6 +15,11 @@ import {
 import { computeMasteryDiagnostics } from '../engine/eloEngine';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
 import { computeEligibleCalibrationMetrics } from '../engine/psychometrics';
+import {
+  computePoolQuestionKeys,
+  mostMissedTopics,
+  type MistakeStore,
+} from '../engine/mistakeNotebook';
 import type {
   BehavioralState,
   ConceptStatus,
@@ -27,6 +32,7 @@ import { UI_TEXT, type Lang } from '../utils/i18n';
 interface AnalyticsPanelProps {
   pool: PoolQuestion[];
   progress: UserProgress;
+  mistakeStore: MistakeStore;
   lang: Lang;
   onBack: () => void;
   onDrillTopic: (topic: string) => void;
@@ -114,6 +120,7 @@ function MasteryBar({ pct, color }: { pct: number; color: string }) {
 export function AnalyticsPanel({
   pool,
   progress,
+  mistakeStore,
   lang,
   onBack,
   onDrillTopic,
@@ -268,6 +275,17 @@ export function AnalyticsPanel({
       struggleCount: progress.conceptStats[c.conceptId]?.struggleCount ?? 0,
     }));
   }, [diagnostics.weakestConcepts, progress.conceptStats]);
+
+  // Idea #4: "Most missed" rollup — current pool only (topic names also
+  // collide across pools), unresolved entries only, computed at render time.
+  const mostMissed = useMemo(() => {
+    const keys = computePoolQuestionKeys(pool);
+    const inPool: MistakeStore = {
+      version: 1,
+      entries: mistakeStore.entries.filter((e) => keys.has(e.questionKey)),
+    };
+    return mostMissedTopics(inPool, 5);
+  }, [pool, mistakeStore]);
 
   return (
     <div className="mx-auto w-full max-w-5xl">
@@ -552,6 +570,40 @@ export function AnalyticsPanel({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Most missed (idea #4 notebook rollup — current pool, render-time) */}
+      <div className="mt-4 rounded-lg border border-[#1B2434] bg-[#111827] p-4">
+        <div className="mb-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#FB923C]">
+          <Crosshair className="h-3.5 w-3.5" />
+          <span>{t.mostMissedTitle}</span>
+        </div>
+        {mostMissed.length === 0 ? (
+          <p className="text-xs text-[#64748B]">{t.mostMissedEmpty}</p>
+        ) : (
+          <div className="space-y-2">
+            {mostMissed.map((row) => (
+              <div
+                key={row.topic}
+                className="flex items-center justify-between gap-2 rounded-md border border-[#1B2434] bg-[#0D131F] p-2.5"
+              >
+                <span className="truncate text-xs font-medium text-[#E2E8F0]">{row.topic}</span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="font-mono text-[10px] text-[#FCA5A5] tabular-nums">
+                    {t.mostMissedCountLabel(row.misses)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onDrillTopic(row.topic)}
+                    className="rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-2 py-0.5 text-[10px] font-semibold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/20"
+                  >
+                    {t.drillBtn}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Weakest Concepts Table */}

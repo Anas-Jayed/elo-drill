@@ -10,6 +10,7 @@ import {
   type UserProgress,
 } from '../types/quiz';
 import { isValidLogPosterior, summarizeEapPosterior } from './psychometrics';
+import { validateMistakeStore, type MistakeStore } from './mistakeNotebook';
 
 const VALID_DIFFICULTY_MODES: DifficultyMode[] = ['adaptive', 'easy', 'medium', 'hard'];
 const VALID_CONCEPT_STATUSES = new Set<ConceptStatus>([
@@ -527,5 +528,37 @@ export function loadAllDeckProgressSummaries(): Record<string, DeckProgressSumma
     return out;
   } catch {
     return {};
+  }
+}
+
+// --- Idea #4: Mistake notebook (separate compact store; answerHistory cap untouched) ---
+
+const MISTAKES_STORAGE_KEY = 'elo_drill_mistakes_v1';
+
+/**
+ * Load the mistake notebook. Returns null when the key is absent or the stored
+ * JSON is corrupt/unusable — callers may then re-seed (self-healing).
+ * Never throws.
+ */
+export function loadMistakes(): MistakeStore | null {
+  try {
+    const raw = window.localStorage.getItem(MISTAKES_STORAGE_KEY);
+    if (!raw) return null;
+    return validateMistakeStore(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Save the mistake notebook. A failed save (quota, private mode) never blocks
+ * an answer; returns success so callers can log/ignore deliberately.
+ */
+export function saveMistakes(store: MistakeStore): boolean {
+  try {
+    window.localStorage.setItem(MISTAKES_STORAGE_KEY, JSON.stringify(store));
+    return true;
+  } catch {
+    return false;
   }
 }
