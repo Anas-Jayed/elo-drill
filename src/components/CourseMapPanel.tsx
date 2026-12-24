@@ -14,6 +14,7 @@ import { computeExamReadinessPrediction } from '../engine/psychometrics';
 import type { ChapterOverview, PoolQuestion, UserProgress } from '../types/quiz';
 import { FormatCodeText } from '../utils/formatCodeText';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import { tierLabel } from '../utils/tierLabel';
 
 interface CourseMapPanelProps {
   pool: PoolQuestion[];
@@ -234,7 +235,15 @@ export function CourseMapPanel({
                       <span className="font-semibold text-[#F8FAFC]">
                         {ch.seenConcepts > 0 ? `${ch.masteryPct}%` : '—'}
                       </span>{' '}
-                      <span className="text-[#64748B]">(Elo {ch.elo})</span>
+                      <span className="text-[#64748B]">
+                        {ch.seenConcepts > 0 ? (
+                          <span title={`Elo ${ch.elo}`}>
+                            {t.levelLabel(tierLabel(ch.elo, t))}
+                          </span>
+                        ) : (
+                          t.levelNew
+                        )}
+                      </span>
                     </span>
                     <span className="text-[#64748B]">{coveragePct}%</span>
                   </div>

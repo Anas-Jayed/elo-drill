@@ -143,6 +143,12 @@ export function TopEloBar({
         )
       : INITIAL_TOPIC_ELO;
 
+  // Idea #3 (Opus ruling b): when no topic has been answered yet, the Topics
+  // button shows "New" instead of an average level built from default Elos.
+  const anyTopicAnswered = topics.some(
+    (topic) => (topicStats[topic]?.answered ?? 0) > 0
+  );
+
   const modeLabel: Record<DifficultyMode, string> = {
     adaptive: t.modeAdaptive,
     easy: t.modeEasy,
@@ -214,7 +220,8 @@ export function TopEloBar({
               <div
                 className="flex items-center rounded-md border border-[#1E293B] bg-[#111827] p-0.5"
                 role="group"
-                aria-label="Difficulty mode"
+                aria-label={t.difficultyModeLabel}
+                title={t.difficultyModeLabel}
               >
                 {DIFFICULTY_MODES.map((mode) => (
                   <button
@@ -307,7 +314,9 @@ export function TopEloBar({
               >
                 <span>{t.topicsBtn(topics.length)}</span>
                 <span className="font-mono text-[#7DD3FC]">
-                  {t.avgPrefix} {avgElo}
+                  {anyTopicAnswered
+                    ? t.avgLevelLabel(tierLabel(getDifficultyTier(avgElo), t).label)
+                    : t.levelNew}
                 </span>
                 <ChevronDown
                   className={`h-3.5 w-3.5 text-[#94A3B8] transition-transform duration-150 ${
@@ -369,13 +378,21 @@ export function TopEloBar({
                 const isFocused = focusTopic === topic;
                 const hasPendingRetry = retryQueue.some((r) => r.topic === topic);
                 const pct = getEloBarPercent(roundedElo);
+                // Idea #3 (Opus ruling b): an unattempted topic shows "New"
+                // instead of presenting the INITIAL_TOPIC_ELO default as an
+                // earned level.
+                const unattempted = stat.answered === 0;
 
                 return (
                   <button
                     key={topic}
                     type="button"
                     onClick={() => onToggleFocusTopic(topic)}
-                    title={`${topic} — ${tier.label} · Elo ${roundedElo} (±${rd} uncertainty) · ${stat.correct}/${stat.answered} correct. Click to ${isFocused ? 'unfocus' : 'focus'} this topic.`}
+                    title={
+                      unattempted
+                        ? `${topic} — ${t.levelNew} · ${stat.correct}/${stat.answered} correct. Click to ${isFocused ? 'unfocus' : 'focus'} this topic.`
+                        : `${topic} — ${t.levelLabel(tier.label)} · Elo ${roundedElo} (±${rd} uncertainty) · ${stat.correct}/${stat.answered} correct. Click to ${isFocused ? 'unfocus' : 'focus'} this topic.`
+                    }
                     className={`group flex min-w-[124px] flex-1 basis-[140px] max-w-[230px] flex-col gap-1 rounded-md border px-2.5 py-1.5 text-left transition-colors ${
                       isFocused
                         ? 'border-[#38BDF8] bg-[#111D30]'
@@ -402,24 +419,23 @@ export function TopEloBar({
                           </span>
                         )}
                         <span
-                          className={`text-[10px] font-semibold ${tier.classes}`}
+                          className={`text-[10px] font-semibold ${
+                            unattempted ? 'text-[#94A3B8]' : tier.classes
+                          }`}
                         >
-                          {tier.label}
-                        </span>
-                        <span
-                          className={`font-mono text-[11px] font-semibold tabular-nums ${colors.text}`}
-                        >
-                          {roundedElo}
+                          {unattempted ? t.levelNew : t.levelLabel(tier.label)}
                         </span>
                       </div>
                     </div>
 
-                    {/* Slim 800-1600 Elo bar */}
+                    {/* Slim 800-1600 Elo bar (track stays for unattempted topics, fill hidden) */}
                     <div className="relative h-1 w-full overflow-hidden rounded-xs bg-[#1E293B]">
-                      <div
-                        className={`h-full rounded-xs transition-all duration-200 ${colors.bar}`}
-                        style={{ width: `${Math.max(4, pct)}%` }}
-                      />
+                      {!unattempted && (
+                        <div
+                          className={`h-full rounded-xs transition-all duration-200 ${colors.bar}`}
+                          style={{ width: `${Math.max(4, pct)}%` }}
+                        />
+                      )}
                     </div>
                   </button>
                 );

@@ -28,6 +28,10 @@ import type {
 } from '../types/quiz';
 import { FormatCodeText } from '../utils/formatCodeText';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import {
+  tierLabel as topicLevelLabel,
+  tiersChanged,
+} from '../utils/tierLabel';
 
 interface QuestionCardProps {
   rendered: RenderedQuestion;
@@ -534,9 +538,17 @@ export function QuestionCard({
                   <span>{t.hintUsedNote}</span>
                 </span>
               )}
-              <span className={feedback.eloDelta >= 0 ? 'text-[#34D399]' : 'text-[#FCA5A5]'}>
-                {source.topic}: {feedback.previousElo} → {feedback.newElo} (
-                {feedback.eloDelta >= 0 ? `+${feedback.eloDelta}` : feedback.eloDelta} Elo)
+              <span
+                className={feedback.eloDelta >= 0 ? 'text-[#34D399]' : 'text-[#FCA5A5]'}
+                title={`Elo ${feedback.previousElo} → ${feedback.newElo} (${
+                  feedback.eloDelta >= 0 ? '+' : ''
+                }${feedback.eloDelta})`}
+              >
+                {source.topic}:{' '}
+                {tiersChanged(feedback.previousElo, feedback.newElo)
+                  ? `${topicLevelLabel(feedback.previousElo, t)} → ${topicLevelLabel(feedback.newElo, t)}`
+                  : topicLevelLabel(feedback.newElo, t)}{' '}
+                ({feedback.eloDelta >= 0 ? `+${feedback.eloDelta}` : feedback.eloDelta} Elo)
               </span>
               {feedback.retryScheduledIn !== null && (
                 <span className="text-[#FBBF24]">

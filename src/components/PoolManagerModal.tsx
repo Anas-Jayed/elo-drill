@@ -33,6 +33,7 @@ import {
   type TopicStats,
 } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import { tierLabel } from '../utils/tierLabel';
 import authoringPromptEnRaw from '../prompts/authoring-en.txt?raw';
 import authoringPromptFrRaw from '../prompts/authoring-fr.txt?raw';
 import followUpPromptEnRaw from '../prompts/followup-en.txt?raw';
@@ -923,13 +924,22 @@ export function PoolManagerModal({
                             </span>
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-2">
-                            {progSummary && progSummary.answered > 0 && (
-                              <span className="font-mono text-[10.5px] text-[#94A3B8] tabular-nums">
-                                {t.deckProgressBadge(
-                                  progSummary.avgElo,
-                                  progSummary.answered,
-                                  progSummary.accuracyPct
-                                )}
+                            {progSummary && (
+                              <span
+                                className="font-mono text-[10.5px] text-[#94A3B8] tabular-nums"
+                                title={
+                                  progSummary.answered > 0
+                                    ? `Elo ${progSummary.avgElo}`
+                                    : undefined
+                                }
+                              >
+                                {progSummary.answered > 0
+                                  ? t.deckProgressBadge(
+                                      tierLabel(progSummary.avgElo, t),
+                                      progSummary.answered,
+                                      progSummary.accuracyPct
+                                    )
+                                  : t.levelNew}
                               </span>
                             )}
                             {onAssignDeckCategory && categories.length > 0 && (

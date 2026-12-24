@@ -33,7 +33,6 @@ export const UI_TEXT = {
     seenLabel: (seen: number, total: number) => `${seen}/${total} seen`,
     focusPrefix: 'Focus:',
     topicsBtn: (n: number) => `Topics (${n})`,
-    avgPrefix: 'avg',
     retryQueue: 'Retry Queue',
     poolImport: 'Main Menu',
     activeBadge: 'Active',
@@ -114,6 +113,10 @@ export const UI_TEXT = {
     diffEasy: 'Easy',
     diffMedium: 'Medium',
     diffHard: 'Hard',
+    levelLabel: (tier: string) => `Level: ${tier}`,
+    avgLevelLabel: (tier: string) => `Avg level: ${tier}`,
+    levelNew: 'New',
+    difficultyModeLabel: 'Question selection',
     questionsShort: (n: number) => `${n} Qs`,
     footerGuide: 'JSON Guide',
 
@@ -315,8 +318,8 @@ export const UI_TEXT = {
     importMergeLabel: 'Merge into active deck',
     importBtnIsolated: 'Import Deck',
     routedToSubject: (cat: string) => `Filed under "${cat}" with isolated Elo.`,
-    deckProgressBadge: (elo: number, answered: number, acc: number) =>
-      `Elo ${elo} · ${answered} ans (${acc}%)`,
+    deckProgressBadge: (tier: string, answered: number, acc: number) =>
+      `Level: ${tier} · ${answered} ans (${acc}%)`,
     scratchpadTitle: 'Scratchpad',
     scratchpadTextTool: 'Text',
     scratchpadPenTool: 'Pen',
@@ -332,7 +335,6 @@ export const UI_TEXT = {
     seenLabel: (seen: number, total: number) => `${seen}/${total} vues`,
     focusPrefix: 'Focus :',
     topicsBtn: (n: number) => `Thèmes (${n})`,
-    avgPrefix: 'moy.',
     retryQueue: 'À revoir',
     poolImport: 'Menu principal',
     activeBadge: 'Actif',
@@ -413,6 +415,10 @@ export const UI_TEXT = {
     diffEasy: 'Facile',
     diffMedium: 'Moyen',
     diffHard: 'Difficile',
+    levelLabel: (tier: string) => `Niveau : ${tier}`,
+    avgLevelLabel: (tier: string) => `Niveau moyen : ${tier}`,
+    levelNew: 'Nouveau',
+    difficultyModeLabel: 'Sélection des questions',
     questionsShort: (n: number) => `${n} Q`,
     footerGuide: 'Guide JSON',
 
@@ -614,8 +620,8 @@ export const UI_TEXT = {
     importMergeLabel: 'Fusionner dans le deck actif',
     importBtnIsolated: 'Importer le deck',
     routedToSubject: (cat: string) => `Classé dans « ${cat} » avec Elo isolé.`,
-    deckProgressBadge: (elo: number, answered: number, acc: number) =>
-      `Elo ${elo} · ${answered} rép (${acc}%)`,
+    deckProgressBadge: (tier: string, answered: number, acc: number) =>
+      `Niveau : ${tier} · ${answered} rép (${acc}%)`,
     scratchpadTitle: 'Brouillon',
     scratchpadTextTool: 'Texte',
     scratchpadPenTool: 'Stylo',
