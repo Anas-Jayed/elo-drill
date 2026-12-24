@@ -163,6 +163,11 @@ function isValidBackupQuestion(q: unknown): boolean {
   }
   if (unique.size !== ci.length) return false; // duplicates: the validator dedupes, canonical state is unique
   if (unique.size >= 4) return false; // never all 4 correct (validator rule)
+  // Canonical consistency (reviewer 2026-12-24 minor): a multi-answer
+  // question MUST be marked isMultiSelect. The parser normalizes this
+  // (isMultiSelect = explicit || >1 correct), so stored questions can never
+  // violate it and the app's own exports are unaffected.
+  if (!rec.isMultiSelect && unique.size > 1) return false;
   // Optional fields, validated only when present.
   if (rec.hint !== undefined && rec.hint !== null && typeof rec.hint !== 'string') return false;
   if (rec.optionExplanations !== undefined && rec.optionExplanations !== null) {
@@ -198,12 +203,24 @@ function isValidBackupDeck(d: unknown): boolean {
 }
 
 /**
- * Progress-like predicate = the progress loaders' own check (loadPersistedProgress
- * / loadDeckProgress: plain object carrying topicStats) — the SAME rule
- * isCorruptRaw uses, so validation and corruption capture can never disagree.
+ * Progress-like predicate = the progress loaders' own falsy rule
+ * (loadPersistedProgress / loadDeckProgress return null when `!topicStats`),
+ * STRENGTHENED to require a plain-object topicStats — reviewer 2026-12-24
+ * (fix #2): `{ topicStats: null }` used to pass validation while the loader
+ * discarded it, so a restore reported success with the user's progress
+ * silently empty. Real legacy exports and stored state always carry an
+ * object, so only malformed files fail here. Entries INSIDE topicStats are
+ * sanitized by migrateTopicStats at restore time (the same path live storage
+ * takes), so the predicate guards only the accept-vs-discard shape.
+ * isCorruptRaw deliberately stays at the loader-shape level: a null
+ * topicStats holds no recoverable data, so there is nothing for a rescue
+ * file to capture.
  */
-function isValidBackupProgressLike(p: unknown): boolean {
-  return isPlainObject(p) && 'topicStats' in (p as Record<string, unknown>);
+function isValidBackupProgressLike(p: unknown): p is Record<string, unknown> {
+  return (
+    isPlainObject(p) &&
+    isPlainObject((p as Record<string, unknown>).topicStats)
+  );
 }
 
 /**
@@ -329,14 +346,12 @@ function validateV2Payload(parsed: Record<string, unknown>): BackupParseResult {
     if (!pool.questions.every(isValidBackupQuestion)) return invalid();
     if (pool.chapterNotes !== undefined && !isPlainObject(pool.chapterNotes)) return invalid();
   }
-  // Reviewer 2026-12-24 (exact snippet): progress must carry topicStats —
-  // same rule as isCorruptRaw and the progress loaders. `progress: {}` would
-  // otherwise pass validation, then be discarded by the loader: the restore
-  // would report success and the user's progress would be gone.
-  if (
-    parsed.progress !== null &&
-    (!isPlainObject(parsed.progress) || !('topicStats' in parsed.progress))
-  ) {
+  // Reviewer 2026-12-24 (exact snippet + fix #2): progress must carry a
+  // plain-object topicStats — same rule as the progress loaders. `progress:
+  // {}` or `{ topicStats: null }` would otherwise pass validation, then be
+  // discarded by the loader: the restore would report success and the user's
+  // progress would be gone.
+  if (parsed.progress !== null && !isValidBackupProgressLike(parsed.progress)) {
     return invalid();
   }
   if (parsed.savedDecks !== null) {
@@ -403,7 +418,7 @@ export function parseBackup(rawJson: string): BackupParseResult {
     // Bare legacy progress (optionally wrapped in a `progress` field).
     const candidate =
       (parsed as { progress?: unknown }).progress ?? parsed;
-    if (!isPlainObject(candidate) || !('topicStats' in candidate)) {
+    if (!isValidBackupProgressLike(candidate)) {
       return { kind: 'reject', reason: 'not_progress' };
     }
     return {
@@ -420,7 +435,7 @@ export function parseBackup(rawJson: string): BackupParseResult {
   if (version === BACKUP_SCHEMA_VERSION) return validateV2Payload(parsed);
   if (version === 1) {
     const candidate = (parsed as { progress?: unknown }).progress ?? parsed;
-    if (!isPlainObject(candidate) || !('topicStats' in candidate)) {
+    if (!isValidBackupProgressLike(candidate)) {
       return { kind: 'reject', reason: 'not_progress' };
     }
     return {

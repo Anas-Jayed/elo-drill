@@ -305,6 +305,74 @@ test('parseBackup: strict payload validation (reviewer 2026-12-24 must-fix)', ()
   assert.equal(parseBackup(fullV2File()).kind, 'v2');
 });
 
+test('parseBackup: topicStats must be a plain object — null/array/string refused (reviewer 2026-12-24 fix #2)', () => {
+  const reject = { kind: 'reject', reason: 'invalid_payload' } as const;
+  // v2 progress: the reviewer's exact case — it used to pass validation while
+  // loadPersistedProgress (falsy rule) discarded it: success + lost progress.
+  assert.deepEqual(parseBackup(fullV2File({ progress: { topicStats: null } })), reject);
+  assert.deepEqual(parseBackup(fullV2File({ progress: { topicStats: [] } })), reject);
+  assert.deepEqual(parseBackup(fullV2File({ progress: { topicStats: 'x' } })), reject);
+  // v2 deckProgress entries: same rule (loadDeckProgress would drop them).
+  assert.deepEqual(
+    parseBackup(fullV2File({ deckProgress: { A: { topicStats: null } } })),
+    reject
+  );
+  // v1 + bare: refused as not_progress (they used to restore as silently empty).
+  assert.deepEqual(
+    parseBackup(JSON.stringify({ version: 1, progress: { topicStats: null } })),
+    { kind: 'reject', reason: 'not_progress' }
+  );
+  assert.deepEqual(parseBackup(JSON.stringify({ topicStats: null })), {
+    kind: 'reject',
+    reason: 'not_progress',
+  });
+  // Plain-object topicStats still accepted ({} = fresh-state export).
+  assert.equal(parseBackup(fullV2File({ progress: { topicStats: {} } })).kind, 'v2');
+});
+
+test('isValidBackupQuestion: isMultiSelect must agree with the correct-answer count (reviewer 2026-12-24 minor)', () => {
+  const reject = { kind: 'reject', reason: 'invalid_payload' } as const;
+  // Multi-answer question marked single-select → refuse (the backup validator
+  // must not accept an inconsistent canonical state, even though the parser
+  // would normalize it on the way in).
+  assert.deepEqual(
+    parseBackup(
+      fullV2File({
+        pool: {
+          questions: [validQuestion({ correctIndices: [0, 1], isMultiSelect: false })],
+          sources: [],
+        },
+      })
+    ),
+    reject
+  );
+  // Explicit isMultiSelect with ONE correct answer stays legal (the parser
+  // preserves an explicit true).
+  assert.equal(
+    parseBackup(
+      fullV2File({
+        pool: {
+          questions: [validQuestion({ correctIndices: [0], isMultiSelect: true })],
+          sources: [],
+        },
+      })
+    ).kind,
+    'v2'
+  );
+  // Multi-correct + isMultiSelect true → legal.
+  assert.equal(
+    parseBackup(
+      fullV2File({
+        pool: {
+          questions: [validQuestion({ correctIndices: [0, 1], isMultiSelect: true })],
+          sources: [],
+        },
+      })
+    ).kind,
+    'v2'
+  );
+});
+
 // --- 3. buildBackup: snapshot composition ---
 
 test('buildBackup: overlays the active deck progress, normalizes dangling ids, excludes lang', () => {
@@ -392,6 +460,28 @@ test('buildBackup filters what restore would refuse: bad decks/questions/map ent
   assert.deepEqual(Object.keys(b.deckProgress ?? {}).sort(), ['A']);
   // THE INVARIANT: the exported file passes restore validation — the app
   // never exports a file it would refuse to restore.
+  assert.equal(parseBackup(JSON.stringify(b)).kind, 'v2');
+});
+
+test('buildBackup drops multi-answer questions mislabeled single-select (export can never violate its own predicate)', () => {
+  const goodQ = validQuestion();
+  const mislabeled = validQuestion({
+    id: 'q-bad',
+    correctIndices: [0, 1],
+    isMultiSelect: false,
+  });
+  const progressIn = { topicStats: {}, totalAnswered: 1 } as unknown as UserProgress;
+  const b = buildBackup({
+    pool: { questions: [goodQ, mislabeled], sources: [] },
+    progress: progressIn,
+    savedDecks: [],
+    activeDeckId: null,
+    subjectCategories: [],
+    mistakes: validStore([]),
+    deckProgress: null,
+  });
+  assert.deepEqual(b.pool?.questions, [goodQ]);
+  // THE INVARIANT again: the exported file passes restore validation.
   assert.equal(parseBackup(JSON.stringify(b)).kind, 'v2');
 });
 
