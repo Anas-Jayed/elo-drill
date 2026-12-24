@@ -54,7 +54,6 @@ export const UI_TEXT = {
     submit: 'submit',
     submitBtn: 'Submit',
     nextQuestionBtn: 'Next Question',
-    loadPoolTitle: 'Load Question Pool',
     managePoolTitle: 'Question Pool',
     poolSubtitle:
       'Upload .json files or paste raw JSON. Files merge automatically and stay saved in your browser.',
@@ -82,7 +81,6 @@ export const UI_TEXT = {
     colQs: 'Qs',
     colConcepts: 'Concepts',
     colUnseen: 'Unseen',
-    colElo: 'Elo',
     resetConfirmText: 'Reset all Elo & history?',
     confirm: 'Confirm',
     cancel: 'Cancel',
@@ -130,7 +128,6 @@ export const UI_TEXT = {
     // --- Phase 3: Navigation tabs / buttons ---
     tabAnalytics: 'Analytics',
     tabHistory: 'History',
-    tabPractice: 'Practice',
     backToPractice: 'Back to Practice',
     // --- Phase 3: Selection reasons ---
     reasonRetryWeak: 'Weak Concept',
@@ -163,17 +160,11 @@ export const UI_TEXT = {
     weakestConcepts: 'Weakest Concepts',
     drillBtn: 'Drill',
     drillTopicBtn: 'Drill Topic',
-    brierScore: 'Brier Score',
-    predAccuracy: 'Prediction Accuracy',
     samplesTrained: 'Samples Trained',
-    warmupStatus: 'Status',
-    warmupActive: 'IRT warmup',
     behavioralBreakdown: 'Behavioral Breakdown',
     studyPlan: 'Study Plan',
     focusFluentPct: 'Fluent',
-    focusNoisyPct: 'Struggling / Distracted',
     masteryLabel: 'Mastery',
-    uncertaintyLabel: 'Uncertainty',
     attemptsLabel: 'Attempts',
     recallLabel: 'Recall',
     forgetRiskLabel: 'Forgetting risk',
@@ -212,10 +203,6 @@ export const UI_TEXT = {
     hintLabel: 'Hint',
     hintUsedNote: 'Hint used',
     irtBrierShort: 'IRT',
-    driftGuardLabel: 'Drift Guard',
-    driftGuardActive: (pct: number) => `Active (${pct}%)`,
-    driftGuardDampening: (pct: number) => `Dampening (${pct}%)`,
-    replayBufferLabel: 'Replay Buffer',
     // --- Copyable AI prompt guide for pool authoring (no API needed) ---
     aiPromptHeading: 'Copyable AI prompt (ChatGPT / Gemini / Claude / Qwen)',
     aiPromptDesc:
@@ -288,8 +275,6 @@ export const UI_TEXT = {
       isTouch
         ? `${secs}s · touch · ${predPct}% pred`
         : `${secs}s · ${hovers} ${hovers === 1 ? 'hover' : 'hovers'} · ${predPct}% pred`,
-    adaptingStatus: (n: number, max: number) => `Adapting (${n}/${max})`,
-    personalizedStatus: 'Personalized',
     exportBackupBtn: 'Backup Progress',
     importBackupBtn: 'Restore Backup',
     backupRestoredMsg: 'Progress restored from backup file.',
@@ -322,7 +307,6 @@ export const UI_TEXT = {
     corruptStorageWarning:
       'Some stored data was corrupt and could not be loaded. A rescue copy was captured before startup overwrote it.',
     corruptStorageRescueBtn: 'Download rescue file',
-    debriefValidEffort: 'Valid effort (RTE ≥ 90%)',
     debriefFluentSub: (n: number, total: number) => `Fluent: ${n}/${total}`,
     debriefSrtLabel: 'Speed-Accuracy (SRT)',
     examProjectionTitle: 'Estimated Exam Score',
@@ -345,7 +329,6 @@ export const UI_TEXT = {
     examExpectedCorrectness: 'Expected correctness',
     eceLabel: 'ECE',
     eapUncertaintyTitle: '3PL-IRT EAP standard error',
-    subjectsLabel: 'Subjects',
     addSubjectPlaceholder: 'Add a subject (e.g. Algorithms, Systems)...',
     addSubjectBtn: 'Add',
     allSubjects: 'All',
@@ -398,7 +381,6 @@ export const UI_TEXT = {
     submit: 'valider',
     submitBtn: 'Valider',
     nextQuestionBtn: 'Question suivante',
-    loadPoolTitle: 'Charger une banque de questions',
     managePoolTitle: 'Banque de questions',
     poolSubtitle:
       'Importez des fichiers .json ou collez du JSON brut. Les fichiers fusionnent automatiquement et restent sauvegardés dans votre navigateur.',
@@ -426,7 +408,6 @@ export const UI_TEXT = {
     colQs: 'Q',
     colConcepts: 'Concepts',
     colUnseen: 'Non vues',
-    colElo: 'Elo',
     resetConfirmText: 'Réinitialiser Elo et historique ?',
     confirm: 'Confirmer',
     cancel: 'Annuler',
@@ -474,7 +455,6 @@ export const UI_TEXT = {
     // --- Phase 3: Navigation tabs / buttons ---
     tabAnalytics: 'Analytique',
     tabHistory: 'Historique',
-    tabPractice: 'Pratique',
     backToPractice: 'Retour à la pratique',
     // --- Phase 3: Selection reasons ---
     reasonRetryWeak: 'Concept faible',
@@ -507,17 +487,11 @@ export const UI_TEXT = {
     weakestConcepts: 'Concepts les plus faibles',
     drillBtn: 'Entraîner',
     drillTopicBtn: 'Entraîner le thème',
-    brierScore: 'Score de Brier',
-    predAccuracy: 'Précision des prédictions',
     samplesTrained: 'Échantillons entraînés',
-    warmupStatus: 'Statut',
-    warmupActive: 'Chauffe IRT',
     behavioralBreakdown: 'Répartition comportementale',
     studyPlan: 'Plan d’études',
     focusFluentPct: 'Fluide',
-    focusNoisyPct: 'En difficulté / Distrait',
     masteryLabel: 'Maîtrise',
-    uncertaintyLabel: 'Incertitude',
     attemptsLabel: 'Tentatives',
     recallLabel: 'Rappel',
     forgetRiskLabel: 'Risque d’oubli',
@@ -556,10 +530,6 @@ export const UI_TEXT = {
     hintLabel: 'Indice',
     hintUsedNote: 'Indice utilisé',
     irtBrierShort: 'IRT',
-    driftGuardLabel: 'Garde anti-dérive',
-    driftGuardActive: (pct: number) => `Active (${pct}%)`,
-    driftGuardDampening: (pct: number) => `Amortie (${pct}%)`,
-    replayBufferLabel: 'Tampon de rejeu',
     // --- Invite IA copiable pour la création de banques (aucune API requise) ---
     aiPromptHeading: 'Invite IA à copier (ChatGPT / Gemini / Claude / Qwen)',
     aiPromptDesc:
@@ -632,8 +602,6 @@ export const UI_TEXT = {
       isTouch
         ? `${secs}s · tactile · ${predPct}% préd`
         : `${secs}s · ${hovers} survol${hovers === 1 ? '' : 's'} · ${predPct}% préd`,
-    adaptingStatus: (n: number, max: number) => `Adaptation (${n}/${max})`,
-    personalizedStatus: 'Personnalisé',
     exportBackupBtn: 'Sauvegarder',
     importBackupBtn: 'Restaurer',
     backupRestoredMsg: 'Progression restaurée depuis le fichier de sauvegarde.',
@@ -669,7 +637,6 @@ export const UI_TEXT = {
     corruptStorageWarning:
       'Certaines données stockées étaient corrompues et n’ont pas pu être chargées. Une copie de secours a été capturée avant que le démarrage ne les écrase.',
     corruptStorageRescueBtn: 'Télécharger le fichier de secours',
-    debriefValidEffort: 'Effort valide (RTE ≥ 90 %)',
     debriefFluentSub: (n: number, total: number) => `Fluide : ${n}/${total}`,
     debriefSrtLabel: 'Vitesse-Précision (SRT)',
     examProjectionTitle: 'Note d’examen estimée',
@@ -692,7 +659,6 @@ export const UI_TEXT = {
     examExpectedCorrectness: 'Taux de réussite attendu',
     eceLabel: 'ECE',
     eapUncertaintyTitle: 'Erreur-type EAP 3PL-IRT',
-    subjectsLabel: 'Matières',
     addSubjectPlaceholder: 'Ajouter une matière (ex. Systèmes & C, Algo)...',
     addSubjectBtn: 'Ajouter',
     allSubjects: 'Toutes',

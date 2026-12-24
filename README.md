@@ -20,7 +20,7 @@ flowchart LR
   Notes["Lecture Notes (.md / .txt)"] --> CLI["CLI Pool Tools (Optional)<br/>generate-pool + validate-pool --strict"]
   CLI --> JSON["Open JSON Pool<br/>(conceptId twins, hints, traps, chapterNotes)"]
   Community["Community Pools (FR & EN)<br/>PR-validated in CI"] --> JSON
-  JSON --> Browser["100% Static Browser App (0 ms, 0 €)<br/>FSRS-6 · 3PL-IRT EAP · 3.4 KB MLP · RTE Telemetry"]
+  JSON --> Browser["100% Static Browser App (0 ms, 0 €)<br/>FSRS-6 · 3PL-IRT EAP · RTE Telemetry"]
 ```
 
 No runtime LLM calls, no accounts, no tracking, and zero server cost while studying.
@@ -31,10 +31,10 @@ No runtime LLM calls, no accounts, no tracking, and zero server cost while study
 
 ### Adaptive engine (runs in < 1 ms in pure TypeScript)
 - **FSRS-6 spaced repetition (`src/engine/fsrs.ts`)**: Uses the 21 open-source FSRS-6 parameters with trainable power-law decay ($w_{20}$), dedicated same-day review stability ($w_{17}, w_{18}, w_{19}$), and cross-day wall-clock decay tracking.
-- **3PL-IRT Bayesian EAP + KL Information + tiny pretrained neural net (`src/engine/psychometrics.ts`, `src/engine/neuralPredictor.ts`)**:
+- **3PL-IRT Bayesian EAP + KL Information (`src/engine/psychometrics.ts`)**:
   - 41-node 3PL-IRT Bayesian Expected A Posteriori (EAP) quadrature per topic with idle-time posterior diffusion (`± SE` confidence band) and Chang & Ying (1996) Kullback-Leibler Information selection for diagnostic Mock Exams (`/20`).
   - Poisson-Binomial exam-day grade predictor (`/20 ± 95% CI`, today vs. 7-day FSRS-6 forgetting projection) and Expected Calibration Error (ECE) + Murphy (1973) Brier decomposition.
-  - Compact `14 -> 16 -> 2` SiLU residual MLP (3.4 KB static weights) pretrained offline on Stanford ASSISTments 2009 (`scripts/train-assistments.ts`, student-disjoint split: 3,025 train / 856 held-out test students), with mini-batch replay (`batch_size = 8`) and a live **Brier drift guard**.
+- **Experimental, NOT shipped: tiny pretrained neural net (`src/engine/neuralPredictor.ts` + `src/engine/pretrainedWeights.ts`)** — a compact `14 -> 16 -> 2` SiLU residual MLP (3.4 KB static weights) pretrained offline on Stanford ASSISTments 2009 (`scripts/train-assistments.ts`, student-disjoint split: 3,025 train / 856 held-out test students), with mini-batch replay (`batch_size = 8`) and a live **Brier drift guard**. It is kept in the repo as a research experiment and benchmark reference only, and is intentionally excluded from the production bundle: `dist/` ships zero neural code. The benchmarks below report it for transparency.
 - **RTE Focus, Lognormal RT & Signed Residual Time (`src/engine/behaviorTelemetry.ts`, `src/hooks/useQuestionTelemetry.ts`)**: Computes continuous Response Time Effort (Wise & Kong, 2005 × Baker et al., 2004) so hard thinking (`struggling_engaged`) scores ~100% focus while rapid guesses and tab-switch distractions drop it; tracks personal speed $\tau$ via van der Linden's (2006) Lognormal RT model; and scores `Code Blitz` with Maris & van der Maas's (2012) Signed Residual Time (SRT).
 - **Reworded concept twins & shuffling**: Missing a question schedules a differently worded twin sharing the same `conceptId` 3–5 questions later. Options and per-option trap explanations are Fisher-Yates shuffled on every render.
 

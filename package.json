@@ -1,7 +1,7 @@
 {
   "name": "elo-drill",
   "version": "1.0.0",
-  "description": "Open-source bilingual (EN/FR) adaptive MCQ training platform powered by FSRS-5, 3PL-IRT, behavioral telemetry, and a 3.4 KB neural knowledge-tracing network.",
+  "description": "Open-source bilingual (EN/FR) adaptive MCQ training platform powered by FSRS-6, 3PL-IRT Bayesian EAP, and behavioral telemetry.",
   "license": "MIT",
   "author": "Anas Jayed",
   "repository": {
