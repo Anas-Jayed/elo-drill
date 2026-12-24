@@ -40,6 +40,8 @@ function behaviorPillClasses(state: BehavioralState): string {
   switch (state) {
     case 'mastered_fluent':
       return 'border-[#10B981]/40 bg-[#0B2620] text-[#6EE7B7]';
+    case 'slow_deliberate':
+      return 'border-[#8B5CF6]/40 bg-[#1C1430] text-[#C4B5FD]';
     case 'struggling_engaged':
       return 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FDE68A]';
     case 'hesitant_uncertain':
@@ -96,6 +98,7 @@ export function HistoryPanel({ answerHistory, lang, onBack }: HistoryPanelProps)
 
   const behaviorLabel: Record<BehavioralState, string> = {
     mastered_fluent: t.behaviorFluent,
+    slow_deliberate: t.behaviorSlow,
     struggling_engaged: t.behaviorStruggling,
     hesitant_uncertain: t.behaviorHesitant,
     distracted_away: t.behaviorDistracted,

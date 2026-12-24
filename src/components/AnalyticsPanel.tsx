@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BookOpen,
   Brain,
+  Clock,
   Crosshair,
   EyeOff,
   HelpCircle,
@@ -184,6 +185,12 @@ export function AnalyticsPanel({
       label: t.behaviorFluent,
       icon: <Sparkles className="h-3.5 w-3.5 text-[#34D399]" />,
       color: 'bg-[#10B981]',
+    },
+    {
+      state: 'slow_deliberate',
+      label: t.behaviorSlow,
+      icon: <Clock className="h-3.5 w-3.5 text-[#A78BFA]" />,
+      color: 'bg-[#8B5CF6]',
     },
     {
       state: 'struggling_engaged',

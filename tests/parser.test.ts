@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import {
   mergeQuestionPools,
+  normalizeEstimatedTimeSec,
   parseQuestionsJson,
   repairInvalidEscapes,
   resolveMatchingCategory,
@@ -191,6 +192,71 @@ test('hint + optionExplanations coexist with a fully populated pool question', (
   assert.equal(q.hint, 'One option adds a search path, the other links a library.');
   assert.deepEqual(q.optionExplanations, ['correct', 'correct', 'trap', 'correct']);
   assert.equal(q.explanation, 'Two options are correct.');
+});
+
+// ---------------------------------------------------------------------------
+// 3b. Optional `estimatedTimeSec` parsing (idea #1: warn, never reject)
+// ---------------------------------------------------------------------------
+
+test('estimatedTimeSec: valid numbers pass through in seconds; strings convert with a warning; invalid values are ignored with warnings and never errors', () => {
+  const raw = jsonOf(
+    questionJson({ id: 'est-ok', estimatedTimeSec: 45 }),
+    questionJson({ id: 'est-str', estimatedTimeSec: '1.5' }),
+    questionJson({ id: 'est-zero', estimatedTimeSec: 0 }),
+    questionJson({ id: 'est-neg', estimatedTimeSec: -5 }),
+    questionJson({ id: 'est-ms', estimatedTimeSec: 900 }),
+    questionJson({ id: 'est-bad', estimatedTimeSec: 'abc' }),
+    questionJson({ id: 'est-obj', estimatedTimeSec: { s: 30 } }),
+    questionJson({ id: 'est-absent' })
+  );
+  const result = parseQuestionsJson(raw);
+  // Warnings NEVER fail validation: every item still imports.
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.questions.length, 8);
+  assert.equal(result.skippedCount, 0);
+
+  const byId = new Map(result.questions.map((q) => [q.id, q]));
+  assert.equal(byId.get('est-ok')?.estimatedTimeSec, 45);
+  // Value STAYS IN SECONDS — only estimateExpectedTimeMs multiplies by 1000.
+  assert.equal(byId.get('est-str')?.estimatedTimeSec, 1.5);
+  for (const id of ['est-zero', 'est-neg', 'est-ms', 'est-bad', 'est-obj', 'est-absent']) {
+    assert.equal(byId.get(id)?.estimatedTimeSec, undefined, `${id} must be ignored`);
+  }
+
+  assert.equal(result.warnings.length, 6);
+  assert.ok(result.warnings.some((w) => w.includes('est-str') && w.includes('converted')));
+  assert.ok(result.warnings.some((w) => w.includes('est-ms') && w.includes('600')));
+  assert.equal(result.warnings.filter((w) => w.includes('positive number')).length, 4);
+});
+
+test('pools without estimatedTimeSec still validate with zero warnings; normalizeEstimatedTimeSec edge cases', () => {
+  const plain = parseQuestionsJson(jsonOf(questionJson({ id: 'plain-1' })));
+  assert.deepEqual(plain.errors, []);
+  assert.deepEqual(plain.warnings, []);
+  assert.equal(plain.questions[0].estimatedTimeSec, undefined);
+
+  // Direct unit checks on the exported normalizer.
+  assert.deepEqual(normalizeEstimatedTimeSec(undefined), {});
+  assert.deepEqual(normalizeEstimatedTimeSec(null), {});
+  assert.deepEqual(normalizeEstimatedTimeSec(''), {});
+  assert.deepEqual(normalizeEstimatedTimeSec('   '), {});
+  assert.deepEqual(normalizeEstimatedTimeSec(600), { value: 600 });
+  assert.deepEqual(normalizeEstimatedTimeSec(601), {
+    warning: 'estimatedTimeSec exceeds 600 (milliseconds?); ignored',
+  });
+  assert.deepEqual(normalizeEstimatedTimeSec('45'), {
+    value: 45,
+    warning: 'estimatedTimeSec was a string; converted',
+  });
+  assert.deepEqual(normalizeEstimatedTimeSec('-2'), {
+    warning: 'estimatedTimeSec must be a positive number; ignored',
+  });
+  assert.deepEqual(normalizeEstimatedTimeSec(Number.NaN), {
+    warning: 'estimatedTimeSec must be a positive number; ignored',
+  });
+  assert.deepEqual(normalizeEstimatedTimeSec(true), {
+    warning: 'estimatedTimeSec must be a positive number; ignored',
+  });
 });
 
 // ---------------------------------------------------------------------------

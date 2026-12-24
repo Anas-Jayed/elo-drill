@@ -138,44 +138,65 @@ export function getDifficultyTier(elo: number): DifficultyTier {
 }
 
 /**
- * Estimate a realistic reading + thinking time (ms) for a question based on
- * its word count, option length, code snippet size, multi-select complexity,
- * and intrinsic Elo difficulty. Bounded to [5000, 90000] ms.
+ * Expected-time scale bounds (idea #1 recalibration). Reviewer-set judgement
+ * calls, not literature-derived norms: a 30-line, 40-word item gives ~106s,
+ * or ~186s as a multi-select at Elo 2000 — so the old 90s cap was too tight.
+ */
+export const MIN_EXPECTED_MS = 5_000;
+export const MAX_EXPECTED_MS = 240_000;
+
+/**
+ * Slow-deliberation ratio threshold: a correct answer taking >= 2x the
+ * expected time is deliberate deep thinking, never a time-based struggle.
+ * Only slow + INCORRECT + engaged answers can reach `struggling_engaged`.
+ */
+export const SLOW_RATIO = 2.0;
+
+/**
+ * Estimate a realistic reading + thinking time (ms) for a question.
+ *
+ * Heuristic (tunable constants, NOT validated norms):
+ *   4000ms base + 300ms per prose word (stem + ALL four options) +
+ *   3000ms per non-empty code line, then x1.3 for multi-select, then the
+ *   Elo factor 1 + ((elo - 1000) / 1000) * 0.35, then an optional neural
+ *   multiplier clamped to [0.5, 2.0]; final clamp [5s, 240s].
+ *
+ * Authored override: an `estimatedTimeSec` value (in SECONDS) that is finite
+ * and positive replaces the heuristic, clamped to 0.5–3x the (already
+ * clamped) heuristic and then to the same [5s, 240s] bounds. Non-number or
+ * non-positive authored values are ignored entirely.
  */
 export function estimateExpectedTimeMs(
   question: PoolQuestion,
   neuralTimeMultiplier?: number
 ): number {
-  const questionWords = countWords(question.question);
-  const maxOptionWords = question.options.reduce(
-    (max, opt) => Math.max(max, countWords(opt)),
-    0
-  );
+  const proseWords =
+    countWords(question.question) +
+    question.options.reduce((sum, opt) => sum + countWords(opt), 0);
   const codeLines = question.codeSnippet
-    ? question.codeSnippet.split('\n').length
+    ? question.codeSnippet.split(/\r?\n/).filter((l) => l.trim() !== '').length
     : 0;
 
-  // ~230ms per question word, ~110ms per option word (scanning 4 options),
-  // ~380ms per code line, plus a 2500ms base for comprehension/planning.
-  let expectedMs =
-    2500 + questionWords * 230 + maxOptionWords * 110 + codeLines * 380;
+  let heuristicMs = 4000 + 300 * proseWords + 3000 * codeLines;
+  if (question.isMultiSelect) heuristicMs *= 1.3;
 
-  if (question.isMultiSelect) {
-    expectedMs *= 1.3;
-  }
-
-  // Harder questions take longer to reason about (Elo 800 -> 0.93x, 1600 -> 1.07x)
   const elo = Number.isFinite(question.elo) ? question.elo : 1000;
-  const eloFactor = 1 + ((elo - 1000) / 1000) * 0.35;
-  expectedMs *= eloFactor;
+  heuristicMs *= 1 + ((elo - 1000) / 1000) * 0.35;
 
-  const multiplier =
-    typeof neuralTimeMultiplier === 'number' && Number.isFinite(neuralTimeMultiplier)
-      ? clamp(neuralTimeMultiplier, 0.5, 2.0)
-      : 1;
-  expectedMs *= multiplier;
+  if (typeof neuralTimeMultiplier === 'number' && Number.isFinite(neuralTimeMultiplier)) {
+    heuristicMs *= clamp(neuralTimeMultiplier, 0.5, 2.0);
+  }
+  heuristicMs = clamp(heuristicMs, MIN_EXPECTED_MS, MAX_EXPECTED_MS);
 
-  return clamp(expectedMs, 5000, 90000);
+  const authored = question.estimatedTimeSec;
+  if (typeof authored === 'number' && Number.isFinite(authored) && authored > 0) {
+    return clamp(
+      clamp(authored * 1000, heuristicMs * 0.5, heuristicMs * 3),
+      MIN_EXPECTED_MS,
+      MAX_EXPECTED_MS
+    );
+  }
+  return heuristicMs;
 }
 
 /**
@@ -295,7 +316,13 @@ export function analyzeBehavior(
   const expectedTimeMs = clamp(baseExpectedTimeMs * Math.exp(-safeTau), 1000, 300_000);
 
   const rawActiveValid = Number.isFinite(telemetry.activeTimeMs);
-  const activeTimeMs = clamp(telemetry.activeTimeMs, 0, 3_600_000);
+  // hasTiming=false (missing/NaN/non-positive active time) means no inference
+  // from active time: no guess flag, no struggle, no tau learning, capped
+  // confidence (idle-based distraction can still apply). A correct zero-time
+  // answer lands mastered_fluent and rates Good (never Easy: the FSRS Easy
+  // gate requires ratio > 0).
+  const hasTiming = rawActiveValid && telemetry.activeTimeMs > 0;
+  const activeTimeMs = hasTiming ? clamp(telemetry.activeTimeMs, 0, 3_600_000) : 0;
   const timeRatio = clamp(activeTimeMs / expectedTimeMs, 0, 10);
   const logTimeZ = computeLogTimeZScore(activeTimeMs, baseExpectedTimeMs, safeTau);
 
@@ -323,7 +350,7 @@ export function analyzeBehavior(
   const isTouch = telemetry.inputMode === 'touch';
   const hoverPerMinute = (hoverCount / Math.max(1, activeTimeMs, idleMs)) * 60_000;
   let distractionScore = 0;
-  const idleOverrun = idleMs > Math.max(isTouch ? 30_000 : 18_000, expectedTimeMs * (isTouch ? 1.6 : 1.2));
+  const idleOverrun = idleMs > Math.max(isTouch ? 30_000 : 18_000, expectedTimeMs * (isTouch ? 0.8 : 0.6));
   const lowHoverDuringIdle = isTouch || hoverCount <= 2 || hoverPerMinute < 2.0;
   if (idleOverrun && lowHoverDuringIdle) {
     distractionScore = Math.max(
@@ -337,13 +364,16 @@ export function analyzeBehavior(
   distractionScore = clamp(distractionScore, 0, 1);
 
   // --- Rushed guess: near-instant answer with almost no exploration.
-  const rushThreshold = Math.max(2200, expectedTimeMs * 0.22);
+  // Recalibrated at the source for the larger expected-time scale, with an
+  // asymmetry: CORRECT answers are only guess-flagged below ratio 0.12,
+  // incorrect ones below 0.2 (correct answers are better protected).
+  const rushThreshold = Math.max(2200, expectedTimeMs * (isCorrect ? 0.12 : 0.2));
   let guessScore = 0;
   const lowHoverOrTouch = isTouch ? activeTimeMs < Math.max(1800, expectedTimeMs * 0.16) : hoverCount <= 2;
-  if (activeTimeMs < rushThreshold && lowHoverOrTouch && selectionChanges === 0) {
+  if (hasTiming && activeTimeMs < rushThreshold && lowHoverOrTouch && selectionChanges === 0) {
     guessScore = 0.7 + clamp((rushThreshold - activeTimeMs) / rushThreshold, 0, 0.1) * 0.5;
     guessScore = clamp(guessScore, 0, 1);
-  } else if (activeTimeMs < rushThreshold * 1.5 && lowHoverOrTouch && selectionChanges === 0) {
+  } else if (hasTiming && activeTimeMs < rushThreshold * 1.5 && lowHoverOrTouch && selectionChanges === 0) {
     guessScore = 0.3;
   }
   guessScore = clamp(guessScore, 0, 1);
@@ -355,21 +385,16 @@ export function analyzeBehavior(
     clamp((uniqueOptionsHovered - 1) * 0.14, 0, 0.42);
   hesitationScore = clamp(hesitationScore, 0, 1);
 
-  // --- Struggle: long active engagement with real interaction and little
-  //     distraction, or a wrong answer despite prolonged active work.
-  const hasActiveInteraction = isTouch
-    ? selectionChanges >= 1 || !isCorrect || timeRatio > 1.5
-    : hoverSwitches >= 2 || selectionChanges >= 1;
-  let struggleScore = 0;
-  if (timeRatio > 1.35 && hasActiveInteraction && distractionScore < 0.5) {
-    struggleScore = 0.7 + clamp((timeRatio - 1.35) * 0.4, 0, 0.3);
-  } else if (!isCorrect && timeRatio > 1.0 && hasActiveInteraction && distractionScore < 0.5) {
-    struggleScore = 0.55 + clamp((timeRatio - 1.0) * 0.3, 0, 0.2);
-  } else if (timeRatio > 1.6 && distractionScore < 0.4) {
-    // Long but less interactive — mild struggle signal
-    struggleScore = 0.4;
-  }
-  struggleScore = clamp(struggleScore, 0, 1);
+  // --- Slow deliberation vs struggle. Time ALONE must never produce
+  //     struggling_engaged: only slow (ratio >= SLOW_RATIO) + INCORRECT +
+  //     real interaction + low distraction can reach it. Slow + correct is
+  //     deliberate deep thinking (`slow_deliberate`), not struggle.
+  const isSlow = timeRatio >= SLOW_RATIO;
+  const hasActiveInteraction = isTouch || hoverSwitches >= 2 || selectionChanges >= 1;
+  const struggleScore =
+    isSlow && !isCorrect && hasActiveInteraction && distractionScore < 0.5
+      ? 0.7 + clamp((timeRatio - SLOW_RATIO) * 0.4, 0, 0.3)
+      : 0;
 
   // --- Pedagogical state classification (priority order) ---
   let state: BehavioralState;
@@ -379,7 +404,13 @@ export function analyzeBehavior(
     state = 'rushed_guess';
   } else if (struggleScore >= 0.55) {
     state = 'struggling_engaged';
-  } else if (hesitationScore >= 0.55) {
+  } else if (isCorrect && isSlow && selectionChanges < 2) {
+    // Hovering alone does not block slow_deliberate. Two or more selection
+    // changes signal real uncertainty and fall through to hesitant_uncertain.
+    state = 'slow_deliberate';
+  } else if (hesitationScore >= 0.55 || !isCorrect) {
+    // Incorrect answers default to hesitant_uncertain (never mastered_fluent);
+    // FSRS rates incorrect = Again regardless of behavior state.
     state = 'hesitant_uncertain';
   } else {
     state = 'mastered_fluent';
@@ -390,13 +421,19 @@ export function analyzeBehavior(
     (a, b) => b - a
   );
   const margin = scores[0] - scores[1];
-  const confidence =
+  let confidence =
     state === 'mastered_fluent'
       ? clamp(0.55 + (1 - scores[0]) * 0.4, 0, 1) // clean run = confident fluency
-      : clamp(0.45 + scores[0] * 0.35 + margin * 0.3, 0, 1);
+      : state === 'slow_deliberate'
+        ? clamp(0.6 + (timeRatio - SLOW_RATIO) * 0.15, 0.6, 0.9)
+        : clamp(0.45 + scores[0] * 0.35 + margin * 0.3, 0, 1);
+  // No timing data: nothing time-based may be asserted with confidence.
+  if (!hasTiming) confidence = Math.min(confidence, 0.5);
 
-  const rteFocusScore = computeItemRteFocus(guessScore, distractionScore);
-  const srtScore = computeSignedResidualTime(isCorrect, activeTimeMs, expectedTimeMs * 1.5);
+  const rteFocusScore = hasTiming ? computeItemRteFocus(guessScore, distractionScore) : 0;
+  const srtScore = hasTiming
+    ? computeSignedResidualTime(isCorrect, activeTimeMs, expectedTimeMs * 1.5)
+    : 0;
 
   return {
     state,
@@ -412,7 +449,9 @@ export function analyzeBehavior(
     learningWeight: measurementWeight,
     summaryKey: state,
     rteFocusScore,
-    logTimeZ,
+    // logTimeZ has no consumers (verified 2026-12-24) but stays honest:
+    // 0 when no timing data, never a fabricated residual.
+    logTimeZ: hasTiming ? logTimeZ : 0,
     srtScore,
   };
 }

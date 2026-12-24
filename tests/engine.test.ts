@@ -8,6 +8,7 @@ import type {
   RenderedQuestion,
   UserProgress,
 } from '../src/types/quiz';
+import { TIMING_SCALE_VERSION } from '../src/types/quiz';
 import { migrateUserProgress } from '../src/engine/storage';
 import {
   analyzeBehavior,
@@ -156,6 +157,9 @@ test('migrateUserProgress preserves v2 EAP posterior, derives Elo/RD from EAP, a
     },
     personalSpeedTau: 0.32,
     engineStateVersion: 2,
+    // Current writes stamp the timing-scale marker, so this v2 state keeps
+    // its learned tau (only pre-marker / old-scale states are reset).
+    timingScaleVersion: TIMING_SCALE_VERSION,
   };
   const roundTripped = migrateUserProgress(JSON.parse(JSON.stringify(v2State)));
   assert.deepEqual(roundTripped.topicStats.Algorithms.eapLogPost, prior);
@@ -165,6 +169,31 @@ test('migrateUserProgress preserves v2 EAP posterior, derives Elo/RD from EAP, a
   assert.equal(roundTripped.topicStats.Algorithms.lastDiffusionAt, now - 500);
   assert.equal(roundTripped.personalSpeedTau, 0.32);
   assert.equal(roundTripped.engineStateVersion, 2);
+  assert.equal(roundTripped.timingScaleVersion, TIMING_SCALE_VERSION);
+});
+
+test('timing-scale migration resets old-scale personalSpeedTau exactly once (idea #1)', () => {
+  // A stored state WITHOUT the marker (legacy user) learned its tau under the
+  // old expected-time scale -> reset to 0 and stamp the marker.
+  const oldScale = migrateUserProgress({
+    personalSpeedTau: 0.32,
+    engineStateVersion: 2,
+  });
+  assert.equal(oldScale.personalSpeedTau, 0);
+  assert.equal(oldScale.timingScaleVersion, TIMING_SCALE_VERSION);
+
+  // Re-learned tau under the new scale survives a second migration run.
+  const relearned = migrateUserProgress({ ...oldScale, personalSpeedTau: 0.41 });
+  assert.equal(relearned.personalSpeedTau, 0.41);
+  assert.equal(relearned.timingScaleVersion, TIMING_SCALE_VERSION);
+
+  // And is idempotent through a JSON round-trip.
+  assert.deepEqual(migrateUserProgress(JSON.parse(JSON.stringify(relearned))), relearned);
+
+  // A state with no tau at all simply gains the marker (nothing to reset).
+  const noTau = migrateUserProgress({ engineStateVersion: 2 });
+  assert.equal(noTau.personalSpeedTau, undefined);
+  assert.equal(noTau.timingScaleVersion, TIMING_SCALE_VERSION);
 });
 
 test('migrated progress keeps working with the engine', () => {
@@ -216,9 +245,65 @@ test('estimateExpectedTimeMs is bounded and scales with complexity', () => {
   });
   const simpleMs = estimateExpectedTimeMs(simple);
   const complexMs = estimateExpectedTimeMs(complex);
-  assert.ok(simpleMs >= 5000 && simpleMs <= 90000);
+  assert.ok(simpleMs >= 5000 && simpleMs <= 240000);
   assert.ok(complexMs > simpleMs);
-  assert.ok(complexMs <= 90000);
+  // Idea #1 recalibration: cap raised 90s -> 240s (a 30-line/40-word item
+  // legitimately needs ~106s+, so the old cap was too tight).
+  assert.ok(complexMs <= 240000);
+});
+
+test('estimateExpectedTimeMs: 40 prose words + 6 code lines @Elo 1000 = 34s; monotone in words/lines; authored overrides clamp 0.5-3x then [5s, 240s]', () => {
+  // 24 stem words + 4x4 option words = 40 prose words; 6 non-empty code lines;
+  // Elo 1000 (factor 1.0), single-select -> 4000 + 300*40 + 3000*6 = 34000.
+  const big = makeQuestion({
+    elo: 1000,
+    question: Array.from({ length: 24 }, (_, i) => `w${i}`).join(' '),
+    codeSnippet: Array.from({ length: 6 }, (_, i) => `line${i};`).join('\n'),
+    options: ['a b c d', 'e f g h', 'i j k l', 'm n o p'],
+  });
+  assert.equal(estimateExpectedTimeMs(big), 34000);
+
+  // Monotonicity: more words or code lines never REDUCE expected time.
+  const moreWords = makeQuestion({
+    ...big,
+    question: `${Array.from({ length: 24 }, (_, i) => `w${i}`).join(' extra words here now')}`,
+  });
+  const moreLines = makeQuestion({
+    ...big,
+    codeSnippet: `${Array.from({ length: 6 }, (_, i) => `line${i};`).join('\n')}\nmore();\ncode();\nhere();\nnow();`,
+  });
+  const multiVersion = makeQuestion({ ...big, isMultiSelect: true });
+  assert.ok(estimateExpectedTimeMs(moreWords) >= 34000);
+  assert.ok(estimateExpectedTimeMs(moreLines) >= 34000);
+  assert.ok(estimateExpectedTimeMs(multiVersion) > 34000);
+  // Trailing newline / blank code lines do not count.
+  const blankLines = makeQuestion({ ...big, codeSnippet: 'line0;\n\nline1;\n\n' });
+  assert.ok(estimateExpectedTimeMs(blankLines) < 34000);
+
+  // Authored override on the default makeQuestion (heuristic h, Elo 1200):
+  const h = estimateExpectedTimeMs(makeQuestion());
+  assert.ok(h >= 5000 && h <= 240000);
+  // Valid authored value: clamped to [0.5h, 3h] then [5s, 240s].
+  assert.equal(estimateExpectedTimeMs(makeQuestion({ estimatedTimeSec: 45 })), Math.min(45000, h * 3));
+  assert.equal(estimateExpectedTimeMs(makeQuestion({ estimatedTimeSec: 1 })), h * 0.5);
+  // Both global clamp limits: tiny heuristic + tiny authored -> MIN_EXPECTED_MS;
+  // huge heuristic + 600s authored -> MAX_EXPECTED_MS.
+  assert.equal(estimateExpectedTimeMs(makeQuestion({ elo: 200, estimatedTimeSec: 1 })), 5000);
+  const complex = makeQuestion({
+    question: 'word '.repeat(50),
+    codeSnippet: 'line\n'.repeat(20),
+    isMultiSelect: true,
+    elo: 1500,
+  });
+  assert.equal(estimateExpectedTimeMs({ ...complex, estimatedTimeSec: 600 }), 240000);
+  // Invalid / absent authored values fall back to the heuristic entirely.
+  assert.equal(estimateExpectedTimeMs(makeQuestion({ estimatedTimeSec: 0 })), h);
+  assert.equal(estimateExpectedTimeMs(makeQuestion({ estimatedTimeSec: -3 })), h);
+  assert.equal(estimateExpectedTimeMs(makeQuestion({ estimatedTimeSec: Number.NaN })), h);
+  assert.equal(
+    estimateExpectedTimeMs(makeQuestion({ estimatedTimeSec: '45' as unknown as number })),
+    h
+  );
 });
 
 test('analyzeBehavior detects mastered_fluent with outcome-independent validity weight 1', () => {
@@ -293,9 +378,11 @@ test('analyzeBehavior detects prolonged in-tab idle as distracted_away, but tab 
   assert.equal(blurOnlyAnalysis.measurementWeight, 1);
 });
 
-test('analyzeBehavior detects struggling_engaged and hesitant_uncertain with outcome-independent weight', () => {
+test('analyzeBehavior: time alone never forces struggling_engaged; slow+incorrect+engaged does; slow+correct is slow_deliberate', () => {
   const q = makeQuestion();
-  const struggleTel = telemetryFor({
+  // Ratio 1.65 — the OLD scale flagged this as struggling on time alone.
+  // New ruling: only ratio >= 2 + incorrect + engaged can struggle.
+  const midTel = telemetryFor({
     activeTimeMs: 16500,
     totalWallTimeMs: 17000,
     hoverCount: 8,
@@ -303,11 +390,27 @@ test('analyzeBehavior detects struggling_engaged and hesitant_uncertain with out
     uniqueOptionsHovered: 3,
     selectionChanges: 1,
   });
-  const struggleWrong = analyzeBehavior(q, struggleTel, false, 10000);
-  const struggleRight = analyzeBehavior(q, struggleTel, true, 10000);
+  const midWrong = analyzeBehavior(q, midTel, false, 10000);
+  assert.equal(midWrong.state, 'hesitant_uncertain');
+  assert.equal(midWrong.struggleScore, 0);
+
+  // Ratio 2.1 + incorrect + engaged (hover switches) -> struggling_engaged
+  const slowTel = telemetryFor({
+    activeTimeMs: 21000,
+    totalWallTimeMs: 21500,
+    hoverCount: 8,
+    hoverSwitches: 3,
+    uniqueOptionsHovered: 3,
+    selectionChanges: 1,
+  });
+  const struggleWrong = analyzeBehavior(q, slowTel, false, 10000);
   assert.equal(struggleWrong.state, 'struggling_engaged');
   assert.ok(struggleWrong.struggleScore >= 0.55);
-  // Measurement validity is strictly independent of correctness
+  // Same telemetry, correct -> deliberate deep thinking, not struggle.
+  // Measurement validity is strictly independent of correctness.
+  const struggleRight = analyzeBehavior(q, slowTel, true, 10000);
+  assert.equal(struggleRight.state, 'slow_deliberate');
+  assert.equal(struggleWrong.struggleScore > struggleRight.struggleScore, true);
   assert.equal(struggleWrong.measurementWeight, struggleRight.measurementWeight);
   assert.equal(struggleWrong.measurementWeight, 1);
 
@@ -324,6 +427,71 @@ test('analyzeBehavior detects struggling_engaged and hesitant_uncertain with out
   assert.equal(hesitantRight.state, 'hesitant_uncertain');
   assert.ok(hesitantRight.hesitationScore >= 0.55);
   assert.equal(hesitantRight.measurementWeight, hesitantWrong.measurementWeight);
+});
+
+test('slow_deliberate boundary: ratio just below 2 stays fluent; >=2 correct rates Good; 2 selection changes route to hesitant (Hard)', () => {
+  const q = makeQuestion();
+  const slowBase = { totalWallTimeMs: 21000, hoverCount: 4, uniqueOptionsHovered: 4 };
+
+  // Ratio 1.99 -> not slow at all
+  const below = analyzeBehavior(
+    q,
+    telemetryFor({ ...slowBase, activeTimeMs: 19900, selectionChanges: 0 }),
+    true,
+    10000
+  );
+  assert.equal(below.state, 'mastered_fluent');
+
+  // Ratio exactly 2.0 + correct + engaged (hover switches, no selection
+  // changes) -> slow_deliberate, which rates Good (3), never Hard.
+  const at = analyzeBehavior(
+    q,
+    telemetryFor({ ...slowBase, activeTimeMs: 20000, hoverSwitches: 3, selectionChanges: 0 }),
+    true,
+    10000
+  );
+  assert.equal(at.state, 'slow_deliberate');
+  assert.equal(mapBehaviorToFsrsRating(true, at.state, at.timeRatio), 3);
+
+  // Two selection changes -> the student genuinely flip-flopped: hesitant.
+  const changed = analyzeBehavior(
+    q,
+    telemetryFor({ ...slowBase, activeTimeMs: 20000, hoverSwitches: 3, selectionChanges: 2 }),
+    true,
+    10000
+  );
+  assert.equal(changed.state, 'hesitant_uncertain');
+  assert.equal(mapBehaviorToFsrsRating(true, changed.state, changed.timeRatio), 2);
+});
+
+test('zero/NaN elapsed time: no guess inference, capped confidence, zeroed time scores, Good-not-Easy, tau untouched', () => {
+  const q = makeQuestion();
+  for (const t of [0, Number.NaN]) {
+    const a = analyzeBehavior(
+      q,
+      telemetryFor({ activeTimeMs: t, hoverCount: 0, selectionChanges: 0 }),
+      true,
+      10000
+    );
+    assert.equal(a.guessScore, 0, `guessScore for activeTimeMs=${t}`);
+    assert.equal(a.rteFocusScore, 0);
+    assert.equal(a.srtScore, 0);
+    assert.equal(a.logTimeZ, 0);
+    assert.ok(a.confidence <= 0.5, `confidence capped for activeTimeMs=${t}`);
+    assert.equal(a.state, 'mastered_fluent');
+    // Zero-time correct answer must never rate Easy (FSRS gate needs ratio > 0).
+    assert.equal(mapBehaviorToFsrsRating(true, a.state, a.timeRatio), 3);
+  }
+
+  // Engine level: an invalid zero-time submission leaves personalSpeedTau alone.
+  const rendered = shuffleQuestionForRender(q, 'adaptive', null);
+  const res = applyAnswerToProgress(
+    createInitialProgress(['Topic A']),
+    rendered,
+    rendered.correctIndices,
+    telemetryFor({ activeTimeMs: 0 })
+  );
+  assert.equal(res.nextProgress.personalSpeedTau ?? 0, 0);
 });
 
 test('computeMeasurementWeight enforces discrete v2 policy {0, 0.25, 1} independent of correctness', () => {
@@ -683,6 +851,59 @@ test('canonical Bayesian EAP derives Topic Elo, blocks spam clicks, and excludes
     afterRetry.nextProgress.topicStats['Topic A'].eapLogPost,
     clean.nextProgress.topicStats['Topic A'].eapLogPost
   );
+});
+
+test('idea #1 invariance: topic EAP posterior depends only on the correctness sequence, not on timing telemetry', () => {
+  // The expected-time recalibration changes FSRS ratings and behavior labels,
+  // but the canonical Bayesian ability estimate must stay time-invariant:
+  // the SAME correctness sequence with fast vs slow telemetry yields an
+  // identical posterior (all attempts are valid, weight-1 measurements).
+  const seq: boolean[] = [true, false, true, true];
+  const qs = [1300, 1200, 1400, 1250].map((elo, i) =>
+    makeQuestion({ id: `eap-inv-${i}`, conceptId: `c-eap-inv-${i}`, topic: 'Topic A', elo })
+  );
+
+  function runWith(times: number[]): {
+    eapLogPost: number[] | undefined;
+    elo: number | undefined;
+    rd: number | undefined;
+  } {
+    let progress = createInitialProgress(['Topic A']);
+    for (let i = 0; i < seq.length; i++) {
+      const rendered = shuffleQuestionForRender(qs[i], 'adaptive', null);
+      const answer = seq[i] ? rendered.correctIndices : [wrongIndexOf(rendered)];
+      progress = applyAnswerToProgress(
+        progress,
+        rendered,
+        answer,
+        telemetryFor({
+          activeTimeMs: times[i],
+          totalWallTimeMs: times[i] + 200,
+          hoverCount: seq[i] ? 4 : 6,
+          hoverSwitches: 1,
+          uniqueOptionsHovered: 2,
+        }),
+        // Fixed clock: diffusion/alignment timelines must be IDENTICAL across
+        // the two runs, otherwise wall-clock jitter (not telemetry) moves the
+        // posterior and the comparison flakes.
+        { nowMs: 1_700_000_000_000 + i * 60_000 }
+      ).nextProgress;
+    }
+    const stat = progress.topicStats['Topic A'];
+    // TopicStats.eapLogPost/rd are optional; the asserts below guarantee they
+    // exist so undefined never compares equal.
+    return { eapLogPost: stat.eapLogPost, elo: stat.elo, rd: stat.rd };
+  }
+
+  const fast = runWith([9000, 12000, 8000, 11000]);
+  const slow = runWith([25000, 31000, 22000, 29000]);
+  assert.ok(Array.isArray(fast.eapLogPost) && fast.eapLogPost.length > 0);
+  assert.ok(Array.isArray(slow.eapLogPost) && slow.eapLogPost.length > 0);
+  assert.ok(Number.isFinite(fast.elo) && Number.isFinite(slow.elo));
+  assert.ok(Number.isFinite(fast.rd) && Number.isFinite(slow.rd));
+  assert.deepEqual(fast.eapLogPost, slow.eapLogPost);
+  assert.equal(fast.elo, slow.elo);
+  assert.equal(fast.rd, slow.rd);
 });
 
 test('frozen PredictionSnapshot stays immutable across submission and is stored verbatim in history', () => {
@@ -1082,10 +1303,15 @@ test('mapBehaviorToFsrsRating maps behavior + hints to the FSRS scale', () => {
   assert.equal(mapBehaviorToFsrsRating(true, 'struggling_engaged', 1.8), 2);
   assert.equal(mapBehaviorToFsrsRating(true, 'hesitant_uncertain', 1.2), 2);
   assert.equal(mapBehaviorToFsrsRating(true, 'rushed_guess', 0.2), 2);
-  // Fluent + fast => Easy
-  assert.equal(mapBehaviorToFsrsRating(true, 'mastered_fluent', 0.84), 4);
-  // Fluent but slow (or distracted-correct) => Good
+  // Fluent + genuinely fast => Easy. Recalibrated for the new expected-time
+  // scale (idea #1): ratio must be > 0 AND < 0.4 — a zero-time answer (no
+  // timing data) must never rate Easy.
+  assert.equal(mapBehaviorToFsrsRating(true, 'mastered_fluent', 0.39), 4);
+  assert.equal(mapBehaviorToFsrsRating(true, 'mastered_fluent', 0.4), 3);
+  assert.equal(mapBehaviorToFsrsRating(true, 'mastered_fluent', 0), 3);
+  // Fluent but slow-ish, deliberate-slow, or distracted-correct => Good
   assert.equal(mapBehaviorToFsrsRating(true, 'mastered_fluent', 0.85), 3);
+  assert.equal(mapBehaviorToFsrsRating(true, 'slow_deliberate', 2.2), 3);
   assert.equal(mapBehaviorToFsrsRating(true, 'distracted_away', 0.5), 3);
 });
 

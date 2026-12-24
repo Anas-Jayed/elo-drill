@@ -2,6 +2,7 @@ import {
   ANSWER_HISTORY_CAP,
   ELO_K_FACTOR,
   INITIAL_TOPIC_ELO,
+  TIMING_SCALE_VERSION,
   type BehavioralAnalysis,
   type BehavioralState,
   type ChapterOverview,
@@ -442,6 +443,7 @@ export function createInitialProgress(topics: string[]): UserProgress {
     conceptStats: {},
     answerHistory: [],
     engineStateVersion: 2,
+    timingScaleVersion: TIMING_SCALE_VERSION,
     difficultyMode: 'adaptive',
     currentStreak: 0,
     bestStreak: 0,
@@ -2173,6 +2175,7 @@ export function computeMasteryDiagnostics(
 
   const behaviorBreakdown: Record<BehavioralState, number> = {
     mastered_fluent: 0,
+    slow_deliberate: 0,
     struggling_engaged: 0,
     hesitant_uncertain: 0,
     distracted_away: 0,

@@ -141,6 +141,12 @@ export function QuestionCard({
       icon: <Sparkles className="h-3.5 w-3.5 text-[#34D399]" />,
       classes: 'border-[#10B981]/40 bg-[#0B2620] text-[#6EE7B7]',
     },
+    slow_deliberate: {
+      label: t.behaviorSlow,
+      note: t.behaviorNoteSlow,
+      icon: <Clock className="h-3.5 w-3.5 text-[#A78BFA]" />,
+      classes: 'border-[#8B5CF6]/40 bg-[#1C1430] text-[#C4B5FD]',
+    },
     struggling_engaged: {
       label: t.behaviorStruggling,
       note: t.behaviorNoteStruggling,

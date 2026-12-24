@@ -1,5 +1,6 @@
 import {
   INITIAL_TOPIC_ELO,
+  TIMING_SCALE_VERSION,
   type ConceptStats,
   type ConceptStatus,
   type DifficultyMode,
@@ -204,6 +205,21 @@ export function migrateUserProgress(parsed: Partial<UserProgress>): UserProgress
     : 'adaptive';
 
   const personalSpeedTau = finiteNumber(parsed.personalSpeedTau);
+  // Idea #1 (expected-time recalibration): taus learned under an older
+  // expected-time scale would make Blitz par times and ratio-based
+  // classification systematically wrong, so reset personalSpeedTau to 0
+  // EXACTLY ONCE, gated by the timingScaleVersion marker (absent = v1).
+  // The EWMA in updatePersonalSpeedTau is stateless per update, so there is
+  // no separate tau sample counter to reset.
+  const storedTimingScaleVersion =
+    typeof parsed.timingScaleVersion === 'number' && Number.isFinite(parsed.timingScaleVersion)
+      ? parsed.timingScaleVersion
+      : 1;
+  const timingScaleVersion = Math.max(storedTimingScaleVersion, TIMING_SCALE_VERSION);
+  const effectivePersonalSpeedTau =
+    storedTimingScaleVersion < TIMING_SCALE_VERSION && personalSpeedTau !== undefined
+      ? 0
+      : personalSpeedTau;
   const engineStateVersion = finiteNumber(parsed.engineStateVersion);
   const isV2State = engineStateVersion === 2;
   const feedbackExposureAtMs = migrateFeedbackExposure(parsed.feedbackExposureAtMs);
@@ -237,7 +253,10 @@ export function migrateUserProgress(parsed: Partial<UserProgress>): UserProgress
       ? parsed.answerHistory.slice(-500)
       : [],
     ...(engineStateVersion !== undefined ? { engineStateVersion } : {}),
-    ...(personalSpeedTau !== undefined ? { personalSpeedTau } : {}),
+    ...(effectivePersonalSpeedTau !== undefined
+      ? { personalSpeedTau: effectivePersonalSpeedTau }
+      : {}),
+    timingScaleVersion,
     // v2 Step 5 B2: committed exam form ids (idempotency anchors), sanitised
     // to non-empty strings and capped at the latest 50.
     ...(Array.isArray(parsed.committedExamFormIds)

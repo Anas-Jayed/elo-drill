@@ -204,7 +204,8 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
   const twinCoveragePct =
     conceptCount > 0 ? Math.round((pairedConceptCount / conceptCount) * 1000) / 10 : 0;
 
-  const warnings: string[] = [];
+  // Surface non-fatal parser advisories (e.g. ignored invalid estimatedTimeSec)
+  const warnings: string[] = [...parsed.warnings];
   if (repairedEscapes) {
     warnings.push(
       'Invalid JSON backslash escapes were auto-repaired (run with --fix to write normalized JSON).'
@@ -364,6 +365,9 @@ function normalizeQuestionForExport(q: PoolQuestion): Record<string, unknown> {
   };
   if (q.hint) out.hint = q.hint;
   if (q.optionExplanations) out.optionExplanations = q.optionExplanations;
+  // --fix preserves a valid authored expected time and drops invalid ones
+  // (the parser already stripped anything it warned about).
+  if (typeof q.estimatedTimeSec === 'number') out.estimatedTimeSec = q.estimatedTimeSec;
   return out;
 }
 

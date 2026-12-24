@@ -13,6 +13,14 @@ export interface PoolQuestion {
   hint?: string | null;
   /** Optional per-option explanations, aligned with `options` order */
   optionExplanations?: [string, string, string, string] | null;
+  /**
+   * Optional author-supplied expected solve time in SECONDS (whole item,
+   * reading + thinking). When finite and positive it replaces the heuristic,
+   * clamped to 0.5–3x the heuristic and to [5s, 240s] (see
+   * `estimateExpectedTimeMs`). Invalid values are ignored with a validator
+   * warning — never a parse error.
+   */
+  estimatedTimeSec?: number;
 }
 
 /** Frozen pre-answer forecast captured at question selection time (or marked as fallback). */
@@ -63,6 +71,7 @@ export type DifficultyMode = 'adaptive' | 'easy' | 'medium' | 'hard';
 export type DifficultyTier = 'easy' | 'medium' | 'hard';
 export type BehavioralState =
   | 'mastered_fluent'
+  | 'slow_deliberate'
   | 'struggling_engaged'
   | 'hesitant_uncertain'
   | 'distracted_away'
@@ -337,6 +346,12 @@ export interface UserProgress {
    * exam.
    */
   committedExamFormIds?: string[];
+  /**
+   * Expected-time scale version (idea #1 recalibration). `personalSpeedTau`
+   * values learned under an older expected-time scale are reset to 0 exactly
+   * once, when the stored version is below `TIMING_SCALE_VERSION`.
+   */
+  timingScaleVersion?: number;
 }
 
 export interface PersistedPool {
@@ -418,3 +433,13 @@ export interface SubmissionFeedback {
 export const INITIAL_TOPIC_ELO = 1200;
 export const ELO_K_FACTOR = 40;
 export const ANSWER_HISTORY_CAP = 500;
+
+/**
+ * Expected-time scale version (idea #1 recalibration: base 2500→4000ms,
+ * 380→3000ms per code line, all-options word counting, clamp [5s,240s]).
+ * `personalSpeedTau` learned on an older scale is reset to 0 exactly once
+ * during migration when the stored value is below this version. There is no
+ * separate tau sample counter (the EWMA in `updatePersonalSpeedTau` is
+ * stateless per update), so the version marker is the only reset anchor.
+ */
+export const TIMING_SCALE_VERSION = 2;

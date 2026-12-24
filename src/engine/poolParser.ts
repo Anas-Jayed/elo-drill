@@ -4,9 +4,49 @@ export interface ParsePoolResult {
   questions: PoolQuestion[];
   errors: string[];
   skippedCount: number;
+  /**
+   * Non-fatal advisories (idea #1): e.g. an invalid `estimatedTimeSec` that
+   * was ignored. Warnings NEVER fail validation and never appear in `errors`.
+   */
+  warnings: string[];
   chapterNotes?: Record<string, string[]>;
   /** Optional top-level subject/category declared by the JSON or AI prompt */
   category?: string;
+}
+
+/**
+ * Normalize an authored `estimatedTimeSec` value (idea #1). The value stays
+ * in SECONDS here — only `estimateExpectedTimeMs` multiplies by 1000.
+ *
+ * - undefined/null (field absent): accepted silently, no value.
+ * - numeric string ("1.5"): coerced via Number(), kept in seconds, WITH a
+ *   "was a string; converted" warning.
+ * - non-finite, <= 0, or non-number types: ignored with a warning.
+ * - > 600 (likely milliseconds, not seconds): ignored with a warning.
+ *
+ * Never a parse error — the question is still valid without the field.
+ */
+export function normalizeEstimatedTimeSec(raw: unknown): { value?: number; warning?: string } {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n <= 0) {
+      return { warning: 'estimatedTimeSec must be a positive number; ignored' };
+    }
+    if (n > 600) {
+      return { warning: 'estimatedTimeSec exceeds 600 (milliseconds?); ignored' };
+    }
+    return { value: n, warning: 'estimatedTimeSec was a string; converted' };
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return { warning: 'estimatedTimeSec must be a positive number; ignored' };
+  }
+  if (raw > 600) {
+    return { warning: 'estimatedTimeSec exceeds 600 (milliseconds?); ignored' };
+  }
+  return { value: raw };
 }
 
 /**
@@ -161,7 +201,10 @@ export function repairInvalidEscapes(input: string): string {
   return out;
 }
 
-function validateQuestionItem(item: unknown, index: number): { question?: PoolQuestion; error?: string } {
+function validateQuestionItem(
+  item: unknown,
+  index: number
+): { question?: PoolQuestion; error?: string; warning?: string } {
   if (!item || typeof item !== 'object' || Array.isArray(item)) {
     return { error: `Item #${index + 1}: must be a JSON object.` };
   }
@@ -302,6 +345,10 @@ function validateQuestionItem(item: unknown, index: number): { question?: PoolQu
     }
   }
 
+  // Optional author-supplied expected solve time in seconds (idea #1).
+  // Invalid values are ignored with a warning — never a parse error.
+  const est = normalizeEstimatedTimeSec(rec.estimatedTimeSec);
+
   return {
     question: {
       id,
@@ -316,14 +363,16 @@ function validateQuestionItem(item: unknown, index: number): { question?: PoolQu
       explanation,
       hint,
       optionExplanations,
+      ...(est.value !== undefined ? { estimatedTimeSec: est.value } : {}),
     },
+    ...(est.warning ? { warning: `Item #${index + 1} (${id}): ${est.warning}` } : {}),
   };
 }
 
 export function parseQuestionsJson(rawText: string): ParsePoolResult {
   const cleaned = sanitizeRawJsonInput(rawText);
   if (!cleaned) {
-    return { questions: [], errors: ['Input JSON is empty.'], skippedCount: 0 };
+    return { questions: [], errors: ['Input JSON is empty.'], skippedCount: 0, warnings: [] };
   }
 
   let parsed: unknown;
@@ -336,7 +385,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
       parsed = JSON.parse(repairInvalidEscapes(cleaned));
     } catch {
       const msg = err instanceof Error ? err.message : 'Invalid JSON syntax.';
-      return { questions: [], errors: [`JSON syntax error: ${msg}`], skippedCount: 0 };
+      return { questions: [], errors: [`JSON syntax error: ${msg}`], skippedCount: 0, warnings: [] };
     }
   }
 
@@ -378,15 +427,17 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
       questions: [],
       errors: ['Root JSON value must be an array of question objects (or { "questions": [...] }).'],
       skippedCount: 0,
+      warnings: [],
     };
   }
 
   if (items.length === 0) {
-    return { questions: [], errors: ['Question array is empty.'], skippedCount: 0 };
+    return { questions: [], errors: ['Question array is empty.'], skippedCount: 0, warnings: [] };
   }
 
   const questions: PoolQuestion[] = [];
   const errors: string[] = [];
+  const warnings: string[] = [];
   const seenIdsInBatch = new Set<string>();
 
   for (let i = 0; i < items.length; i++) {
@@ -395,6 +446,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
       errors.push(result.error);
       continue;
     }
+    if (result.warning) warnings.push(result.warning);
     if (result.question) {
       if (seenIdsInBatch.has(result.question.id)) {
         // Keep latest definition if duplicate id exists within the same file
@@ -413,6 +465,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
     questions,
     errors,
     skippedCount: errors.length,
+    warnings,
     ...(chapterNotes ? { chapterNotes } : {}),
     ...(category ? { category } : {}),
   };

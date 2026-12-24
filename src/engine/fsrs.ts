@@ -66,7 +66,12 @@ export function mapBehaviorToFsrsRating(
   ) {
     return 2;
   }
-  if (behaviorState === 'mastered_fluent' && safeNum(timeRatio) < 0.85) {
+  // Easy gate recalibrated for the new expected-time scale (idea #1): only a
+  // genuinely fast fluent answer (0 < ratio < 0.4) earns Easy. ratio === 0
+  // (no timing data) must never rate Easy. slow_deliberate falls through to
+  // Good (3) — deliberate deep thinking is not a Hard recall.
+  const ratio = safeNum(timeRatio);
+  if (behaviorState === 'mastered_fluent' && ratio > 0 && ratio < 0.4) {
     return 4;
   }
   return 3;
