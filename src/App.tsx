@@ -80,6 +80,10 @@ import {
   UI_TEXT,
   type Lang,
 } from './utils/i18n';
+import {
+  isValidCommunityPoolId,
+  resolveSameOriginPoolUrl,
+} from './utils/communityUrl';
 import type {
   CommunityPoolMeta,
   DifficultyMode,
@@ -648,7 +652,7 @@ export default function App() {
     if (deepLinkAttemptedRef.current || typeof window === 'undefined') return;
     deepLinkAttemptedRef.current = true;
     const requestedPoolId = new URLSearchParams(window.location.search).get('pool')?.trim();
-    if (!requestedPoolId) return;
+    if (!requestedPoolId || !isValidCommunityPoolId(requestedPoolId)) return;
 
     let cancelled = false;
     fetch(`${import.meta.env.BASE_URL}community/index.json`)
@@ -657,9 +661,8 @@ export default function App() {
         if (cancelled || !Array.isArray(list)) return;
         const match = list.find((item) => item.id === requestedPoolId);
         if (!match) return;
-        const fileUrl = match.file.startsWith('http')
-          ? match.file
-          : `${import.meta.env.BASE_URL}${match.file.replace(/^\/+/, '')}`;
+        const fileUrl = resolveSameOriginPoolUrl(match.file, import.meta.env.BASE_URL);
+        if (!fileUrl) return;
         const poolRes = await fetch(fileUrl);
         if (!poolRes.ok || cancelled) return;
         const parsed = parseQuestionsJson(await poolRes.text());

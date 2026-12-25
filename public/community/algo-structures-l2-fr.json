@@ -1,0 +1,831 @@
+{
+  "category": "Algorithmique & Structures de Données",
+  "chapterNotes": {
+    "Complexité & Récurrences": [
+      "`O(f(n))` borne supérieurement la croissance asymptotique, `Ω(f(n))` la borne inférieurement et `Θ(f(n))` donne l'ordre exact.",
+      "Par le théorème général (Master Theorem) pour `T(n) = a·T(n/b) + Θ(n^d)`, on compare `log_b(a)` et `d` : égalité donne `Θ(n^d log n)`.",
+      "Un tableau dynamique qui double sa capacité à saturation réalise `n` insertions en `Θ(n)` au total, soit `O(1)` amorti par insertion.",
+      "Deux boucles imbriquées dont l'indice interne dépend de `i` (`1 + 2 + … + n`) coûtent `Θ(n²)`, alors qu'une division par 2 à chaque étape coûte `Θ(log n)`."
+    ],
+    "Piles, Files & Listes": [
+      "Une pile suit LIFO (`push`/`pop` en `O(1)`) et sert à la récursion et au DFS ; une file suit FIFO (`enqueue`/`dequeue` en `O(1)`) et sert au BFS.",
+      "Dans une liste simplement chaînée, insérer ou supprimer en tête coûte `O(1)`, mais accéder au `k`-ième élément ou chercher une valeur coûte `O(n)`.",
+      "Dans une file circulaire sur tableau de taille `N`, les indices avancent via `(idx + 1) % N`, évitant tout décalage en `O(n)`.",
+      "L'algorithme du lièvre et de la tortue (Floyd) détecte un cycle dans une liste chaînée en temps `O(n)` et espace `O(1)`."
+    ],
+    "Arbres & Tas Binaires": [
+      "Le parcours infixe (gauche, racine, droite) d'un arbre binaire de recherche (ABR) visite les clés dans l'ordre strictement croissant.",
+      "Supprimer un nœud d'ABR ayant deux enfants le remplace par son successeur infixe (minimum du sous-arbre droit) ou son prédécesseur infixe.",
+      "Un ABR déséquilibré dégénère en liste chaînée de hauteur `O(n)` ; un arbre AVL maintient un facteur d'équilibre dans `{-1, 0, +1}` via des rotations en `O(1)`.",
+      "Dans un tas binaire stocké en tableau (indice racine `0`), les enfants de `i` sont en `2i + 1` et `2i + 2`, l'insertion et l'extraction du max/min coûtent `O(log n)` et `buildHeap` coûte `O(n)`."
+    ],
+    "Tris & Tables de Hachage": [
+      "Un tri stable préserve l'ordre relatif des clés égales : le tri fusion et le tri par insertion sont stables, contrairement au tri rapide et au tri par tas classiques.",
+      "Le tri rapide (Quicksort) tourne en `Θ(n log n)` en moyenne mais dégénère en `Θ(n²)` si le pivot coupe toujours en `0` et `n - 1` éléments.",
+      "Tout algorithme de tri fondé uniquement sur des comparaisons nécessite au pire `Ω(n log n)` comparaisons (arbre de décision de `n!` feuilles).",
+      "Avec une bonne fonction de hachage et un facteur de charge `α = n/m` borné, recherche, insertion et suppression coûtent `O(1)` en moyenne et `O(n)` au pire."
+    ]
+  },
+  "questions": [
+    {
+      "id": "algo-comp-1a",
+      "conceptId": "algo-asymptotic-notations",
+      "topic": "Complexité & Récurrences",
+      "elo": 940,
+      "estimatedTimeSec": 20,
+      "isMultiSelect": false,
+      "question": "Que signifie précisément l'écriture `f(n) = Θ(n log n)` ?",
+      "codeSnippet": null,
+      "options": [
+        "`f(n)` est bornée à la fois supérieurement et inférieurement à une constante près par `n log n`",
+        "`f(n)` est toujours strictement inférieure à `n log n` pour tout entier `n ≥ 1`",
+        "`f(n)` est uniquement bornée supérieurement par `n log n`, sans garantie de borne inférieure",
+        "`f(n)` ne dépend jamais des facteurs constants ni des termes dominants pour grand `n`"
+      ],
+      "correctIndices": [0],
+      "hint": "Rappelle-toi le lien entre les trois notations `O`, `Ω` et `Θ`.",
+      "explanation": "`f(n) = Θ(g(n))` équivaut à `f(n) = O(g(n))` et `f(n) = Ω(g(n))` : `g(n)` encadre `f(n)` à deux constantes positives près pour `n` assez grand.",
+      "optionExplanations": [
+        "Correct : `Θ` exprime un encadrement asymptotique serré (borne supérieure et inférieure).",
+        "Piège : `Θ` autorise des facteurs constants supérieurs à 1 et ne porte que sur `n` assez grand.",
+        "Piège : une borne supérieure seule correspond à `O(n log n)`, pas à `Θ(n log n)`.",
+        "Piège : la notation asymptotique conserve justement le terme dominant."
+      ]
+    },
+    {
+      "id": "algo-comp-1b",
+      "conceptId": "algo-asymptotic-notations",
+      "topic": "Complexité & Récurrences",
+      "elo": 980,
+      "estimatedTimeSec": 22,
+      "isMultiSelect": false,
+      "question": "Pour `f(n) = 5n² + 12n log n + 90`, laquelle de ces affirmations est FAUSSE ?",
+      "codeSnippet": null,
+      "options": [
+        "`f(n) = Ω(n³)`",
+        "`f(n) = O(n²)`",
+        "`f(n) = O(n³)`",
+        "`f(n) = Θ(n²)`"
+      ],
+      "correctIndices": [0],
+      "hint": "Compare le terme dominant de `f(n)` avec chaque borne inférieure ou supérieure proposée.",
+      "explanation": "Le terme dominant est `n²`, donc `f(n) = Θ(n²)`, ce qui implique `O(n²)` et `O(n³)` (borne plus lâche), mais `f(n)` ne croît pas au moins aussi vite que `n³`.",
+      "optionExplanations": [
+        "Correct : `5n² + …` ne peut pas minorer `c·n³` pour `n` grand, donc `f(n) ≠ Ω(n³)`.",
+        "Piège : `f(n) = O(n²)` est vrai puisque `n²` est le terme dominant.",
+        "Piège : toute fonction en `O(n²)` appartient aussi à `O(n³)`.",
+        "Piège : `Θ(n²)` est l'ordre exact de `f(n)`."
+      ]
+    },
+    {
+      "id": "algo-comp-2a",
+      "conceptId": "algo-master-theorem",
+      "topic": "Complexité & Récurrences",
+      "elo": 1160,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Quelle est la complexité asymptotique de `T(n) = 2·T(n/2) + Θ(n)` (avec `T(1) = Θ(1)`) ?",
+      "codeSnippet": "T(n) = 2 * T(n / 2) + c * n",
+      "options": [
+        "`Θ(n log n)`",
+        "`Θ(n)`",
+        "`Θ(n²)`",
+        "`Θ(log n)`"
+      ],
+      "correctIndices": [0],
+      "hint": "Calcule `log_b(a)` puis compare-le à l'exposant `d` du terme hors récursion.",
+      "explanation": "Ici `a = 2`, `b = 2` donc `log_2(2) = 1 = d`. Par le cas d'égalité du théorème général (et l'arbre de récursion à `log n` niveaux de coût `Θ(n)`), `T(n) = Θ(n log n)`.",
+      "optionExplanations": [
+        "Correct : chaque niveau coûte `Θ(n)` sur `Θ(log n)` niveaux, d'où `Θ(n log n)`.",
+        "Piège : `Θ(n)` correspondrait à `a = 1, b = 2, d = 1` où le travail décroît géométriquement.",
+        "Piège : `Θ(n²)` surviendrait pour `a = 4, b = 2, d = 1` ou `T(n - 1) + n`.",
+        "Piège : `Θ(log n)` correspond à `T(n/2) + Θ(1)` (recherche dichotomique)."
+      ]
+    },
+    {
+      "id": "algo-comp-2b",
+      "conceptId": "algo-master-theorem",
+      "topic": "Complexité & Récurrences",
+      "elo": 1220,
+      "estimatedTimeSec": 40,
+      "isMultiSelect": false,
+      "question": "Un algorithme divise un problème de taille `n` en `4` sous-problèmes de taille `n/2` et fusionne en `Θ(n)`. Quelle est sa complexité ?",
+      "codeSnippet": "T(n) = 4 * T(n / 2) + c * n",
+      "options": [
+        "`Θ(n²)`",
+        "`Θ(n log n)`",
+        "`Θ(n² log n)`",
+        "`Θ(n^4)`"
+      ],
+      "correctIndices": [0],
+      "hint": "Compare le coût aux feuilles `n^(log_b a)` avec le coût de fusion `n^d`.",
+      "explanation": "Avec `a = 4`, `b = 2`, on a `log_2(4) = 2 > d = 1`. Le travail est dominé par les feuilles, donc `T(n) = Θ(n^(log_2 4)) = Θ(n²)`.",
+      "optionExplanations": [
+        "Correct : `log_2(4) = 2 > 1`, les feuilles dominent en `Θ(n²)`.",
+        "Piège : `Θ(n log n)` vaut pour `a = 2`, pas `a = 4`.",
+        "Piège : le facteur `log n` n'apparaît que lorsque `log_b(a) == d`.",
+        "Piège : `a` intervient dans `log_b(a)`, pas directement comme exposant `n^a`."
+      ]
+    },
+    {
+      "id": "algo-comp-3a",
+      "conceptId": "algo-amortized-dynamic-array",
+      "topic": "Complexité & Récurrences",
+      "elo": 1180,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "Un tableau dynamique démarre à capacité `1` et double de taille lorsqu'il est plein. Quel est le coût amorti d'un `push_back` sur `n` ajouts successifs ?",
+      "codeSnippet": null,
+      "options": [
+        "`O(1)` amorti, même si une insertion isolée peut coûter `O(n)`",
+        "`O(log n)` amorti à cause des `log₂ n` redimensionnements",
+        "`O(n)` amorti car recopier le tableau prend `O(n)`",
+        "`O(1)` au pire cas sur chaque appel individuel"
+      ],
+      "correctIndices": [0],
+      "hint": "Additionne les coûts des recopies `1 + 2 + 4 + … + n` puis divise par `n`.",
+      "explanation": "La somme géométrique des copies `1 + 2 + 4 + … + n < 2n` donne un coût total `Θ(n)` pour `n` insertions, soit `O(1)` amorti malgré des pics ponctuels en `O(n)`.",
+      "optionExplanations": [
+        "Correct : les copies rares en `O(n)` sont compensées par les nombreuses insertions directes en `O(1)`.",
+        "Piège : il y a `O(log n)` copies, mais leur somme vaut `< 2n`, donc divisée par `n` elle reste `O(1)`.",
+        "Piège : `O(n)` serait le coût amorti si on augmentait la capacité d'une constante `+k` au lieu de doubler.",
+        "Piège : l'insertion qui déclenche le doublement coûte bien `O(n)` au pire cas."
+      ]
+    },
+    {
+      "id": "algo-comp-3b",
+      "conceptId": "algo-amortized-dynamic-array",
+      "topic": "Complexité & Récurrences",
+      "elo": 1240,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Si un tableau dynamique agrandit sa capacité de `+10` cases à chaque saturation (au lieu de la doubler), quel devient le coût total de `n` insertions ?",
+      "codeSnippet": "if (size == cap) {\n    cap += 10;\n    realloc_and_copy(tab, cap);\n}",
+      "options": [
+        "`Θ(n²)`, soit `Θ(n)` amorti par insertion",
+        "`Θ(n log n)`, soit `Θ(log n)` amorti par insertion",
+        "`Θ(n)`, soit `Θ(1)` amorti par insertion",
+        "`Θ(10n)`, car on ne recopie que `10` éléments à chaque fois"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle somme obtient-on en recopiant `10 + 20 + 30 + … + n` éléments ?",
+      "explanation": "Une croissance additive déclenche `n/10` recopies de tailles `10, 20, …, n`, dont la somme arithmétique vaut `Θ(n²)`, soit `Θ(n)` amorti par insertion.",
+      "optionExplanations": [
+        "Correct : la série arithmétique `10·(1 + 2 + … + n/10)` croît en `Θ(n²)`.",
+        "Piège : le nombre de copies est linéaire (`n/10`), pas logarithmique.",
+        "Piège : seul un facteur multiplicatif (`×2`, `×1.5`, etc.) garantit `Θ(n)` au total.",
+        "Piège : `realloc_and_copy` doit recopier tous les éléments existants, pas seulement les 10 nouveaux."
+      ]
+    },
+    {
+      "id": "algo-comp-4a",
+      "conceptId": "algo-loop-analysis",
+      "topic": "Complexité & Récurrences",
+      "elo": 1320,
+      "estimatedTimeSec": 45,
+      "isMultiSelect": false,
+      "question": "Quelle est la complexité exacte en temps de la fonction suivante en fonction de `n` ?",
+      "codeSnippet": "int count = 0;\nfor (int i = 1; i <= n; i *= 2) {\n    for (int j = 0; j < n; j++) {\n        count++;\n    }\n}",
+      "options": [
+        "`Θ(n log n)`",
+        "`Θ(n²)`",
+        "`Θ(n)`",
+        "`Θ(log² n)`"
+      ],
+      "correctIndices": [0],
+      "hint": "Compte combien de valeurs prend `i` avant de dépasser `n`, puis combien d'itérations fait `j` pour chaque `i`.",
+      "explanation": "La boucle externe double `i` (`1, 2, 4, …, ≤ n`), soit `Θ(log n)` tours ; à chacun d'eux, la boucle interne effectue `n` itérations, d'où `Θ(n log n)`.",
+      "optionExplanations": [
+        "Correct : `Θ(log n)` tours externes × `n` tours internes = `Θ(n log n)`.",
+        "Piège : `i` est multiplié par 2, pas incrémenté de 1.",
+        "Piège : `Θ(n)` surviendrait si la borne interne était `j < i` (somme géométrique), pas `j < n`.",
+        "Piège : la boucle interne est linéaire en `n`, pas logarithmique."
+      ]
+    },
+    {
+      "id": "algo-comp-4b",
+      "conceptId": "algo-loop-analysis",
+      "topic": "Complexité & Récurrences",
+      "elo": 1380,
+      "estimatedTimeSec": 48,
+      "isMultiSelect": false,
+      "question": "On remplace la borne interne `j < n` par `j < i`. Quelle devient la complexité exacte de ce code ?",
+      "codeSnippet": "int count = 0;\nfor (int i = 1; i <= n; i *= 2) {\n    for (int j = 0; j < i; j++) {\n        count++;\n    }\n}",
+      "options": [
+        "`Θ(n)`",
+        "`Θ(n log n)`",
+        "`Θ(n²)`",
+        "`Θ(log n)`"
+      ],
+      "correctIndices": [0],
+      "hint": "Écris le nombre total d'incréments comme une somme `1 + 2 + 4 + … + 2^k`.",
+      "explanation": "Le nombre total d'opérations est `1 + 2 + 4 + … + 2^⌊log₂ n⌋ < 2n`, une somme géométrique dominée par son dernier terme, donc `Θ(n)`.",
+      "optionExplanations": [
+        "Correct : la somme géométrique `1 + 2 + 4 + … + n` reste bornée par `2n`, soit `Θ(n)`.",
+        "Piège : contrairement au cas `j < n`, le travail n'est pas `n` à chaque niveau.",
+        "Piège : `Θ(n²)` correspond à `i++` et `j < i`, pas à `i *= 2`.",
+        "Piège : le dernier tour seul exécute déjà environ `n` itérations."
+      ]
+    },
+    {
+      "id": "algo-list-1a",
+      "conceptId": "algo-stack-vs-queue",
+      "topic": "Piles, Files & Listes",
+      "elo": 920,
+      "estimatedTimeSec": 20,
+      "isMultiSelect": false,
+      "question": "On empile successivement `10`, `20`, `30` dans une pile vide, on dépile une fois, on empile `40`, puis on dépile une fois. Quelles valeurs sont sorties dans l'ordre ?",
+      "codeSnippet": "push(10); push(20); push(30);\na = pop();\npush(40);\nb = pop();",
+      "options": [
+        "`30` puis `40`",
+        "`10` puis `20`",
+        "`30` puis `20`",
+        "`40` puis `30`"
+      ],
+      "correctIndices": [0],
+      "hint": "Une pile retire toujours l'élément ajouté le plus récemment (LIFO).",
+      "explanation": "Selon LIFO, le premier `pop()` retire le sommet `30` (laissant `[10, 20]`). Après `push(40)`, le nouveau sommet est `40`, qui sort au second `pop()`.",
+      "optionExplanations": [
+        "Correct : `30` est au sommet au premier `pop`, puis `40` est au sommet au second `pop`.",
+        "Piège : sortir `10` puis `20` correspondrait à une file (FIFO), pas une pile.",
+        "Piège : `40` a été empilé au-dessus de `20` avant le deuxième `pop`.",
+        "Piège : `40` n'est même pas encore dans la pile lors du premier `pop`."
+      ]
+    },
+    {
+      "id": "algo-list-1b",
+      "conceptId": "algo-stack-vs-queue",
+      "topic": "Piles, Files & Listes",
+      "elo": 980,
+      "estimatedTimeSec": 25,
+      "isMultiSelect": true,
+      "question": "Quelles affirmations distinguent correctement une pile d'une file ? Cochez toutes les réponses correctes.",
+      "codeSnippet": null,
+      "options": [
+        "Le parcours en largeur (BFS) d'un graphe utilise naturellement une file (FIFO)",
+        "La pile d'appels d'une fonction récursive fonctionne selon le principe LIFO",
+        "Une file permet d'accéder directement au milieu en `O(1)` par indice",
+        "Dans une pile, le premier élément inséré est toujours le premier extrait"
+      ],
+      "correctIndices": [0, 1],
+      "hint": "Relie BFS/récursion à l'ordre de sortie (premier entré vs dernier entré).",
+      "explanation": "BFS explore niveau par niveau grâce à une file (FIFO), tandis que les appels récursifs s'empilent et reviennent en ordre inverse (LIFO).",
+      "optionExplanations": [
+        "Correct : la file garantit que les sommets à distance `k` sortent avant ceux à distance `k + 1`.",
+        "Correct : la dernière fonction appelée se termine avant de rendre la main à son appelant.",
+        "Piège : l'interface abstraite d'une file n'expose que la tête et la queue.",
+        "Piège : premier entré, premier sorti définit une file (FIFO), pas une pile."
+      ]
+    },
+    {
+      "id": "algo-list-2a",
+      "conceptId": "algo-linked-list-ops",
+      "topic": "Piles, Files & Listes",
+      "elo": 1120,
+      "estimatedTimeSec": 25,
+      "isMultiSelect": false,
+      "question": "Dans une liste simplement chaînée disposant uniquement d'un pointeur `head`, quelle opération coûte `O(n)` au pire cas ?",
+      "codeSnippet": "typedef struct Node {\n    int val;\n    struct Node *next;\n} Node;",
+      "options": [
+        "Supprimer le dernier nœud de la liste",
+        "Insérer un nouveau nœud en tête de liste",
+        "Supprimer le premier nœud de la liste",
+        "Insérer un nœud juste après un pointeur `p` déjà connu"
+      ],
+      "correctIndices": [0],
+      "hint": "Pour détacher le dernier nœud, de quel pointeur as-tu besoin ?",
+      "explanation": "Pour supprimer le dernier nœud d'une liste simplement chaînée sans pointeur vers l'avant-dernier, il faut parcourir toute la liste depuis `head` en `O(n)`.",
+      "optionExplanations": [
+        "Correct : il faut atteindre l'avant-dernier nœud pour mettre son champ `next` à `NULL`.",
+        "Piège : mettre à jour `head` prend un nombre constant de pointeurs (`O(1)`).",
+        "Piège : avancer `head = head->next` et libérer l'ancienne tête coûte `O(1)`.",
+        "Piège : si `p` est déjà connu, relier `n->next = p->next; p->next = n;` coûte `O(1)`."
+      ]
+    },
+    {
+      "id": "algo-list-2b",
+      "conceptId": "algo-linked-list-ops",
+      "topic": "Piles, Files & Listes",
+      "elo": 1180,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "Même avec un pointeur `tail` vers le dernier nœud, pourquoi supprimer la queue d'une liste simplement chaînée reste-t-il en `O(n)` ?",
+      "codeSnippet": null,
+      "options": [
+        "Parce qu'il n'existe pas de pointeur `prev` pour retrouver l'avant-dernier nœud",
+        "Parce que `free(tail)` parcourt automatiquement toute la liste avant de libérer",
+        "Parce que `tail` doit être copié dans un nouveau tableau contigu en mémoire",
+        "Parce que `tail->next` ne peut jamais valoir `NULL` en C standard"
+      ],
+      "correctIndices": [0],
+      "hint": "Après avoir libéré `tail`, à quoi doit pointer `tail` et quel champ `next` doit passer à `NULL` ?",
+      "explanation": "Mettre à jour `tail` vers l'avant-dernier nœud et annuler son `next` exige de le retrouver ; sans lien arrière (`prev`), il faut repartir de `head` en `O(n)`.",
+      "optionExplanations": [
+        "Correct : seul un chaînage double (`prev`) rend la suppression en queue `O(1)`.",
+        "Piège : `free()` libère un seul bloc sans parcourir la liste.",
+        "Piège : une liste chaînée n'utilise pas de tableau contigu.",
+        "Piège : au contraire, `tail->next` vaut précisément `NULL` en fin de liste."
+      ]
+    },
+    {
+      "id": "algo-list-3a",
+      "conceptId": "algo-circular-queue",
+      "topic": "Piles, Files & Listes",
+      "elo": 1160,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Dans une file circulaire sur tableau `buf` de capacité `CAP = 8`, on a `head = 6` et `size = 4`. À quel indice sera écrite la prochaine valeur enfilée ?",
+      "codeSnippet": "int tail = (head + size) % CAP;\nbuf[tail] = x;\nsize++;",
+      "options": [
+        "Indice `2`",
+        "Indice `10`",
+        "Indice `1`",
+        "Indice `3`"
+      ],
+      "correctIndices": [0],
+      "hint": "Calcule `(head + size) % CAP` en vérifiant le reste de la division euclidienne par `8`.",
+      "explanation": "Les `4` éléments occupent les indices `6, 7, 0, 1`. L'indice suivant est `(6 + 4) % 8 = 10 % 8 = 2`.",
+      "optionExplanations": [
+        "Correct : `(6 + 4) % 8 = 2`, qui suit immédiatement l'élément d'indice `1`.",
+        "Piège : `10` déborde du tableau ; le modulo ramène l'indice dans `0..7`.",
+        "Piège : l'indice `1` contient déjà le quatrième élément actuel.",
+        "Piège : l'indice `3` laisserait une case vide à l'indice `2`."
+      ]
+    },
+    {
+      "id": "algo-list-3b",
+      "conceptId": "algo-circular-queue",
+      "topic": "Piles, Files & Listes",
+      "elo": 1220,
+      "estimatedTimeSec": 32,
+      "isMultiSelect": false,
+      "question": "Quel est le principal avantage d'une file circulaire sur tableau par rapport à un tableau linéaire où `dequeue()` décale tous les éléments vers la gauche ?",
+      "codeSnippet": null,
+      "options": [
+        "`enqueue` et `dequeue` s'exécutent tous deux en `O(1)` sans déplacer les éléments",
+        "La file circulaire a une capacité infinie sans jamais nécessiter de réallocation",
+        "Les éléments sont maintenus triés automatiquement à chaque `enqueue`",
+        "La file circulaire divise par deux la mémoire occupée par chaque élément"
+      ],
+      "correctIndices": [0],
+      "hint": "Compare le coût d'un décalage complet du tableau face à une simple incrémentation modulo `CAP`.",
+      "explanation": "En faisant avancer `head = (head + 1) % CAP`, la file circulaire évite le décalage en `O(n)` et garde `enqueue` et `dequeue` en `O(1)`.",
+      "optionExplanations": [
+        "Correct : seuls les indices `head`/`size` bougent en `O(1)`.",
+        "Piège : la capacité reste bornée par `CAP` tant qu'on ne réalloue pas.",
+        "Piège : une file respecte l'ordre FIFO, pas l'ordre trié des valeurs.",
+        "Piège : chaque élément occupe toujours la même taille mémoire."
+      ]
+    },
+    {
+      "id": "algo-list-4a",
+      "conceptId": "algo-floyd-cycle",
+      "topic": "Piles, Files & Listes",
+      "elo": 1340,
+      "estimatedTimeSec": 45,
+      "isMultiSelect": false,
+      "question": "Quelle est la complexité en temps et en espace auxiliaire de cette fonction de détection de cycle dans une liste chaînée ?",
+      "codeSnippet": "bool has_cycle(Node *head) {\n    Node *slow = head, *fast = head;\n    while (fast && fast->next) {\n        slow = slow->next;\n        fast = fast->next->next;\n        if (slow == fast) return true;\n    }\n    return false;\n}",
+      "options": [
+        "Temps `O(n)`, espace auxiliaire `O(1)`",
+        "Temps `O(n)`, espace auxiliaire `O(n)`",
+        "Temps `O(n²)`, espace auxiliaire `O(1)`",
+        "Temps `O(log n)`, espace auxiliaire `O(1)`"
+      ],
+      "correctIndices": [0],
+      "hint": "Observe combien de pointeurs sont alloués et à quelle vitesse `fast` rattrape `slow` dans un cycle.",
+      "explanation": "L'algorithme de Floyd n'utilise que deux pointeurs (`O(1)` espace). Dans un cycle de longueur `C`, l'écart diminue de `1` à chaque pas, donc ils se rencontrent en au plus `n` itérations (`O(n)` temps).",
+      "optionExplanations": [
+        "Correct : deux pointeurs fixes (`O(1)` espace) et au plus un parcours linéaire (`O(n)` temps).",
+        "Piège : `O(n)` d'espace correspondrait à mémoriser chaque nœud visité dans une table de hachage.",
+        "Piège : `fast` rattrape `slow` en un tour de cycle au plus, jamais en `O(n²)`.",
+        "Piège : sans cycle, `fast` doit quand même parcourir la moitié de la liste, soit `Θ(n)`."
+      ]
+    },
+    {
+      "id": "algo-list-4b",
+      "conceptId": "algo-floyd-cycle",
+      "topic": "Piles, Files & Listes",
+      "elo": 1380,
+      "estimatedTimeSec": 45,
+      "isMultiSelect": false,
+      "question": "Dans l'algorithme de Floyd (`slow` avance de 1, `fast` de 2), pourquoi tester `while (fast && fast->next)` au lieu de `while (fast)` ?",
+      "codeSnippet": "while (fast) {\n    slow = slow->next;\n    fast = fast->next->next; // BUG\n}",
+      "options": [
+        "Si `fast` pointe sur le dernier nœud, `fast->next` vaut `NULL` et `fast->next->next` déréférence `NULL`",
+        "Sans `fast->next`, la boucle saute systématiquement la détection des cycles de longueur paire",
+        "En C, comparer deux pointeurs `slow == fast` échoue si `fast->next` n'a pas été lu avant",
+        "Tester `fast->next` est indispensable uniquement lorsque la liste contient un cycle"
+      ],
+      "correctIndices": [0],
+      "hint": "Trace le cas d'une liste sans cycle de longueur impaire (ex. 1 ou 3 nœuds).",
+      "explanation": "Lorsque la liste se termine sans cycle et que `fast` atteint le dernier nœud (`fast != NULL`, `fast->next == NULL`), évaluer `fast->next->next` provoque un déréférencement de pointeur nul (segfault).",
+      "optionExplanations": [
+        "Correct : il faut vérifier `fast->next != NULL` avant d'accéder à `fast->next->next`.",
+        "Piège : dans un cycle, aucun `next` n'est `NULL` ; la garde protège la terminaison sans cycle.",
+        "Piège : la comparaison de pointeurs ne dépend pas de la lecture de `fast->next`.",
+        "Piège : c'est justement en l'absence de cycle que `fast->next` devient `NULL`."
+      ]
+    },
+    {
+      "id": "algo-tree-1a",
+      "conceptId": "algo-bst-traversals",
+      "topic": "Arbres & Tas Binaires",
+      "elo": 950,
+      "estimatedTimeSec": 25,
+      "isMultiSelect": false,
+      "question": "Quel parcours d'un arbre binaire de recherche (ABR) produit toujours ses clés triées par ordre croissant ?",
+      "codeSnippet": "      8\n     / \\\n    3   10\n   / \\    \\\n  1   6    14",
+      "options": [
+        "Parcours infixe (gauche, racine, droite)",
+        "Parcours préfixe (racine, gauche, droite)",
+        "Parcours suffixe (gauche, droite, racine)",
+        "Parcours en largeur niveau par niveau"
+      ],
+      "correctIndices": [0],
+      "hint": "Dans un ABR, où se trouvent les clés plus petites et plus grandes que la racine ?",
+      "explanation": "Dans un ABR, tout le sous-arbre gauche est `< racine` et tout le sous-arbre droit est `> racine`. Visiter gauche, puis racine, puis droite (infixe) donne `1, 3, 6, 8, 10, 14`.",
+      "optionExplanations": [
+        "Correct : gauche → racine → droite respecte exactement l'invariant d'ordre d'un ABR.",
+        "Piège : le parcours préfixe affiche la racine `8` en premier (`8, 3, 1, 6, 10, 14`).",
+        "Piège : le parcours suffixe affiche la racine `8` en dernier (`1, 6, 3, 14, 10, 8`).",
+        "Piège : le parcours en largeur affiche `8, 3, 10, 1, 6, 14`, qui n'est pas trié."
+      ]
+    },
+    {
+      "id": "algo-tree-1b",
+      "conceptId": "algo-bst-traversals",
+      "topic": "Arbres & Tas Binaires",
+      "elo": 1000,
+      "estimatedTimeSec": 32,
+      "isMultiSelect": false,
+      "question": "Quelle suite affiche le parcours suffixe (post-ordre : gauche, droite, racine) de cet arbre ?",
+      "codeSnippet": "      8\n     / \\\n    3   10\n   / \\    \\\n  1   6    14",
+      "options": [
+        "`1, 6, 3, 14, 10, 8`",
+        "`1, 3, 6, 8, 10, 14`",
+        "`8, 3, 1, 6, 10, 14`",
+        "`8, 10, 14, 3, 6, 1`"
+      ],
+      "correctIndices": [0],
+      "hint": "Une racine n'est affichée qu'après la fin complète de ses deux sous-arbres.",
+      "explanation": "Sous-arbre gauche de `8` : `1, 6, 3`. Sous-arbre droit de `8` : `14, 10`. Enfin la racine `8`. Total : `1, 6, 3, 14, 10, 8`.",
+      "optionExplanations": [
+        "Correct : chaque nœud apparaît strictement après ses enfants gauche et droit.",
+        "Piège : c'est l'ordre infixe (croissant), pas suffixe.",
+        "Piège : c'est l'ordre préfixe (racine d'abord).",
+        "Piège : la racine `8` ne peut pas apparaître au début d'un parcours suffixe."
+      ]
+    },
+    {
+      "id": "algo-tree-2a",
+      "conceptId": "algo-bst-deletion",
+      "topic": "Arbres & Tas Binaires",
+      "elo": 1180,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Pour supprimer un nœud `u` ayant DEUX enfants dans un ABR tout en préservant la propriété d'ABR, par quelle clé peut-on remplacer `u` ?",
+      "codeSnippet": null,
+      "options": [
+        "Le minimum du sous-arbre droit (ou maximum du sous-arbre gauche)",
+        "Le maximum du sous-arbre droit de `u` (ou le minimum du sous-arbre gauche)",
+        "La racine de l'arbre entier, puis on descend `u` à la racine",
+        "N'importe quelle feuille arbitraire du sous-arbre droit de `u`"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle valeur reste strictement supérieure à tout le sous-arbre gauche et strictement inférieure au reste du sous-arbre droit ?",
+      "explanation": "Le successeur infixe (minimum du sous-arbre droit) est plus grand que tout le sous-arbre gauche et plus petit que tous les autres nœuds du sous-arbre droit ; de plus, il n'a jamais d'enfant gauche, ce qui rend sa propre suppression triviale.",
+      "optionExplanations": [
+        "Correct : le successeur (min à droite) ou le prédécesseur (max à gauche) préserve l'invariant d'ABR.",
+        "Piège : le maximum à droite serait plus grand que le reste du sous-arbre droit.",
+        "Piège : déplacer la racine casserait l'ordre entre les deux côtés de l'arbre.",
+        "Piège : une feuille quelconque à droite peut être plus grande que d'autres nœuds du sous-arbre droit."
+      ]
+    },
+    {
+      "id": "algo-tree-2b",
+      "conceptId": "algo-bst-deletion",
+      "topic": "Arbres & Tas Binaires",
+      "elo": 1220,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Dans cet ABR, on supprime la racine `10` en utilisant son successeur infixe. Quelle clé prend sa place à la racine ?",
+      "codeSnippet": "      10\n     /  \\\n    5    18\n   / \\   / \\\n  2   7 12  25\n          \\\n           15",
+      "options": [
+        "`12` (et `15` devient l'enfant gauche de `18`)",
+        "`15` (car c'est la feuille la plus profonde à droite)",
+        "`18` (enfant droit direct de `10`)",
+        "`7` (mais `7` est le prédécesseur, pas le successeur)"
+      ],
+      "correctIndices": [0],
+      "hint": "Pars dans le sous-arbre droit de `10` et descends le plus à gauche possible.",
+      "explanation": "Dans le sous-arbre droit (`18`), le nœud le plus à gauche est `12`. En remontant `12` à la racine, son seul enfant droit `15` reprend sa place comme enfant gauche de `18`.",
+      "optionExplanations": [
+        "Correct : `12` est le minimum du sous-arbre droit, et son fils droit `15` se rattache à `18`.",
+        "Piège : `15 > 12`, donc placer `15` à la racine mettrait `12` du mauvais côté.",
+        "Piège : placer `18` à la racine laisserait `12` et `15` dans son sous-arbre droit alors qu'ils sont `< 18`.",
+        "Piège : `7` est bien un remplaçant valide, mais c'est le prédécesseur infixe, pas le successeur."
+      ]
+    },
+    {
+      "id": "algo-tree-3a",
+      "conceptId": "algo-avl-balance",
+      "topic": "Arbres & Tas Binaires",
+      "elo": 1200,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "Que se passe-t-il si l'on insère `n` clés déjà triées (`1, 2, 3, …, n`) dans un ABR non équilibré vs dans un arbre AVL ?",
+      "codeSnippet": null,
+      "options": [
+        "L'ABR atteint une hauteur `Θ(n)` (recherches en `O(n)`), tandis que l'AVL reste en hauteur `Θ(log n)`",
+        "Les deux arbres atteignent une hauteur `Θ(log n)` car l'ordre d'insertion n'affecte pas un ABR",
+        "L'ABR reste équilibré en `Θ(log n)`, tandis que l'AVL dégénère à cause des rotations",
+        "Les deux dégénèrent en liste chaînée de hauteur `Θ(n)`"
+      ],
+      "correctIndices": [0],
+      "hint": "Où chaque clé `k + 1` s'insère-t-elle dans un ABR naïf quand les entrées arrivent en ordre croissant ?",
+      "explanation": "Sans rééquilibrage, chaque clé s'ajoute toujours à droite, formant un peigne de hauteur `n - 1`. L'AVL applique des rotations en `O(1)` pour maintenir la hauteur en `Θ(log n)`.",
+      "optionExplanations": [
+        "Correct : l'AVL garantit `h = O(log n)` quel que soit l'ordre d'insertion.",
+        "Piège : la forme d'un ABR simple dépend fortement de l'ordre des insertions.",
+        "Piège : c'est exactement l'inverse : les rotations servent justement à empêcher la dégénérescence.",
+        "Piège : un arbre AVL impose `|h(G) - h(D)| ≤ 1` sur chaque nœud, rendant la dégénérescence linéaire impossible."
+      ]
+    },
+    {
+      "id": "algo-tree-3b",
+      "conceptId": "algo-avl-balance",
+      "topic": "Arbres & Tas Binaires",
+      "elo": 1280,
+      "estimatedTimeSec": 38,
+      "isMultiSelect": false,
+      "question": "On insère successivement `10`, `20`, puis `30` dans un arbre AVL vide. Quelle rotation rétablit l'équilibre et quelle devient la racine ?",
+      "codeSnippet": "10\n  \\\n   20\n     \\\n      30",
+      "options": [
+        "Une rotation gauche sur `10` ; `20` devient la racine",
+        "Une rotation droite sur `30` ; `10` reste la racine",
+        "Une double rotation gauche-droite sur `10` ; `30` devient la racine",
+        "Aucune rotation n'est nécessaire car la hauteur vaut `2`"
+      ],
+      "correctIndices": [0],
+      "hint": "Il s'agit d'un déséquilibre Droite-Droite (RR) au nœud `10`.",
+      "explanation": "Le facteur d'équilibre de `10` vaut `-2` (cas RR). Une simple rotation gauche autour de `10` fait monter `20` à la racine avec `10` à gauche et `30` à droite.",
+      "optionExplanations": [
+        "Correct : cas RR → rotation gauche simple, donnant racine `20` (gauche `10`, droite `30`).",
+        "Piège : une rotation droite traite un déséquilibre Gauche-Gauche (LL).",
+        "Piège : la double rotation sert aux cas en zigzag (LR ou RL), par exemple `10, 30, 20`.",
+        "Piège : `h(G) = -1` (vide) et `h(D) = 1`, donc `|h(G) - h(D)| = 2 > 1` : l'invariant AVL est violé."
+      ]
+    },
+    {
+      "id": "algo-tree-4a",
+      "conceptId": "algo-binary-heap",
+      "topic": "Arbres & Tas Binaires",
+      "elo": 1300,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": true,
+      "question": "Pour un tas binaire max stocké dans un tableau 0-indexé de `n` éléments, quelles affirmations sont vraies ? Cochez toutes les réponses correctes.",
+      "codeSnippet": "maxHeap = [50, 30, 40, 10, 20, 15, 35]",
+      "options": [
+        "Les enfants du nœud d'indice `i` se trouvent aux indices `2i + 1` et `2i + 2`",
+        "Construire un tas à partir d'un tableau quelconque via tamisage bas-en-haut (`buildHeap`) coûte `O(n)`",
+        "L'extraction du maximum (`extractMax`) maintient la propriété de tas en `O(log n)`",
+        "Le minimum du tas se trouve toujours à l'indice `n - 1`"
+      ],
+      "correctIndices": [0, 1, 2],
+      "hint": "Vérifie les formules d'indices, le coût de `buildHeap` (Floyd), et où peut se cacher le minimum dans un tas max.",
+      "explanation": "En indexation 0, les enfants de `i` sont `2i + 1` et `2i + 2`, `extractMax` tamise sur la hauteur `O(log n)` et `buildHeap` de Floyd tourne en `O(n)`. Le minimum peut être sur n'importe quelle feuille, pas forcément la dernière case.",
+      "optionExplanations": [
+        "Correct : pour `i = 0`, enfants `1` (`30`) et `2` (`40`) ; pour `i = 1`, enfants `3` (`10`) et `4` (`20`).",
+        "Correct : la majorité des nœuds sont près des feuilles et descendent peu, d'où une somme `O(n)`.",
+        "Correct : on remplace la racine par le dernier élément puis on tamise vers le bas en `O(log n)`.",
+        "Piège : dans l'exemple `[50, 30, 40, 10, 20, 15, 35]`, le minimum `10` est à l'indice `3`, pas à l'indice `6`."
+      ]
+    },
+    {
+      "id": "algo-tree-4b",
+      "conceptId": "algo-binary-heap",
+      "topic": "Arbres & Tas Binaires",
+      "elo": 1340,
+      "estimatedTimeSec": 40,
+      "isMultiSelect": false,
+      "question": "Dans un tas binaire max 0-indexé `[50, 30, 40, 10, 20, 15, 35]`, on insère `45` en fin de tableau puis on le fait remonter (`siftUp`). Quel est son indice final ?",
+      "codeSnippet": "parent(i) = (i - 1) / 2  // division entière",
+      "options": [
+        "Indice `1` (enfant gauche de `50`)",
+        "Indice `0` (nouvelle racine)",
+        "Indice `3` (enfant gauche de `30`)",
+        "Indice `7` (il ne remonte pas)"
+      ],
+      "correctIndices": [0],
+      "hint": "Suis le chemin des parents en partant de l'indice `7` : `7 → 3 → 1 → 0`.",
+      "explanation": "`45` arrive à l'indice `7`. Son parent est `3` (`10 < 45` → échange). Son nouveau parent est `1` (`30 < 45` → échange). Son parent suivant est `0` (`50 > 45` → arrêt). Il s'arrête à l'indice `1`.",
+      "optionExplanations": [
+        "Correct : `45` dépasse `10` (indice 3) et `30` (indice 1), puis s'arrête sous `50` (indice 0).",
+        "Piège : `45 < 50`, donc `50` reste la racine.",
+        "Piège : à l'indice `3`, son parent vaut `30 < 45`, la remontée continue donc d'un cran.",
+        "Piège : à l'indice `7`, son parent `10` est inférieur à `45`, ce qui viole l'invariant de tas max."
+      ]
+    },
+    {
+      "id": "algo-sort-1a",
+      "conceptId": "algo-sorting-stability",
+      "topic": "Tris & Tables de Hachage",
+      "elo": 980,
+      "estimatedTimeSec": 25,
+      "isMultiSelect": true,
+      "question": "Parmi ces algorithmes de tri dans leur implémentation standard, lesquels sont STABLES (préservent l'ordre relatif des clés égales) ? Cochez toutes les réponses correctes.",
+      "codeSnippet": null,
+      "options": [
+        "Tri fusion (Mergesort)",
+        "Tri par insertion (Insertion sort)",
+        "Tri par tas (Heapsort)",
+        "Tri rapide en place (Quicksort classique)"
+      ],
+      "correctIndices": [0, 1],
+      "hint": "Demande-toi quels tris effectuent des échanges à longue distance pouvant inverser deux éléments de même clé.",
+      "explanation": "Le tri fusion (en prenant l'élément de gauche en cas d'égalité `≤`) et le tri par insertion (décalage strict `>`) sont stables. Quicksort en place et Heapsort échangent des éléments éloignés et cassent la stabilité.",
+      "optionExplanations": [
+        "Correct : lors de la fusion, choisir la moitié gauche en cas d'égalité garantit la stabilité.",
+        "Correct : n'insérer avant que si l'élément est strictement plus grand préserve l'ordre initial.",
+        "Piège : les permutations entre racine et fin de tableau dans Heapsort ne sont pas stables.",
+        "Piège : le partitionnement en place de Quicksort (Lomuto/Hoare) échange des éléments éloignés."
+      ]
+    },
+    {
+      "id": "algo-sort-1b",
+      "conceptId": "algo-sorting-stability",
+      "topic": "Tris & Tables de Hachage",
+      "elo": 1030,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "On dispose d'une liste d'étudiants déjà triée par nom. On la trie ensuite par note avec un algorithme STABLE. Dans quel ordre apparaissent deux étudiants ayant la même note ?",
+      "codeSnippet": null,
+      "options": [
+        "Ils restent triés par nom (leur ordre relatif avant le second tri)",
+        "Leur ordre devient strictement inversé par rapport au tri par nom",
+        "Leur ordre devient imprévisible et dépend de la taille de la liste",
+        "Le premier tri par nom est écrasé même pour les ex æquo"
+      ],
+      "correctIndices": [0],
+      "hint": "Applique directement la définition d'un tri stable aux éléments ex æquo sur la seconde clé.",
+      "explanation": "C'est l'usage classique de la stabilité (tri lexicographique / Radix sort) : à note égale, un tri stable conserve l'ordre issu du premier tri par nom.",
+      "optionExplanations": [
+        "Correct : la stabilité préserve précisément l'ordre relatif des clés égales.",
+        "Piège : un tri stable ne renverse jamais l'ordre des éléments égaux.",
+        "Piège : c'est un tri instable qui peut réordonner arbitrairement les ex æquo.",
+        "Piège : seul l'ordre entre notes différentes change ; les ex æquo gardent leur tri par nom."
+      ]
+    },
+    {
+      "id": "algo-sort-2a",
+      "conceptId": "algo-quicksort-worst-case",
+      "topic": "Tris & Tables de Hachage",
+      "elo": 1150,
+      "estimatedTimeSec": 28,
+      "isMultiSelect": false,
+      "question": "Si Quicksort choisit systématiquement le premier élément comme pivot, sur quelle entrée atteint-il son pire cas en `Θ(n²)` ?",
+      "codeSnippet": null,
+      "options": [
+        "Un tableau déjà trié (croissant ou décroissant)",
+        "Un tableau permuté aléatoirement avec des clés distinctes",
+        "Un tableau dont la taille `n` est une puissance de 2",
+        "Un tableau où le pivot choisi correspond toujours à la médiane"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle partition obtient-on si le pivot est toujours le minimum ou le maximum du sous-tableau ?",
+      "explanation": "Sur un tableau déjà trié, prendre le premier élément comme pivot produit des partitions de tailles `0` et `n - 1` à chaque étape : `T(n) = T(n - 1) + Θ(n) = Θ(n²)`.",
+      "optionExplanations": [
+        "Correct : le pivot est toujours un extrême, d'où une récursion de profondeur `n`.",
+        "Piège : sur une permutation aléatoire, Quicksort tourne en `Θ(n log n)` en espérance.",
+        "Piège : la parité ou puissance de 2 de `n` ne provoque pas de déséquilibre.",
+        "Piège : choisir la médiane donne au contraire le meilleur cas `Θ(n log n)`."
+      ]
+    },
+    {
+      "id": "algo-sort-2b",
+      "conceptId": "algo-quicksort-worst-case",
+      "topic": "Tris & Tables de Hachage",
+      "elo": 1200,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "Comment éviter en pratique la dégénérescence `Θ(n²)` de Quicksort sur des données presque triées ou comportant beaucoup de doublons ?",
+      "codeSnippet": null,
+      "options": [
+        "Choisir le pivot aléatoirement (ou médiane de 3) et utiliser un partitionnement en 3 voies (`<`, `=`, `>`)",
+        "Remplacer la récursion par une pile explicite sans changer le choix du pivot",
+        "Toujours prendre le dernier élément du tableau comme pivot au lieu du premier",
+        "Trier d'abord le tableau en ordre décroissant avant d'appeler Quicksort"
+      ],
+      "correctIndices": [0],
+      "hint": "Pense à la fois au cas déjà trié et au cas où tous les éléments sont égaux.",
+      "explanation": "Un pivot aléatoire ou médiane-de-3 évite le pire cas sur tableau trié, et le partitionnement 3-voies (Dutch National Flag) regroupe les clés égales en `O(n)` au lieu de `O(n²)`.",
+      "optionExplanations": [
+        "Correct : pivot aléatoire/médiane-de-3 + 3-voies neutralisent données triées et doublons massifs.",
+        "Piège : dérécursiver évite un débordement de pile mais ne change pas le nombre `Θ(n²)` de comparaisons.",
+        "Piège : prendre le dernier élément dégénère exactement de la même façon sur un tableau déjà trié.",
+        "Piège : un tableau décroissant produit aussi des partitions `0` et `n - 1`."
+      ]
+    },
+    {
+      "id": "algo-sort-3a",
+      "conceptId": "algo-comparison-lower-bound",
+      "topic": "Tris & Tables de Hachage",
+      "elo": 1320,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Pourquoi aucun algorithme de tri par comparaisons ne peut-il garantir mieux que `Ω(n log n)` comparaisons au pire cas ?",
+      "codeSnippet": null,
+      "options": [
+        "L'arbre de décision binaire doit posséder au moins `n!` feuilles, donc une hauteur d'au moins `log₂(n!) = Θ(n log n)`",
+        "Parce que lire `n` éléments en mémoire vive prend déjà `Θ(n log n)` accès",
+        "Parce qu'une boucle récursive ne peut pas s'arrêter en moins de `n log n` appels",
+        "Parce que `Mergesort` et `Heapsort` utilisent tous deux un tableau auxiliaire de taille `n log n`"
+      ],
+      "correctIndices": [0],
+      "hint": "Combien de permutations distinctes un tri par comparaisons doit-il pouvoir distinguer avec des tests binaires ?",
+      "explanation": "Chaque comparaison binaire sépare l'arbre de décision en deux branches. Pour distinguer les `n!` permutations possibles, la hauteur vaut au moins `⌈log₂(n!)⌉ = Ω(n log n)` (formule de Stirling).",
+      "optionExplanations": [
+        "Correct : `2^h ≥ n!` implique `h ≥ log₂(n!) = Θ(n log n)`.",
+        "Piège : lire `n` éléments en mémoire coûte `Θ(n)`, pas `Θ(n log n)`.",
+        "Piège : une fonction récursive comme la recherche dichotomique fait seulement `O(log n)` appels.",
+        "Piège : Heapsort est en place (`O(1)` espace) et Mergesort n'utilise que `O(n)` espace auxiliaire."
+      ]
+    },
+    {
+      "id": "algo-sort-3b",
+      "conceptId": "algo-comparison-lower-bound",
+      "topic": "Tris & Tables de Hachage",
+      "elo": 1360,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Comment le tri par dénombrement (Counting Sort) réussit-il à trier `n` entiers dans `0..k` en `Θ(n + k)` sans contredire la borne `Ω(n log n)` ?",
+      "codeSnippet": null,
+      "options": [
+        "Il ne compare pas les clés entre elles : il exploite directement leurs valeurs entières comme indices de compteurs",
+        "Il utilise des comparaisons ternaires au lieu de comparaisons binaires, ce qui supprime le `log n`",
+        "Il ne trie pas réellement toutes les permutations mais seulement les tableaux presque triés",
+        "La borne `Ω(n log n)` ne s'applique qu'aux algorithmes récursifs"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle hypothèse de la preuve par arbre de décision Counting Sort ne respecte-t-il pas ?",
+      "explanation": "La borne `Ω(n log n)` vaut uniquement pour le modèle des tris par comparaisons. Counting Sort et Radix Sort exploitent la représentation numérique des clés (accès direct par indice).",
+      "optionExplanations": [
+        "Correct : en indexant un tableau de fréquences par la valeur des clés, il sort du modèle par comparaisons.",
+        "Piège : un arbre ternaire change seulement la base du logarithme (`log₃(n!) = Θ(n log n)`).",
+        "Piège : Counting Sort trie correctement n'importe quelle permutation d'entiers dans `0..k`.",
+        "Piège : la borne s'applique aussi aux tris par comparaisons itératifs (ex. Heapsort itératif)."
+      ]
+    },
+    {
+      "id": "algo-sort-4a",
+      "conceptId": "algo-hash-collisions",
+      "topic": "Tris & Tables de Hachage",
+      "elo": 1220,
+      "estimatedTimeSec": 32,
+      "isMultiSelect": false,
+      "question": "Dans une table de hachage par adressage ouvert (sondage linéaire), pourquoi ne peut-on pas simplement vider une case lors d'une suppression ?",
+      "codeSnippet": null,
+      "options": [
+        "Une case vide couperait prématurément les chaînes de sondage des clés insérées plus loin après collision",
+        "Une case vide provoquerait un dépassement de capacité immédiat de la fonction de hachage",
+        "L'adressage ouvert interdit de réutiliser l'emplacement d'une clé supprimée même avec une pierre tombale",
+        "Vider une case doublerait automatiquement le facteur de charge `α`"
+      ],
+      "correctIndices": [0],
+      "hint": "Comment la fonction `search(k)` sait-elle qu'une clé `k` n'est pas dans la table en sondage linéaire ?",
+      "explanation": "En sondage linéaire, `search` s'arrête dès qu'elle rencontre une case vraiment vide. Marquer la case supprimée par une sentinelle (tombstone / `DELETED`) laisse continuer la recherche tout en autorisant une future insertion.",
+      "optionExplanations": [
+        "Correct : sans marqueur `DELETED`, une recherche s'arrêterait avant d'atteindre les clés décalées par collision.",
+        "Piège : la fonction de hachage ne dépend pas du contenu des cases.",
+        "Piège : justement, une case marquée `DELETED` peut être réutilisée lors d'une nouvelle insertion.",
+        "Piège : supprimer une clé ne double pas le facteur de charge."
+      ]
+    },
+    {
+      "id": "algo-sort-4b",
+      "conceptId": "algo-hash-collisions",
+      "topic": "Tris & Tables de Hachage",
+      "elo": 1260,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "Dans une table de hachage par chaînage de `m` alvéoles contenant `n` clés (`α = n / m`), que devient la complexité de recherche si toutes les clés tombent dans la même alvéole ?",
+      "codeSnippet": null,
+      "options": [
+        "`Θ(n)` au pire cas, car la recherche revient à parcourir une liste chaînée de longueur `n`",
+        "`Θ(1)` garanti, car le chaînage élimine toujours le coût des collisions",
+        "`Θ(log n)` garanti, car chaque alvéole de base est toujours un tableau trié",
+        "`Θ(m)` au pire cas, indépendamment du nombre `n` de clés stockées"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle structure parcourt-on à l'intérieur d'une seule alvéole lorsqu'il y a `n` collisions ?",
+      "explanation": "Le hachage par chaînage garantit `O(1 + α)` en moyenne sous hypothèse de hachage uniforme, mais si toutes les clés hachent au même indice, l'alvéole contient les `n` éléments et la recherche coûte `Θ(n)`.",
+      "optionExplanations": [
+        "Correct : dans le pire cas, toutes les clés forment une unique liste chaînée de taille `n`.",
+        "Piège : le `O(1)` du hachage est une complexité en moyenne, pas au pire cas.",
+        "Piège : un chaînage standard utilise une liste chaînée simple, pas un arbre équilibré.",
+        "Piège : on n'inspecte que l'alvéole cible (taille `n`), pas les `m - 1` alvéoles vides."
+      ]
+    }
+  ]
+}

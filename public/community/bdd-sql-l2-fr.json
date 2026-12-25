@@ -1,0 +1,831 @@
+{
+  "category": "Bases de Données & SQL",
+  "chapterNotes": {
+    "Modèle Relationnel & Clés": [
+      "Une clé primaire identifie de façon unique chaque nuplet et n'accepte jamais `NULL` ; une clé étrangère garantit l'intégrité référentielle vers une clé candidate d'une autre table.",
+      "En algèbre relationnelle, la sélection `σ` filtre des lignes, la projection `π` choisit des colonnes (en éliminant les doublons), et la jointure `⋈` combine deux relations sur un prédicat.",
+      "En SQL, `NULL` représente une valeur inconnue : toute comparaison `= NULL` ou `!= NULL` s'évalue à `UNKNOWN` (logique trivaluée) ; il faut utiliser `IS NULL` / `IS NOT NULL`.",
+      "La division relationnelle `R ÷ S` répond aux requêtes universelles (« pour tous ») : trouver les entités de `R` associées à TOUS les éléments de `S`."
+    ],
+    "Requêtes SQL & Jointures": [
+      "Dans un `LEFT JOIN`, une condition sur la table de droite placée dans `WHERE` élimine les lignes sans correspondance (`NULL`) et transforme en pratique la jointure en `INNER JOIN` ; il faut la placer dans `ON`.",
+      "`WHERE` filtre les lignes AVANT le regroupement `GROUP BY` ; `HAVING` filtre les groupes APRÈS calcul des agrégats (`COUNT`, `SUM`, `AVG`).",
+      "`NOT IN (SELECT col …)` renvoie un résultat vide dès que la sous-requête contient un seul `NULL`, contrairement à `NOT EXISTS` qui gère `NULL` sans piège.",
+      "`COUNT(*)` compte toutes les lignes du groupe (y compris les `NULL`), tandis que `COUNT(col)` ignore les lignes où `col IS NULL`."
+    ],
+    "Normalisation & Dépendances": [
+      "La fermeture `X⁺` d'un ensemble d'attributs contient tous les attributs déterminés par `X` via les dépendances fonctionnelles ; `X` est clé candidate si `X⁺` couvre tout le schéma et est minimal.",
+      "2FN interdit les dépendances partielles d'un attribut non-clé envers une partie d'une clé composée ; 3FN interdit en plus les dépendances transitives `Clé → A → B`.",
+      "FNBC (BCNF) exige que pour toute DF non triviale `X → Y`, `X` soit une super-clé ; elle élimine toute redondance due aux DF mais ne préserve pas toujours toutes les DF.",
+      "Une décomposition en `R₁` et `R₂` est sans perte de jointure si `(R₁ ∩ R₂) → R₁` ou `(R₁ ∩ R₂) → R₂` appartient à `F⁺`."
+    ],
+    "Transactions & Index": [
+      "ACID garantit Atomicité (tout ou rien), Cohérence (contraintes respectées), Isolation (concurrence transparente) et Durabilité (persistance après `COMMIT`).",
+      "Les trois anomalies classiques sont la lecture sale (dirty read), la lecture non répétable (non-repeatable read) et les lectures fantômes (phantom reads).",
+      "Un index B-Tree maintient les clés triées et accélère `=`, `<`, `>`, `BETWEEN` et `ORDER BY` en `O(log n)`, au prix d'un surcoût en écriture (`INSERT`/`UPDATE`/`DELETE`).",
+      "Un index composite `(a, b, c)` sert directement aux filtres sur `(a)`, `(a, b)` ou `(a, b, c)` (règle du préfixe gauche), mais rarement sur `(b)` seul."
+    ]
+  },
+  "questions": [
+    {
+      "id": "bdd-rel-1a",
+      "conceptId": "bdd-pk-fk-integrity",
+      "topic": "Modèle Relationnel & Clés",
+      "elo": 920,
+      "estimatedTimeSec": 22,
+      "isMultiSelect": true,
+      "question": "Quelles propriétés caractérisent une clé primaire et une clé étrangère dans une base relationnelle ? Cochez toutes les réponses correctes.",
+      "codeSnippet": null,
+      "options": [
+        "Une clé primaire interdit à la fois les doublons et les valeurs `NULL`",
+        "Une clé étrangère peut contenir `NULL` si aucune contrainte `NOT NULL` n'est posée",
+        "Une table peut déclarer plusieurs clés primaires distinctes simultanément",
+        "Une clé étrangère garantit que chaque valeur non nulle existe dans la table référencée"
+      ],
+      "correctIndices": [0, 1, 3],
+      "hint": "Distingue l'unicité de la clé primaire (une seule par table) des règles d'intégrité référentielle sur la clé étrangère.",
+      "explanation": "Une table n'a qu'une seule clé primaire (non nulle et unique), éventuellement composée de plusieurs colonnes. Une clé étrangère référence une clé unique/primaire et peut être `NULL` sauf contrainte contraire.",
+      "optionExplanations": [
+        "Correct : intégrité d'entité = unicité + `NOT NULL` sur la clé primaire.",
+        "Correct : une relation optionnelle autorise `NULL` sur la colonne clé étrangère.",
+        "Piège : une table a au plus une clé primaire (même si elle peut avoir plusieurs clés candidates `UNIQUE`).",
+        "Correct : c'est la définition même de l'intégrité référentielle."
+      ]
+    },
+    {
+      "id": "bdd-rel-1b",
+      "conceptId": "bdd-pk-fk-integrity",
+      "topic": "Modèle Relationnel & Clés",
+      "elo": 980,
+      "estimatedTimeSec": 28,
+      "isMultiSelect": false,
+      "question": "La table `Inscription(etud_id, cours_id)` possède `FOREIGN KEY (etud_id) REFERENCES Etudiant(id) ON DELETE RESTRICT`. Que se passe-t-il si l'on supprime un étudiant encore inscrit à un cours ?",
+      "codeSnippet": "DELETE FROM Etudiant WHERE id = 42;",
+      "options": [
+        "La suppression est refusée avec une erreur d'intégrité référentielle",
+        "Les lignes liées dans `Inscription` sont supprimées automatiquement en cascade",
+        "La colonne `etud_id` dans `Inscription` passe automatiquement à `NULL`",
+        "L'étudiant est supprimé et ses inscriptions deviennent des lignes orphelines valides"
+      ],
+      "correctIndices": [0],
+      "hint": "Compare l'effet de `ON DELETE RESTRICT`, `ON DELETE CASCADE` et `ON DELETE SET NULL`.",
+      "explanation": "`ON DELETE RESTRICT` empêche la suppression d'un nuplet parent tant qu'au moins un nuplet enfant le référence.",
+      "optionExplanations": [
+        "Correct : `RESTRICT` bloque la suppression pour empêcher les références cassées.",
+        "Piège : la suppression en cascade correspond à `ON DELETE CASCADE`, pas `RESTRICT`.",
+        "Piège : la mise à `NULL` correspond à `ON DELETE SET NULL`.",
+        "Piège : une contrainte de clé étrangère interdit justement de créer des lignes orphelines."
+      ]
+    },
+    {
+      "id": "bdd-rel-2a",
+      "conceptId": "bdd-null-three-valued",
+      "topic": "Modèle Relationnel & Clés",
+      "elo": 1020,
+      "estimatedTimeSec": 25,
+      "isMultiSelect": false,
+      "question": "Dans une table `Employe(id, manager_id)` contenant 3 employés sans manager (`manager_id` vaut `NULL`), combien de lignes renvoie cette requête ?",
+      "codeSnippet": "SELECT id FROM Employe WHERE manager_id = NULL;",
+      "options": [
+        "`0` ligne, car `manager_id = NULL` s'évalue toujours à `UNKNOWN`",
+        "`3` lignes correspondant aux employés sans manager",
+        "Toutes les lignes sauf les `3` employés sans manager",
+        "Une erreur de syntaxe SQL refusée à la compilation"
+      ],
+      "correctIndices": [0],
+      "hint": "En logique trivaluée SQL, que vaut `NULL = NULL` et quelles valeurs de vérité `WHERE` conserve-t-il ?",
+      "explanation": "`WHERE` ne garde que les lignes où le prédicat vaut `TRUE`. Comme toute comparaison avec `=` contre `NULL` vaut `UNKNOWN`, la requête renvoie `0` ligne ; il faut écrire `manager_id IS NULL`.",
+      "optionExplanations": [
+        "Correct : `NULL = NULL` donne `UNKNOWN`, jamais `TRUE`.",
+        "Piège : pour récupérer ces 3 lignes, il faut utiliser `WHERE manager_id IS NULL`.",
+        "Piège : les valeurs non nulles comparées à `NULL` donnent aussi `UNKNOWN`.",
+        "Piège : la requête est syntaxiquement valide en SQL standard, d'où le piège."
+      ]
+    },
+    {
+      "id": "bdd-rel-2b",
+      "conceptId": "bdd-null-three-valued",
+      "topic": "Modèle Relationnel & Clés",
+      "elo": 1120,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "Dans une table `Produit(id, promo)` avec 10 lignes (`4` à `'OUI'`, `3` à `'NON'`, `3` à `NULL`), combien de lignes renvoie `SELECT id FROM Produit WHERE promo <> 'OUI';` ?",
+      "codeSnippet": "SELECT id FROM Produit WHERE promo <> 'OUI';",
+      "options": [
+        "`3` lignes (uniquement celles où `promo = 'NON'`)",
+        "`6` lignes (les `'NON'` plus les `NULL`)",
+        "`7` lignes (toutes sauf les `'NON'`)",
+        "`0` ligne car la colonne contient des `NULL`"
+      ],
+      "correctIndices": [0],
+      "hint": "Évalue `promo <> 'OUI'` pour chacune des trois valeurs : `'OUI'`, `'NON'` et `NULL`.",
+      "explanation": "`'NON' <> 'OUI'` vaut `TRUE` (3 lignes), `'OUI' <> 'OUI'` vaut `FALSE` (4 lignes), et `NULL <> 'OUI'` vaut `UNKNOWN` (3 lignes exclues par `WHERE`).",
+      "optionExplanations": [
+        "Correct : `NULL <> 'OUI'` donne `UNKNOWN`, donc seules les 3 lignes `'NON'` passent.",
+        "Piège : pour inclure les `NULL`, il faudrait écrire `promo <> 'OUI' OR promo IS NULL`.",
+        "Piège : les 4 lignes `'OUI'` sont bien exclues.",
+        "Piège : la présence de `NULL` sur d'autres lignes n'empêche pas `'NON'` d'être conservé."
+      ]
+    },
+    {
+      "id": "bdd-rel-3a",
+      "conceptId": "bdd-relational-algebra",
+      "topic": "Modèle Relationnel & Clés",
+      "elo": 1140,
+      "estimatedTimeSec": 28,
+      "isMultiSelect": false,
+      "question": "En algèbre relationnelle (sémantique ensembliste), quelle différence essentielle distingue `π_ville(Client)` de `SELECT ville FROM Client` en SQL ?",
+      "codeSnippet": null,
+      "options": [
+        "`π_ville(Client)` élimine automatiquement les doublons, alors que SQL les conserve sans `DISTINCT`",
+        "`π_ville(Client)` trie toujours le résultat par ordre alphabétique, contrairement à SQL",
+        "`SELECT ville FROM Client` supprime automatiquement les valeurs `NULL`, contrairement à `π`",
+        "`π_ville(Client)` filtre les lignes tandis que `SELECT` choisit uniquement les colonnes"
+      ],
+      "correctIndices": [0],
+      "hint": "Compare la sémantique ensembliste (set) de l'algèbre relationnelle à la sémantique multi-ensembliste (bag) de SQL.",
+      "explanation": "L'algèbre relationnelle manipule des ensembles (sans doublons), donc `π` déduplique implicitement. SQL manipule des multi-ensembles (bags) et exige `SELECT DISTINCT` pour éliminer les doublons.",
+      "optionExplanations": [
+        "Correct : `π_ville` correspond exactement à `SELECT DISTINCT ville`.",
+        "Piège : un ensemble en algèbre relationnelle n'a aucun ordre garanti.",
+        "Piège : `SELECT` conserve les `NULL` sauf filtre explicite dans `WHERE`.",
+        "Piège : le filtrage de lignes en algèbre relationnelle est la sélection `σ`, pas `π`."
+      ]
+    },
+    {
+      "id": "bdd-rel-3b",
+      "conceptId": "bdd-relational-algebra",
+      "topic": "Modèle Relationnel & Clés",
+      "elo": 1200,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Pour optimiser `σ_(R.a = 5)(R ⋈_(R.k = S.k) S)`, quelle réécriture algébrique est équivalente et réduit le coût de la jointure ?",
+      "codeSnippet": "σ_(R.a = 5)(R ⋈_(R.k = S.k) S)",
+      "options": [
+        "`(σ_(R.a = 5)(R)) ⋈_(R.k = S.k) S` (pousser la sélection avant la jointure)",
+        "`π_(R.a)(R) ⋈_(R.k = S.k) S` (supprimer la clé de jointure `R.k` avant la jointure)",
+        "`R × (σ_(R.a = 5)(S))` (appliquer le prédicat sur `R.a` directement sur `S`)",
+        "`(σ_(R.a = 5)(R)) ∪ S` (remplacer la jointure par une union)"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelles tables le prédicat `R.a = 5` référence-t-il, et comment réduire la taille intermédiaire avant `⋈` ?",
+      "explanation": "Comme `R.a = 5` ne porte que sur des attributs de `R`, pousser la sélection `σ` sur `R` avant la jointure (selection pushdown) produit exactement le même résultat en réduisant drastiquement le nombre de lignes jointes.",
+      "optionExplanations": [
+        "Correct : pousser `σ` sous `⋈` sur la relation concernée est une équivalence fondamentale d'optimisation.",
+        "Piège : projeter sans `R.k` empêche d'évaluer la condition de jointure `R.k = S.k`.",
+        "Piège : `R.a` n'est pas un attribut de `S` et `×` perdrait la condition `R.k = S.k`.",
+        "Piège : une union ne remplace pas une jointure et exige des schémas compatibles."
+      ]
+    },
+    {
+      "id": "bdd-rel-4a",
+      "conceptId": "bdd-relational-division",
+      "topic": "Modèle Relationnel & Clés",
+      "elo": 1340,
+      "estimatedTimeSec": 45,
+      "isMultiSelect": false,
+      "question": "On dispose de `Suivi(etud_id, ue_id)` et `UE_Oblig(ue_id)`. À quelle question métier répond la division relationnelle `Suivi ÷ UE_Oblig` ?",
+      "codeSnippet": "Suivi(etud_id, ue_id) ÷ UE_Oblig(ue_id)",
+      "options": [
+        "Les étudiants qui ont suivi TOUTES les UE obligatoires",
+        "Les étudiants qui ont suivi AU MOINS UNE UE obligatoire",
+        "Les étudiants qui n'ont suivi AUCUNE UE obligatoire",
+        "Les étudiants qui ont suivi UNIQUEMENT des UE obligatoires et aucune option"
+      ],
+      "correctIndices": [0],
+      "hint": "Relie l'opérateur de division `÷` au quantificateur universel `∀`.",
+      "explanation": "Par définition, `e ∈ (Suivi ÷ UE_Oblig)` ssi pour tout `u ∈ UE_Oblig`, le couple `(e, u)` appartient à `Suivi` : cela sélectionne les étudiants ayant suivi toutes les UE obligatoires (qu'ils aient aussi des options ou non).",
+      "optionExplanations": [
+        "Correct : la division implémente le quantificateur universel « tous les éléments de `UE_Oblig` ».",
+        "Piège : « au moins une » s'obtient simplement par une jointure `π_etud_id(Suivi ⋈ UE_Oblig)`.",
+        "Piège : « aucune » correspond à une différence `Etudiant - π_etud_id(Suivi ⋈ UE_Oblig)`.",
+        "Piège : la division n'interdit pas à un étudiant de suivre d'autres UE en plus des obligatoires."
+      ]
+    },
+    {
+      "id": "bdd-rel-4b",
+      "conceptId": "bdd-relational-division",
+      "topic": "Modèle Relationnel & Clés",
+      "elo": 1380,
+      "estimatedTimeSec": 48,
+      "isMultiSelect": false,
+      "question": "Comment exprime-t-on en SQL standard la division « trouver les étudiants ayant validé TOUTES les UE obligatoires » par double négation ?",
+      "codeSnippet": "SELECT e.id FROM Etudiant e\nWHERE NOT EXISTS (\n  SELECT 1 FROM UE_Oblig u\n  WHERE NOT EXISTS (\n    SELECT 1 FROM Suivi s\n    WHERE s.etud_id = e.id AND s.ue_id = u.ue_id\n  )\n);",
+      "options": [
+        "C'est exact : il n'existe aucune UE obligatoire que l'étudiant `e` n'a pas suivie",
+        "C'est faux : cette requête renvoie les étudiants qui n'ont suivi aucune UE obligatoire",
+        "C'est faux : il faut remplacer le premier `NOT EXISTS` par `EXISTS`",
+        "C'est exact uniquement si `Suivi` ne contient pas d'UE optionnelles"
+      ],
+      "correctIndices": [0],
+      "hint": "Traduis logiquement `∀u ∈ UE_Oblig, P(e, u)` en `¬∃u ∈ UE_Oblig, ¬P(e, u)`.",
+      "explanation": "En logique du premier ordre, `∀u, P(e, u)` équivaut exactement à `¬∃u, ¬P(e, u)`, ce qui s'écrit en SQL avec deux `NOT EXISTS` imbriqués.",
+      "optionExplanations": [
+        "Correct : aucun contre-exemple d'UE obligatoire manquante ⇒ l'étudiant les a toutes suivies.",
+        "Piège : un étudiant sans UE obligatoire possède des contre-exemples, donc le `NOT EXISTS` externe vaut faux (sauf si `UE_Oblig` est vide).",
+        "Piège : `EXISTS (… NOT EXISTS …)` trouverait les étudiants à qui il manque au moins une UE.",
+        "Piège : les UE optionnelles présentes dans `Suivi` ne perturbent pas la recherche sur `UE_Oblig`."
+      ]
+    },
+    {
+      "id": "bdd-sql-1a",
+      "conceptId": "bdd-left-join-where-trap",
+      "topic": "Requêtes SQL & Jointures",
+      "elo": 1160,
+      "estimatedTimeSec": 38,
+      "isMultiSelect": false,
+      "question": "On veut lister TOUS les clients avec le nombre de leurs commandes de 2026 (`0` s'ils n'en ont pas). Quel est le bug de la requête suivante ?",
+      "codeSnippet": "SELECT c.nom, COUNT(o.id) AS nb\nFROM Client c\nLEFT JOIN Commande o ON o.client_id = c.id\nWHERE o.annee = 2026\nGROUP BY c.id, c.nom;",
+      "options": [
+        "`WHERE o.annee = 2026` filtre les lignes où `o.annee` est `NULL` et change le `LEFT JOIN` en `INNER JOIN`",
+        "`COUNT(o.id)` renvoie `1` au lieu de `0` pour chaque client sans commande dans le `GROUP BY`",
+        "`LEFT JOIN` interdit d'associer `GROUP BY` et `COUNT` dans une même requête SQL standard",
+        "`ON o.client_id = c.id` duplique les clients qui n'ont aucune commande correspondante"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle est la valeur de `o.annee` pour un client sans commande après le `LEFT JOIN`, et que fait `WHERE` dessus ?",
+      "explanation": "Pour un client sans commande, `LEFT JOIN` produit `o.annee = NULL`. Filtrer `WHERE o.annee = 2026` rejette cette ligne (`UNKNOWN`). Il faut déplacer `AND o.annee = 2026` dans la clause `ON`.",
+      "optionExplanations": [
+        "Correct : le filtre sur la table de droite doit être dans `ON` pour préserver les clients sans commande.",
+        "Piège : `COUNT(o.id)` ignore justement les `NULL` et renverrait bien `0` si la ligne n'était pas filtrée par `WHERE`.",
+        "Piège : `LEFT JOIN` et `GROUP BY` se combinent tout à fait normalement.",
+        "Piège : un client sans correspondance produit exactement une seule ligne avec des `NULL` à droite."
+      ]
+    },
+    {
+      "id": "bdd-sql-1b",
+      "conceptId": "bdd-left-join-where-trap",
+      "topic": "Requêtes SQL & Jointures",
+      "elo": 1220,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Quelle requête renvoie correctement les clients qui n'ont passé AUCUNE commande en 2026 (y compris ceux sans aucune commande du tout) ?",
+      "codeSnippet": "SELECT c.id FROM Client c\nLEFT JOIN Commande o\n  ON o.client_id = c.id AND o.annee = 2026\nWHERE o.id IS NULL;",
+      "options": [
+        "Cette requête est correcte : `ON` ne lie que les commandes 2026, puis `WHERE o.id IS NULL` garde les clients sans match",
+        "Il faut déplacer `o.annee = 2026` dans `WHERE` pour qu'elle fonctionne",
+        "Elle exclut les clients ayant passé une commande en 2025",
+        "Il faut remplacer `LEFT JOIN` par `INNER JOIN` pour détecter les absences"
+      ],
+      "correctIndices": [0],
+      "hint": "Trace le cas d'un client qui a une commande en 2025 mais aucune en 2026.",
+      "explanation": "Avec `AND o.annee = 2026` dans `ON`, un client ayant commandé seulement en 2025 ne trouve aucune correspondance à droite → `o.id` vaut `NULL` → conservé par `WHERE o.id IS NULL`.",
+      "optionExplanations": [
+        "Correct : anti-jointure propre qui préserve tous les clients sans commande en 2026.",
+        "Piège : mettre `o.annee = 2026` et `o.id IS NULL` ensemble dans `WHERE` renverrait toujours 0 ligne.",
+        "Piège : une commande 2025 ne satisfait pas la condition `ON`, donc le client reste bien sélectionné.",
+        "Piège : un `INNER JOIN` élimine immédiatement les lignes sans correspondance."
+      ]
+    },
+    {
+      "id": "bdd-sql-2a",
+      "conceptId": "bdd-where-vs-having",
+      "topic": "Requêtes SQL & Jointures",
+      "elo": 960,
+      "estimatedTimeSec": 25,
+      "isMultiSelect": false,
+      "question": "Pourquoi cette requête SQL est-elle rejetée par le SGBD ?",
+      "codeSnippet": "SELECT dept_id, AVG(salaire)\nFROM Employe\nWHERE AVG(salaire) > 3000\nGROUP BY dept_id;",
+      "options": [
+        "`WHERE` s'évalue avant `GROUP BY` et ne peut pas contenir de fonction d'agrégation ; il faut `HAVING AVG(salaire) > 3000`",
+        "`AVG(salaire)` ne peut jamais apparaître deux fois dans une même requête SQL",
+        "`GROUP BY` doit obligatoirement être écrit avant la clause `WHERE`",
+        "Il manque `ORDER BY dept_id` pour que `AVG` puisse calculer une moyenne par groupe"
+      ],
+      "correctIndices": [0],
+      "hint": "Rappelle-toi l'ordre logique d'évaluation : `FROM` → `WHERE` → `GROUP BY` → `HAVING` → `SELECT`.",
+      "explanation": "`WHERE` filtre des lignes individuelles avant la constitution des groupes. Les conditions sur des agrégats (`AVG`, `COUNT`, `SUM`) doivent être placées dans `HAVING`, après `GROUP BY`.",
+      "optionExplanations": [
+        "Correct : `HAVING` filtre les groupes sur le résultat de leurs fonctions d'agrégation.",
+        "Piège : un agrégat peut tout à fait apparaître dans `SELECT` et dans `HAVING`.",
+        "Piège : la syntaxe SQL place toujours `WHERE` avant `GROUP BY`, et `HAVING` après.",
+        "Piège : `ORDER BY` est optionnel et ne concerne que le tri final de l'affichage."
+      ]
+    },
+    {
+      "id": "bdd-sql-2b",
+      "conceptId": "bdd-where-vs-having",
+      "topic": "Requêtes SQL & Jointures",
+      "elo": 1040,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "On veut les départements ayant au moins `5` employés à temps plein (`contrat = 'CDI'`). Où placer chaque condition ?",
+      "codeSnippet": null,
+      "options": [
+        "`WHERE contrat = 'CDI'` avant `GROUP BY dept_id`, puis `HAVING COUNT(*) >= 5` après",
+        "`HAVING contrat = 'CDI' AND COUNT(*) >= 5` sans clause `WHERE`",
+        "`WHERE contrat = 'CDI' AND COUNT(*) >= 5` avant `GROUP BY dept_id`",
+        "`WHERE COUNT(*) >= 5` avant `GROUP BY dept_id`, puis `HAVING contrat = 'CDI'`"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle condition porte sur chaque ligne individuelle et laquelle porte sur la taille d'un groupe ?",
+      "explanation": "`contrat = 'CDI'` filtre les lignes individuelles avant agrégation (`WHERE`), puis `COUNT(*) >= 5` filtre les groupes obtenus (`HAVING`).",
+      "optionExplanations": [
+        "Correct : `WHERE` élimine les non-CDI avant regroupement, `HAVING` vérifie l'effectif du groupe.",
+        "Piège : `contrat` n'est ni agrégé ni dans `GROUP BY`, donc `HAVING contrat = 'CDI'` est invalide.",
+        "Piège : `COUNT(*)` est interdit dans `WHERE`.",
+        "Piège : c'est exactement l'inversion des deux clauses."
+      ]
+    },
+    {
+      "id": "bdd-sql-3a",
+      "conceptId": "bdd-not-in-null-trap",
+      "topic": "Requêtes SQL & Jointures",
+      "elo": 1280,
+      "estimatedTimeSec": 38,
+      "isMultiSelect": false,
+      "question": "La table `Tache(id, auteur_id)` contient une ligne où `auteur_id` vaut `NULL`. Que renvoie la requête ci-dessous ?",
+      "codeSnippet": "SELECT id FROM Membre\nWHERE id NOT IN (SELECT auteur_id FROM Tache);",
+      "options": [
+        "`0` ligne, car `id <> NULL` vaut `UNKNOWN` et fait échouer tout le `AND` implicite de `NOT IN`",
+        "Tous les membres qui n'ont créé aucune tâche",
+        "Uniquement les membres dont l'identifiant est `NULL`",
+        "Une erreur d'exécution SQL interdisant `NOT IN` sur une colonne nullable"
+      ],
+      "correctIndices": [0],
+      "hint": "Développe `x NOT IN (1, 2, NULL)` en `x <> 1 AND x <> 2 AND x <> NULL`.",
+      "explanation": "`x NOT IN (a, NULL)` équivaut à `x <> a AND x <> NULL`. Comme `x <> NULL` vaut `UNKNOWN`, la conjonction ne vaut jamais `TRUE` : la requête renvoie toujours `0` ligne.",
+      "optionExplanations": [
+        "Correct : un seul `NULL` dans la sous-requête vide complètement le résultat d'un `NOT IN`.",
+        "Piège : c'est l'intention attendue, mais il faut `NOT EXISTS` ou `WHERE auteur_id IS NOT NULL`.",
+        "Piège : même `NULL <> NULL` vaut `UNKNOWN`, donc rien ne passe.",
+        "Piège : SQL exécute silencieusement la requête et renvoie 0 ligne sans erreur."
+      ]
+    },
+    {
+      "id": "bdd-sql-3b",
+      "conceptId": "bdd-not-in-null-trap",
+      "topic": "Requêtes SQL & Jointures",
+      "elo": 1320,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": true,
+      "question": "Quelles réécritures évitent le piège du `NULL` dans `NOT IN` pour trouver les membres sans aucune tâche associée ? Cochez toutes les réponses correctes.",
+      "codeSnippet": null,
+      "options": [
+        "`WHERE NOT EXISTS (SELECT 1 FROM Tache t WHERE t.auteur_id = m.id)`",
+        "`WHERE m.id NOT IN (SELECT auteur_id FROM Tache WHERE auteur_id IS NOT NULL)`",
+        "`WHERE m.id != ALL (SELECT auteur_id FROM Tache)`",
+        "`LEFT JOIN Tache t ON t.auteur_id = m.id WHERE t.id IS NULL`"
+      ],
+      "correctIndices": [0, 1, 3],
+      "hint": "Vérifie comment chaque variante traite une ligne de `Tache` dont `auteur_id` vaut `NULL`.",
+      "explanation": "`NOT EXISTS`, `NOT IN` avec `IS NOT NULL` dans la sous-requête, et l'anti-jointure `LEFT JOIN … IS NULL` gèrent tous `NULL` proprement. En revanche, `!= ALL` est strictement équivalent à `NOT IN` et souffre du même piège.",
+      "optionExplanations": [
+        "Correct : `t.auteur_id = m.id` vaut `UNKNOWN` sur un `NULL`, donc `NOT EXISTS` reste vrai.",
+        "Correct : en filtrant les `NULL` dans la sous-requête, le piège disparaît.",
+        "Piège : `x != ALL (S)` a exactement la même sémantique trivaluée que `x NOT IN (S)`.",
+        "Correct : les lignes de `Tache` avec `auteur_id IS NULL` ne matchent aucun membre."
+      ]
+    },
+    {
+      "id": "bdd-sql-4a",
+      "conceptId": "bdd-count-star-vs-col",
+      "topic": "Requêtes SQL & Jointures",
+      "elo": 940,
+      "estimatedTimeSec": 25,
+      "isMultiSelect": false,
+      "question": "Une table `Note(etud_id, valeur)` contient 5 lignes dont `2` ont `valeur = NULL` et `3` ont les valeurs `12`, `12`, `16`. Que renvoie cette requête ?",
+      "codeSnippet": "SELECT COUNT(*) AS a, COUNT(valeur) AS b, COUNT(DISTINCT valeur) AS c\nFROM Note;",
+      "options": [
+        "`a = 5`, `b = 3`, `c = 2`",
+        "`a = 5`, `b = 5`, `c = 3`",
+        "`a = 3`, `b = 3`, `c = 2`",
+        "`a = 5`, `b = 3`, `c = 3`"
+      ],
+      "correctIndices": [0],
+      "hint": "Comment `COUNT(*)`, `COUNT(col)` et `COUNT(DISTINCT col)` traitent-ils `NULL` et les doublons ?",
+      "explanation": "`COUNT(*)` compte les 5 lignes, `COUNT(valeur)` compte les 3 valeurs non nulles (`12, 12, 16`), et `COUNT(DISTINCT valeur)` compte les 2 valeurs distinctes non nulles (`12` et `16`).",
+      "optionExplanations": [
+        "Correct : `5` lignes, `3` non-NULL, `2` valeurs distinctes non-NULL.",
+        "Piège : `COUNT(col)` ignore les `NULL` et `COUNT(DISTINCT col)` ignore aussi les `NULL`.",
+        "Piège : `COUNT(*)` compte toutes les lignes, y compris celles contenant des `NULL`.",
+        "Piège : `NULL` n'est pas compté comme une valeur distincte par `COUNT(DISTINCT valeur)`."
+      ]
+    },
+    {
+      "id": "bdd-sql-4b",
+      "conceptId": "bdd-count-star-vs-col",
+      "topic": "Requêtes SQL & Jointures",
+      "elo": 1020,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": false,
+      "question": "Après un `LEFT JOIN Client c LEFT JOIN Commande o ON o.client_id = c.id GROUP BY c.id`, pourquoi `COUNT(o.id)` donne-t-il `0` pour un client sans commande alors que `COUNT(*)` donne `1` ?",
+      "codeSnippet": "SELECT c.id, COUNT(*) AS nb_lignes, COUNT(o.id) AS nb_cmd\nFROM Client c\nLEFT JOIN Commande o ON o.client_id = c.id\nGROUP BY c.id;",
+      "options": [
+        "Le `LEFT JOIN` génère 1 ligne avec `o.id = NULL` : `COUNT(*)` compte cette ligne, tandis que `COUNT(o.id)` ignore `NULL`",
+        "`COUNT(*)` compte aussi les colonnes de `Client`, alors que `COUNT(o.id)` ne compte que les entiers positifs",
+        "`COUNT(*)` fait la somme des identifiants `c.id`, ce qui vaut toujours au moins `1`",
+        "`GROUP BY` crée toujours un groupe supplémentaire vide qui ajoute `1` à `COUNT(*)`"
+      ],
+      "correctIndices": [0],
+      "hint": "Regarde à quoi ressemble l'unique ligne produite par `LEFT JOIN` pour un client sans commande.",
+      "explanation": "Un client sans commande produit une ligne `(c.id, …, NULL, …)`. `COUNT(*)` compte cette ligne (`1`), tandis que `COUNT(o.id)` ignore `NULL` et renvoie le vrai nombre de commandes (`0`).",
+      "optionExplanations": [
+        "Correct : c'est la raison pour laquelle on utilise toujours `COUNT(table_droite.id)` après un `LEFT JOIN`.",
+        "Piège : `COUNT(o.id)` compterait aussi `0` ou des valeurs négatives ; il n'ignore que `NULL`.",
+        "Piège : `COUNT(*)` compte des lignes, pas des sommes (c'est `SUM`).",
+        "Piège : `GROUP BY` ne crée aucun groupe fantôme supplémentaire."
+      ]
+    },
+    {
+      "id": "bdd-norm-1a",
+      "conceptId": "bdd-closure-candidate-key",
+      "topic": "Normalisation & Dépendances",
+      "elo": 1180,
+      "estimatedTimeSec": 40,
+      "isMultiSelect": false,
+      "question": "Sur `R(A, B, C, D, E)` avec `F = { A → B, BC → D, D → E }`, quelle est la fermeture `(AC)⁺` et `AC` est-il une clé candidate ?",
+      "codeSnippet": "R(A, B, C, D, E)\nF = { A → B,  BC → D,  D → E }",
+      "options": [
+        "`(AC)⁺ = {A, B, C, D, E}` et `AC` est l'unique clé candidate de `R`",
+        "`(AC)⁺ = {A, B, C}` et il manque `D` et `E`",
+        "`(AC)⁺ = {A, B, C, D, E}` mais `A` seul est déjà une clé candidate",
+        "`(AC)⁺ = {A, C, D, E}` car `A → B` ne s'applique qu'à `A` isolé"
+      ],
+      "correctIndices": [0],
+      "hint": "Ajoute itérativement les membres droits des DF dont le membre gauche est déjà dans l'ensemble, puis vérifie que ni `A` ni `C` seuls ne suffisent.",
+      "explanation": "`AC → B` (via `A → B`), puis `BC → D`, puis `D → E` : `(AC)⁺ = ABCDE`. Comme `A` et `C` n'apparaissent jamais à droite, toute clé doit les contenir ; `AC` est donc l'unique clé candidate.",
+      "optionExplanations": [
+        "Correct : `AC` détermine tous les attributs et aucun de ses sous-ensembles propres ne le fait.",
+        "Piège : dès que `B` est ajouté, on dispose de `BC`, qui déclenche `BC → D` puis `D → E`.",
+        "Piège : `A⁺ = {A, B}` ne contient ni `C`, ni `D`, ni `E`.",
+        "Piège : `A ⊆ AC`, donc `A → B` s'applique bien et ajoute `B`."
+      ]
+    },
+    {
+      "id": "bdd-norm-1b",
+      "conceptId": "bdd-closure-candidate-key",
+      "topic": "Normalisation & Dépendances",
+      "elo": 1240,
+      "estimatedTimeSec": 42,
+      "isMultiSelect": false,
+      "question": "Sur `R(A, B, C, D)` avec `F = { AB → C, C → D, D → A }`, combien de clés candidates possède `R` ?",
+      "codeSnippet": "R(A, B, C, D)\nF = { AB → C,  C → D,  D → A }",
+      "options": [
+        "`3` clés candidates : `AB`, `BC` et `BD`",
+        "`1` seule clé candidate : `AB`",
+        "`2` clés candidates : `AB` et `CD`",
+        "`4` clés candidates : `A`, `B`, `C` et `D`"
+      ],
+      "correctIndices": [0],
+      "hint": "Quel attribut n'apparaît jamais à droite d'une DF ? Combine-le avec chacun des attributs du cycle `A / C / D`.",
+      "explanation": "`B` n'est jamais à droite, donc toute clé contient `B`. Or `(AB)⁺ = ABCD`, `(BC)⁺ = BCDA`, `(BD)⁺ = BDAC`, et `B⁺ = {B}` seul ne suffit pas. Il y a donc exactement `3` clés candidates.",
+      "optionExplanations": [
+        "Correct : `AB`, `BC` et `BD` sont toutes minimales et déterminent `ABCD`.",
+        "Piège : `D → A` et `C → D` permettent de remplacer `A` par `C` ou `D` auprès de `B`.",
+        "Piège : `(CD)⁺ = {C, D, A}` ne détermine jamais `B`.",
+        "Piège : aucun attribut seul ne détermine les 4 attributs."
+      ]
+    },
+    {
+      "id": "bdd-norm-2a",
+      "conceptId": "bdd-2nf-3nf",
+      "topic": "Normalisation & Dépendances",
+      "elo": 1180,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Soit `CommandeLigne(cmd_id, prod_id, qte, prix_unitaire)` de clé `(cmd_id, prod_id)` avec `prod_id → prix_unitaire`. Quelle forme normale est violée en premier ?",
+      "codeSnippet": "Clé primaire : (cmd_id, prod_id)\nDF : prod_id → prix_unitaire",
+      "options": [
+        "La 2FN : `prix_unitaire` dépend d'une partie stricte de la clé composée",
+        "Uniquement la FNBC ; la relation respecte déjà à la fois la 2FN et la 3FN",
+        "La 1FN, car une clé primaire ne peut pas regrouper deux attributs",
+        "Aucune forme normale : la relation est déjà en 2FN, en 3FN et en FNBC"
+      ],
+      "correctIndices": [0],
+      "hint": "Compare une dépendance partielle envers la clé composée (2FN) à une dépendance transitive entre attributs non-clé (3FN).",
+      "explanation": "`prix_unitaire` est un attribut non-clé qui dépend fonctionnellement d'un sous-ensemble strict (`prod_id`) de la clé candidate `(cmd_id, prod_id)` : cela viole la 2FN (et donc aussi la 3FN et la FNBC).",
+      "optionExplanations": [
+        "Correct : dépendance partielle sur une clé composée = violation directe de la 2FN.",
+        "Piège : toute violation de 2FN empêche aussi la 3FN.",
+        "Piège : la 1FN exige des valeurs atomiques ; une clé composée est parfaitement compatible avec la 1FN.",
+        "Piège : stocker `prix_unitaire` sur chaque ligne répète le prix du produit à chaque commande."
+      ]
+    },
+    {
+      "id": "bdd-norm-2b",
+      "conceptId": "bdd-2nf-3nf",
+      "topic": "Normalisation & Dépendances",
+      "elo": 1220,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Soit `Etudiant(id, nom, cp, ville)` de clé unique `id`, avec `id → nom, cp` et `cp → ville`. Quelle forme normale est atteinte au maximum ?",
+      "codeSnippet": "Clé : id\nDF : id → nom, cp  ;  cp → ville",
+      "options": [
+        "2FN (mais PAS 3FN à cause de la dépendance transitive `id → cp → ville`)",
+        "1FN uniquement (la 2FN est violée par `cp → ville`)",
+        "3FN (mais pas FNBC)",
+        "FNBC car la clé `id` est composée d'un seul attribut"
+      ],
+      "correctIndices": [0],
+      "hint": "Une clé simple (1 attribut) peut-elle violer la 2FN ? Vérifie ensuite si `cp → ville` respecte la 3FN.",
+      "explanation": "Comme la clé `id` est simple, aucune dépendance partielle n'est possible → la table est en 2FN. Mais `cp → ville` relie deux attributs non-clé (`cp` n'est pas super-clé et `ville` n'est pas prime) → violation de la 3FN.",
+      "optionExplanations": [
+        "Correct : 2FN satisfaite (clé simple), 3FN violée par la dépendance transitive `id → cp → ville`.",
+        "Piège : une relation en 1FN dont toute clé candidate est mono-attribut est automatiquement en 2FN.",
+        "Piège : `cp` n'est pas super-clé et `ville` n'appartient à aucune clé candidate, donc la 3FN échoue.",
+        "Piège : une clé simple ne protège pas des dépendances transitives entre colonnes non-clé."
+      ]
+    },
+    {
+      "id": "bdd-norm-3a",
+      "conceptId": "bdd-bcnf-vs-3nf",
+      "topic": "Normalisation & Dépendances",
+      "elo": 1340,
+      "estimatedTimeSec": 45,
+      "isMultiSelect": false,
+      "question": "Soit `Cours(etud, matiere, prof)` avec `F = { (etud, matiere) → prof,  prof → matiere }` (chaque prof n'enseigne qu'une seule matière). Quel est le niveau exact de normalisation ?",
+      "codeSnippet": "R(etud, matiere, prof)\nF = { (etud, matiere) → prof,  prof → matiere }",
+      "options": [
+        "En 3FN mais PAS en FNBC, car `prof` n'est pas super-clé bien que `matiere` soit un attribut prime",
+        "En FNBC, car `matiere` appartient à la clé candidate `(etud, matiere)`",
+        "Pas même en 2FN, car `prof → matiere` est une dépendance partielle",
+        "En 2FN mais pas en 3FN, car `prof → matiere` est transitive"
+      ],
+      "correctIndices": [0],
+      "hint": "Rappelle la clause supplémentaire qui autorise `X → A` en 3FN mais PAS en FNBC : « `A` est un attribut prime ».",
+      "explanation": "Les clés candidates sont `(etud, matiere)` et `(etud, prof)`, donc tous les attributs sont primes : la 3FN est satisfaite. Mais dans `prof → matiere`, `prof` n'est pas super-clé, ce qui viole la FNBC.",
+      "optionExplanations": [
+        "Correct : exemple canonique d'un schéma en 3FN qui n'est pas en FNBC.",
+        "Piège : la FNBC n'accorde pas d'exception aux attributs primes : tout membre gauche non trivial doit être super-clé.",
+        "Piège : `prof` n'est pas une partie de `(etud, matiere)`, et `matiere` est prime.",
+        "Piège : `matiere` étant prime (membre d'une clé candidate), `prof → matiere` est tolérée en 3FN."
+      ]
+    },
+    {
+      "id": "bdd-norm-3b",
+      "conceptId": "bdd-bcnf-vs-3nf",
+      "topic": "Normalisation & Dépendances",
+      "elo": 1380,
+      "estimatedTimeSec": 42,
+      "isMultiSelect": false,
+      "question": "Quel compromis théorique fondamental distingue la décomposition en 3FN de la décomposition en FNBC (BCNF) ?",
+      "codeSnippet": null,
+      "options": [
+        "On peut toujours décomposer en 3FN sans perte ET en préservant les DF, alors qu'en FNBC la préservation des DF n'est pas toujours garantie",
+        "La FNBC préserve toujours toutes les DF, tandis que la 3FN peut perdre des nuplets à la jointure",
+        "Toute relation en 3FN est automatiquement en FNBC dès qu'elle possède une clé primaire",
+        "La décomposition en FNBC ne garantit pas la jointure sans perte"
+      ],
+      "correctIndices": [0],
+      "hint": "Compare les deux garanties (sans perte de jointure vs préservation des dépendances fonctionnelles) pour 3FN et FNBC.",
+      "explanation": "Les algorithmes de décomposition garantissent toujours une jointure sans perte pour 3FN et FNBC, mais seule la 3FN (algorithme de synthèse) garantit en plus de toujours préserver toutes les dépendances fonctionnelles.",
+      "optionExplanations": [
+        "Correct : en FNBC, casser `prof → matiere` dans `(etud, matiere, prof)` peut faire perdre la vérification locale de `(etud, matiere) → prof`.",
+        "Piège : c'est l'inverse concernant la préservation des DF, et les deux garantissent la jointure sans perte.",
+        "Piège : un schéma à clés candidates chevauchantes peut être en 3FN sans être en FNBC.",
+        "Piège : la décomposition standard en FNBC (Heath) garantit toujours une jointure sans perte."
+      ]
+    },
+    {
+      "id": "bdd-norm-4a",
+      "conceptId": "bdd-lossless-join",
+      "topic": "Normalisation & Dépendances",
+      "elo": 1300,
+      "estimatedTimeSec": 40,
+      "isMultiSelect": false,
+      "question": "On décompose `R(A, B, C)` en `R₁(A, B)` et `R₂(B, C)` sous `F = { A → B }`. Cette décomposition est-elle sans perte de jointure ?",
+      "codeSnippet": "R(A, B, C) -> R1(A, B), R2(B, C)\nF = { A → B }",
+      "options": [
+        "Non : l'attribut commun `B` ne détermine ni `A` ni `C`, donc `R₁ ⋈ R₂` peut créer des nuplets parasites",
+        "Oui : `A → B` suffit à garantir la jointure sans perte car `B` est présent dans `R₁` et `R₂`",
+        "Oui : toute décomposition qui partage au moins un attribut est automatiquement sans perte",
+        "Non : une décomposition sans perte nécessite au moins deux attributs en commun"
+      ],
+      "correctIndices": [0],
+      "hint": "Applique le critère de Heath sur l'intersection `R₁ ∩ R₂ = {B}` : faut-il `B → A` ou `B → C` ?",
+      "explanation": "Pour deux relations, la décomposition est sans perte ssi `(R₁ ∩ R₂) → R₁` ou `(R₁ ∩ R₂) → R₂`. Ici `R₁ ∩ R₂ = {B}`, mais `B⁺ = {B}` ne détermine ni `A` ni `C` : la jointure peut générer des lignes fantômes.",
+      "optionExplanations": [
+        "Correct : `(1, x, 10)` et `(2, x, 20)` produisent après jointure `(1, x, 20)` et `(2, x, 10)` parasites.",
+        "Piège : `A → B` a `A` à gauche, pas `B` (l'attribut commun).",
+        "Piège : partager un attribut non-clé ne suffit jamais sans dépendance fonctionnelle depuis cet attribut.",
+        "Piège : un seul attribut commun suffit dès qu'il est clé de l'une des deux projections."
+      ]
+    },
+    {
+      "id": "bdd-norm-4b",
+      "conceptId": "bdd-lossless-join",
+      "topic": "Normalisation & Dépendances",
+      "elo": 1340,
+      "estimatedTimeSec": 40,
+      "isMultiSelect": false,
+      "question": "Dans une décomposition « avec perte » (lossy join) de `R` en `R₁` et `R₂`, que signifie concrètement le mot « perte » ?",
+      "codeSnippet": null,
+      "options": [
+        "On perd de l'information car `R₁ ⋈ R₂` contient des nuplets parasites en trop (`R ⊂ R₁ ⋈ R₂`)",
+        "On obtient strictement moins de lignes dans `R₁ ⋈ R₂` que dans la table `R` d'origine",
+        "Certaines colonnes de `R` disparaissent lors du calcul de `R₁ ⋈ R₂`",
+        "Les clés primaires deviennent `NULL` lors de la reconstruction"
+      ],
+      "correctIndices": [0],
+      "hint": "Chaque ligne de `R` se retrouve toujours dans `π_{R₁}(R) ⋈ π_{R₂}(R)` — qu'est-ce qui apparaît en plus ?",
+      "explanation": "Par propriété de la projection/jointure, on a toujours `R ⊆ R₁ ⋈ R₂`. Une décomposition est « avec perte » (d'information) lorsqu'elle introduit des nuplets parasites qui n'existaient pas dans `R`.",
+      "optionExplanations": [
+        "Correct : on ne sait plus distinguer les vraies lignes d'origine des fausses combinaisons ajoutées.",
+        "Piège : `R₁ ⋈ R₂` contient toujours au moins toutes les lignes de `R`, jamais moins.",
+        "Piège : tant que `R₁ ∪ R₂ = R`, toutes les colonnes sont présentes.",
+        "Piège : aucune valeur `NULL` n'est introduite par une jointure naturelle."
+      ]
+    },
+    {
+      "id": "bdd-tx-1a",
+      "conceptId": "bdd-acid-properties",
+      "topic": "Transactions & Index",
+      "elo": 920,
+      "estimatedTimeSec": 22,
+      "isMultiSelect": false,
+      "question": "Lors d'un virement bancaire (débit du compte A puis crédit du compte B), une panne électrique survient entre les deux requêtes. Quelle propriété ACID garantit que le débit est annulé ?",
+      "codeSnippet": "BEGIN;\nUPDATE Compte SET solde = solde - 100 WHERE id = 'A';\n-- panne ici avant le crédit de B\nUPDATE Compte SET solde = solde + 100 WHERE id = 'B';\nCOMMIT;",
+      "options": [
+        "L'Atomicité (tout s'exécute ou rien n'est appliqué)",
+        "La Durabilité (les données survivent au redémarrage)",
+        "L'Isolation (les autres transactions ne voient pas d'état intermédiaire)",
+        "La Normalisation (absence de redondance dans le schéma)"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle lettre d'ACID signifie « indivisible : tout ou rien » ?",
+      "explanation": "L'Atomicité assure qu'une transaction interrompue avant `COMMIT` est entièrement annulée (`ROLLBACK` via le journal WAL), empêchant qu'un débit seul persiste sans son crédit.",
+      "optionExplanations": [
+        "Correct : Atomicité = « tout ou rien ».",
+        "Piège : la Durabilité garantit qu'une transaction DÉJÀ validée (`COMMIT`) survit à une panne.",
+        "Piège : l'Isolation concerne la visibilité entre transactions concurrentes.",
+        "Piège : la normalisation concerne la conception du schéma, pas les propriétés ACID."
+      ]
+    },
+    {
+      "id": "bdd-tx-1b",
+      "conceptId": "bdd-acid-properties",
+      "topic": "Transactions & Index",
+      "elo": 980,
+      "estimatedTimeSec": 25,
+      "isMultiSelect": false,
+      "question": "Une transaction reçoit la confirmation de son `COMMIT`, puis le serveur plante 100 ms plus tard. Quelle propriété ACID garantit que les modifications sont toujours présentes après redémarrage ?",
+      "codeSnippet": null,
+      "options": [
+        "La Durabilité (grâce au journal de transactions WAL écrit sur disque avant `COMMIT`)",
+        "L'Atomicité (qui rejoue automatiquement les requêtes annulées)",
+        "L'Isolation (qui verrouille le disque dur pendant le redémarrage)",
+        "La Cohérence (qui empêche toute panne matérielle pendant un `COMMIT`)"
+      ],
+      "correctIndices": [0],
+      "hint": "Quelle propriété protège spécifiquement les données APRÈS un `COMMIT` réussi ?",
+      "explanation": "La Durabilité garantit qu'une fois `COMMIT` confirmé, les effets de la transaction résistent aux pannes grâce à la journalisation (Write-Ahead Logging sur stockage persistant).",
+      "optionExplanations": [
+        "Correct : Durabilité = persistance après `COMMIT`, implémentée via WAL/redo log.",
+        "Piège : l'Atomicité annule les transactions NON validées ; ici le `COMMIT` a déjà réussi.",
+        "Piège : l'Isolation régit l'exécution concurrente de plusieurs transactions.",
+        "Piège : la Cohérence porte sur les invariants/contraintes métier, pas la survie aux pannes."
+      ]
+    },
+    {
+      "id": "bdd-tx-2a",
+      "conceptId": "bdd-isolation-anomalies",
+      "topic": "Transactions & Index",
+      "elo": 1200,
+      "estimatedTimeSec": 38,
+      "isMultiSelect": false,
+      "question": "La transaction `T1` lit `solde = 500`, puis `T2` modifie `solde` à `200` et valide (`COMMIT`), puis `T1` relit la même ligne et obtient `200`. Quelle anomalie de concurrence s'est produite ?",
+      "codeSnippet": "T1: SELECT solde FROM Compte WHERE id = 1;  -- 500\nT2: UPDATE Compte SET solde = 200 WHERE id = 1; COMMIT;\nT1: SELECT solde FROM Compte WHERE id = 1;  -- 200",
+      "options": [
+        "Une lecture non répétable (non-repeatable read)",
+        "Une lecture sale (dirty read)",
+        "Une lecture fantôme (phantom read)",
+        "Un interblocage (deadlock)"
+      ],
+      "correctIndices": [0],
+      "hint": "Distingue : donnée non validée (sale), même ligne modifiée après commit (non répétable), nouvelles lignes correspondant à un `WHERE` (fantôme).",
+      "explanation": "`T2` a bien validé (`COMMIT`) sa mise à jour avant la seconde lecture de `T1`, donc ce n'est pas une lecture sale. Relire la même ligne et voir une valeur différente dans `T1` est une lecture non répétable.",
+      "optionExplanations": [
+        "Correct : deux lectures successives de la même ligne dans `T1` renvoient deux valeurs différentes suite au `COMMIT` de `T2`.",
+        "Piège : une lecture sale implique de lire une modification NON encore validée (et potentiellement annulée).",
+        "Piège : une lecture fantôme concerne l'apparition/disparition de NOUVELLES lignes satisfaisant un prédicat de plage.",
+        "Piège : aucune transaction n'est bloquée en attente circulaire ici."
+      ]
+    },
+    {
+      "id": "bdd-tx-2b",
+      "conceptId": "bdd-isolation-anomalies",
+      "topic": "Transactions & Index",
+      "elo": 1260,
+      "estimatedTimeSec": 38,
+      "isMultiSelect": false,
+      "question": "Pourquoi le niveau d'isolation `READ COMMITTED` empêche-t-il les lectures sales mais autorise-t-il encore les lectures non répétables ?",
+      "codeSnippet": null,
+      "options": [
+        "Chaque requête ne lit que des versions déjà validées (`COMMIT`), mais une seconde requête peut voir un nouveau `COMMIT` survenu entre-temps",
+        "`READ COMMITTED` verrouille toute la table en écriture mais pas en lecture",
+        "`READ COMMITTED` lit directement les données non validées tant que `T2` n'a pas fait `ROLLBACK`",
+        "`READ COMMITTED` bloque tous les `UPDATE` concurrents mais autorise les `DELETE`"
+      ],
+      "correctIndices": [0],
+      "hint": "À quel moment un snapshot (ou verrou de lecture) est-il pris/relâché sous `READ COMMITTED` ?",
+      "explanation": "Sous `READ COMMITTED`, chaque instruction SQL voit le dernier état validé au moment où elle démarre : impossible de lire du non-validé (pas de dirty read), mais deux `SELECT` dans la même transaction peuvent voir deux `COMMIT` différents.",
+      "optionExplanations": [
+        "Correct : c'est la définition exacte de `READ COMMITTED` (niveau par défaut de PostgreSQL/Oracle).",
+        "Piège : `READ COMMITTED` ne pose pas de verrou de table complet.",
+        "Piège : lire du non-validé correspond à `READ UNCOMMITTED`.",
+        "Piège : `READ COMMITTED` ne traite pas différemment `UPDATE` et `DELETE`."
+      ]
+    },
+    {
+      "id": "bdd-tx-3a",
+      "conceptId": "bdd-btree-index",
+      "topic": "Transactions & Index",
+      "elo": 1120,
+      "estimatedTimeSec": 30,
+      "isMultiSelect": true,
+      "question": "Quels effets produit l'ajout d'un index B-Tree sur la colonne `email` d'une grande table `Utilisateur` ? Cochez toutes les réponses correctes.",
+      "codeSnippet": "CREATE INDEX idx_user_email ON Utilisateur(email);",
+      "options": [
+        "Accélère les recherches exactes (`WHERE email = '...'`) et par préfixe (`LIKE 'ana%'`) en `O(log n)`",
+        "Ralentit légèrement les écritures (`INSERT`, `UPDATE`, `DELETE`) car l'index doit être maintenu à jour",
+        "Occupe de l'espace disque supplémentaire en plus de la table",
+        "Accélère aussi `WHERE email LIKE '%@unistra.fr'` grâce au tri des suffixes"
+      ],
+      "correctIndices": [0, 1, 2],
+      "hint": "Un B-Tree trie les chaînes du premier caractère au dernier ; pense aussi au coût de maintenance en écriture.",
+      "explanation": "Un index B-Tree accélère les recherches exactes, de plage et par préfixe en `O(log n)`, au prix d'espace disque et d'un surcoût à chaque écriture. Un joker en tête (`'%@unistra.fr'`) empêche l'usage de l'ordre lexicographique du B-Tree.",
+      "optionExplanations": [
+        "Correct : l'ordre lexicographique du B-Tree permet un accès direct par égalité ou préfixe.",
+        "Correct : chaque écriture sur la table met aussi à jour l'arbre B-Tree.",
+        "Correct : l'index est une structure stockée séparément sur disque.",
+        "Piège : `LIKE '%...'` commence par un joker, ce qui impose un balayage complet (sauf index inversé/trigramme)."
+      ]
+    },
+    {
+      "id": "bdd-tx-3b",
+      "conceptId": "bdd-btree-index",
+      "topic": "Transactions & Index",
+      "elo": 1180,
+      "estimatedTimeSec": 32,
+      "isMultiSelect": false,
+      "question": "Pourquoi le planificateur SQL ignore-t-il souvent un index B-Tree sur une colonne booléenne `actif` lorsque `85 %` des lignes valent `TRUE` et qu'on cherche `WHERE actif = TRUE` ?",
+      "codeSnippet": "SELECT * FROM Utilisateur WHERE actif = TRUE;",
+      "options": [
+        "La sélectivité est trop faible : lire 85 % de la table via des accès aléatoires d'index coûte plus cher qu'un balayage séquentiel",
+        "Les index B-Tree ne supportent pas les colonnes de type booléen en SQL",
+        "Un index B-Tree n'est utilisable que si la requête contient `ORDER BY`",
+        "L'index est automatiquement supprimé dès que plus de 50 % des lignes ont la même valeur"
+      ],
+      "correctIndices": [0],
+      "hint": "Compare le coût d'accès disque aléatoires pour 85 % de la table face à une lecture séquentielle directe.",
+      "explanation": "Un index n'est rentable que lorsque la requête sélectionne une faible fraction des lignes (forte sélectivité). Pour 85 % de la table, un balayage séquentiel (Seq Scan) évite des milliers d'allers-retours aléatoires index → table.",
+      "optionExplanations": [
+        "Correct : l'optimiseur basé sur les coûts (CBO) choisit le scan séquentiel quand la sélectivité est faible.",
+        "Piège : on peut créer un B-Tree sur un booléen (et il serait même utile pour le cas rare `FALSE` à 15 % ou un index partiel).",
+        "Piège : un index sert avant tout aux filtres `WHERE` et aux jointures.",
+        "Piège : le SGBD ne supprime jamais un index tout seul ; il choisit simplement de ne pas l'utiliser pour ce plan."
+      ]
+    },
+    {
+      "id": "bdd-tx-4a",
+      "conceptId": "bdd-composite-index-prefix",
+      "topic": "Transactions & Index",
+      "elo": 1280,
+      "estimatedTimeSec": 35,
+      "isMultiSelect": false,
+      "question": "Sur une table `Log(service, niveau, date_evt)` dotée de l'index composite `CREATE INDEX idx_log ON Log(service, niveau, date_evt)`, quelle requête NE peut généralement PAS exploiter efficacement cet index B-Tree ?",
+      "codeSnippet": "CREATE INDEX idx_log ON Log(service, niveau, date_evt);",
+      "options": [
+        "`SELECT * FROM Log WHERE niveau = 'ERROR'` (colonne `service` absente du filtre)",
+        "`SELECT * FROM Log WHERE service = 'auth'`",
+        "`SELECT * FROM Log WHERE service = 'auth' AND niveau = 'ERROR'`",
+        "`SELECT * FROM Log WHERE service = 'auth' AND niveau = 'ERROR' AND date_evt >= '2026-12-01'`"
+      ],
+      "correctIndices": [0],
+      "hint": "Pense à un annuaire trié par `(Nom, Prénom)` : facile de chercher par `Nom`, mais pas par `Prénom` seul.",
+      "explanation": "L'index B-Tree est trié d'abord par `service`, puis par `niveau`, puis par `date_evt` (règle du préfixe gauche). Filtrer sur `niveau` sans fixer `service` ne permet pas de descendre directement dans l'arbre.",
+      "optionExplanations": [
+        "Correct : les lignes `'ERROR'` sont éparpillées sous chaque valeur de `service`.",
+        "Piège : `service` est le premier attribut du préfixe gauche → index pleinement exploitable.",
+        "Piège : `(service, niveau)` est un préfixe gauche exact → index pleinement exploitable.",
+        "Piège : égalité sur les 2 premières colonnes puis plage sur la 3e est le cas d'usage idéal."
+      ]
+    },
+    {
+      "id": "bdd-tx-4b",
+      "conceptId": "bdd-composite-index-prefix",
+      "topic": "Transactions & Index",
+      "elo": 1340,
+      "estimatedTimeSec": 40,
+      "isMultiSelect": false,
+      "question": "Pour accélérer `SELECT * FROM Log WHERE service = 'auth' AND date_evt >= '2026-12-01'`, quel ordre de colonnes dans un index composite B-Tree est le plus efficace ?",
+      "codeSnippet": "SELECT * FROM Log\nWHERE service = 'auth' AND date_evt >= '2026-12-01';",
+      "options": [
+        "`(service, date_evt)` : égalité d'abord, puis plage (`>=`) en second",
+        "`(date_evt, service)` : la plage (`>=`) doit toujours précéder l'égalité",
+        "Les deux ordres sont strictement identiques en performances pour un B-Tree",
+        "Deux index séparés sont toujours plus rapides qu'un index composite"
+      ],
+      "correctIndices": [0],
+      "hint": "Règle d'or des index composites B-Tree : « égalité d'abord, plage ensuite ».",
+      "explanation": "Dans `(service, date_evt)`, toutes les entrées `'auth'` récentes forment une tranche contiguë unique dans l'arbre. Dans `(date_evt, service)`, les entrées `'auth'` sont dispersées parmi tous les autres services après le 1er décembre.",
+      "optionExplanations": [
+        "Correct : fixer d'abord l'égalité `service = 'auth'` permet un range scan contigu sur `date_evt`.",
+        "Piège : après une condition de plage sur la 1re colonne, la 2e colonne n'est plus contiguë.",
+        "Piège : l'ordre des colonnes d'un index composite B-Tree change radicalement le plan d'exécution.",
+        "Piège : un index composite adapté bat généralement l'intersection de deux index simples."
+      ]
+    }
+  ]
+}

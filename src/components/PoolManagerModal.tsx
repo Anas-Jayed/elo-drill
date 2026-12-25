@@ -12,6 +12,7 @@ import {
   FileJson,
   FolderPlus,
   Globe,
+  Link2,
   RotateCcw,
   Sparkles,
   Tag,
@@ -34,6 +35,10 @@ import {
   type TopicStats,
 } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import {
+  buildSameOriginPoolShareUrl,
+  resolveSameOriginPoolUrl,
+} from '../utils/communityUrl';
 import { buildExportWarningNotice } from '../utils/exportNotice';
 import { tierLabel } from '../utils/tierLabel';
 import {
@@ -288,6 +293,7 @@ export function PoolManagerModal({
   const [communityPools, setCommunityPools] = useState<CommunityPoolMeta[]>([]);
   const [communityLoading, setCommunityLoading] = useState<boolean>(false);
   const [busyCommunityId, setBusyCommunityId] = useState<string | null>(null);
+  const [copiedPoolLinkId, setCopiedPoolLinkId] = useState<string | null>(null);
   const [pasteText, setPasteText] = useState('');
 
   // Fetch the community index exactly once per mount — never refetch on
@@ -656,9 +662,10 @@ export function PoolManagerModal({
   ) => {
     setBusyCommunityId(item.id);
     try {
-      const resolvedFile = item.file.startsWith('http')
-        ? item.file
-        : `${import.meta.env.BASE_URL}${item.file.replace(/^\/+/, '')}`;
+      const resolvedFile = resolveSameOriginPoolUrl(item.file, import.meta.env.BASE_URL);
+      if (!resolvedFile) {
+        throw new Error('Unsafe community pool URL');
+      }
       const res = await fetch(resolvedFile);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
@@ -880,6 +887,58 @@ export function PoolManagerModal({
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof window === 'undefined') return;
+                            const shareUrl = buildSameOriginPoolShareUrl(
+                              item.id,
+                              window.location.href
+                            );
+                            if (!shareUrl || !navigator.clipboard) return;
+                            navigator.clipboard
+                              .writeText(shareUrl)
+                              .then(() => {
+                                setCopiedPoolLinkId(item.id);
+                                setTimeout(
+                                  () =>
+                                    setCopiedPoolLinkId((cur) =>
+                                      cur === item.id ? null : cur
+                                    ),
+                                  1800
+                                );
+                              })
+                              .catch(() => {
+                                // Clipboard unavailable
+                              });
+                          }}
+                          title={
+                            copiedPoolLinkId === item.id
+                              ? t.poolLinkCopied
+                              : t.copyPoolLink
+                          }
+                          aria-label={
+                            copiedPoolLinkId === item.id
+                              ? t.poolLinkCopied
+                              : `${t.copyPoolLink}: ${item.name}`
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${
+                            copiedPoolLinkId === item.id
+                              ? 'border-[#10B981]/50 bg-[#0B2620] text-[#34D399]'
+                              : 'border-[#243247] bg-[#111827] text-[#94A3B8] hover:border-[#38BDF8]/50 hover:text-[#E2E8F0]'
+                          }`}
+                        >
+                          {copiedPoolLinkId === item.id ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Link2 className="h-3.5 w-3.5" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {copiedPoolLinkId === item.id
+                              ? t.poolLinkCopied
+                              : t.copyPoolLink}
+                          </span>
+                        </button>
                         <button
                           type="button"
                           disabled={busyCommunityId === item.id}

@@ -43,5 +43,47 @@
       "Unit Testing",
       "GitLab CI"
     ]
+  },
+  {
+    "id": "unistra-l2-algo-structures-fr",
+    "name": "Algorithmique & Structures de Données (L2)",
+    "author": "Anas Jayed (Unistra L2 Info)",
+    "description": "32 questions calibrées avec 100 % de variantes jumelles, indices, explications par option et fiches 60s (Complexité/Master Theorem, Piles/Files/Listes, ABR/AVL/Tas, Tris & Hachage).",
+    "file": "community/algo-structures-l2-fr.json",
+    "lang": "fr",
+    "level": "L2 Info",
+    "university": "Unistra",
+    "questionCount": 32,
+    "eloMin": 920,
+    "eloMax": 1380,
+    "eloAvg": 1178,
+    "hintCoveragePct": 100,
+    "topics": [
+      "Complexité & Récurrences",
+      "Piles, Files & Listes",
+      "Arbres & Tas Binaires",
+      "Tris & Tables de Hachage"
+    ]
+  },
+  {
+    "id": "unistra-l2-bdd-sql-fr",
+    "name": "Bases de Données & SQL (L2)",
+    "author": "Anas Jayed (Unistra L2 Info)",
+    "description": "32 questions calibrées avec 100 % de variantes jumelles, indices, explications par option et fiches 60s (Modèle relationnel, SQL/LEFT JOIN/HAVING, Dépendances/3FN/FNBC, ACID & Index B+).",
+    "file": "community/bdd-sql-l2-fr.json",
+    "lang": "fr",
+    "level": "L2 Info",
+    "university": "Unistra",
+    "questionCount": 32,
+    "eloMin": 920,
+    "eloMax": 1380,
+    "eloAvg": 1172,
+    "hintCoveragePct": 100,
+    "topics": [
+      "Modèle Relationnel & Clés",
+      "Requêtes SQL & Jointures",
+      "Normalisation & Dépendances",
+      "Transactions & Index"
+    ]
   }
 ]

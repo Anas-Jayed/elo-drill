@@ -369,6 +369,8 @@ export const UI_TEXT = {
     scratchpadHide: 'Collapse scratchpad',
     scratchpadResize: 'Drag to resize',
     scratchpadPlaceholder: 'Write rough work, trace variables, or switch to Pen to draw...',
+    copyPoolLink: 'Copy link',
+    poolLinkCopied: 'Link copied',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -713,5 +715,7 @@ export const UI_TEXT = {
     scratchpadHide: 'Replier le brouillon',
     scratchpadResize: 'Glisser pour redimensionner',
     scratchpadPlaceholder: 'Écris tes calculs, trace des variables ou passe au Stylo pour dessiner...',
+    copyPoolLink: 'Copier le lien',
+    poolLinkCopied: 'Lien copié',
   },
 } as const;
