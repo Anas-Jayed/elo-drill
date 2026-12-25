@@ -39,6 +39,25 @@ import type { PoolQuestion, QuestionTelemetry, UserProgress } from '../src/types
 const masterRandom = mulberry32(0xc0ffee);
 Math.random = masterRandom;
 
+// Simulated wall clock (ruling (d) option 1, reviewer 2026-12-25): both
+// engines read Date.now() for feedback-separation windows (2-min retry floor,
+// 10-min cooldown, 12-h evidence rule), so on real time every simulated
+// interaction lands in the same millisecond and the windows are meaningless.
+// Advance a deterministic clock by SIM_MINUTES_PER_QUESTION per interaction;
+// each session restarts from the base instant. Fair A/B: both engines share
+// this clock. Metrics/dumps contain no absolute timestamps, so results stay
+// reproducible.
+const SIM_MINUTES_PER_QUESTION = 30;
+const sessionBaseMs = Date.now();
+let simNowMs = sessionBaseMs;
+Date.now = () => simNowMs;
+function resetClock(): void {
+  simNowMs = sessionBaseMs;
+}
+function advanceClock(): void {
+  simNowMs += SIM_MINUTES_PER_QUESTION * 60_000;
+}
+
 const QUESTIONS_PER_SESSION = 80;
 const SEEDS = [101, 202, 303, 404, 505];
 
@@ -296,6 +315,7 @@ interface SessionResult {
 
 function runSession(engine: 'legacy' | 'hybrid', profile: StudentProfile, seed: number): SessionResult {
   const rand = mulberry32(seed * 7919 + PROFILES.indexOf(profile) * 104729 + (engine === 'legacy' ? 1 : 2));
+  resetClock();
   const weakConcepts = getWeakConceptsForProfile(profile);
 
   let progress: UserProgress = createInitialProgress(TOPICS);
@@ -344,6 +364,7 @@ function runSession(engine: 'legacy' | 'hybrid', profile: StudentProfile, seed: 
         ? applyAnswerToProgressLegacy(progress, rendered, sim.selectedIndices)
         : applyAnswerToProgress(progress, rendered, sim.selectedIndices, sim.telemetry);
     progress = applied.nextProgress;
+    advanceClock();
   }
 
   // Ability-estimation RMSE vs ground-truth topic skills

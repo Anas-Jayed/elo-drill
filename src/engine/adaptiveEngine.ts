@@ -589,6 +589,29 @@ function randomRetryDelay(): number {
   return 3 + Math.floor(Math.random() * 3); // 3, 4, or 5 questions later
 }
 
+/**
+ * Idea #13 twin-quality & spacing floors for the CANONICAL selection path
+ * (Opus 5.6 ruling 2026-12-25, rulings (a)/(b)/(d)). Legacy SELECTION and the
+ * legacy ENQUEUE stay frozen; these gates exist only in `renderQueuedRetry`
+ * and the canonical retry enqueue below. Legacy APPLY changes under ruling
+ * (d): it reads pre-existing feedback state AND records its own feedback
+ * exposure (reviewer 2026-12-25, option 1 — the rule must be effective from
+ * the arm's own activity), the A/B benchmark runs on a simulated clock, and
+ * the recaptured legacy baseline diverges from the pre-#13 capture exactly by
+ * the ruling-(d) Elo freeze. Both sides of the rule are pinned in
+ * tests/twinSpacing.test.ts.
+ *
+ * - RETRY_FEEDBACK_FLOOR_MS: minimum wall-clock gap since the concept's last
+ *   feedback before ANY retry delivery. Ruling: "a design choice, not a
+ *   psychometric threshold" — it stops an immediate re-presentation right
+ *   after the explanation was revealed.
+ * - TWIN_RESURFACE_MIN_STEPS: minimum question-steps since a seen question's
+ *   `lastSeenAt` before it may re-surface as a fallback retry (ruling (b)
+ *   options 2+3), paired with CONCEPT_EVIDENCE.FEEDBACK_COOLDOWN_MS (10 min).
+ */
+export const RETRY_FEEDBACK_FLOOR_MS = 2 * 60_000;
+export const TWIN_RESURFACE_MIN_STEPS = 8;
+
 function pickClosestToTargetElo(
   candidates: PoolQuestion[],
   targetElo: number,
@@ -778,9 +801,34 @@ export function applyAnswerToProgressLegacy(
     lastAskedAt: 0,
   };
 
+  // Idea #13 evidence rule (ruling (d): "The evidence rule should apply to
+  // both arms, with a new benchmark baseline"). The rule is EFFECTIVE in this
+  // arm (reviewer decision 2026-12-25, option 1): the read below consults
+  // pre-existing feedback state FIRST, and the exposure write near
+  // `nextProgress` records this answer's feedback afterwards, so the legacy
+  // arm's own activity can contaminate later answers on the same concept. An
+  // answer within RECOVERY_SEPARATION_MS (12h) of concept feedback cannot
+  // sharpen the topic Elo. Legacy SELECTION stays frozen — it reads no
+  // feedback fields at all (pinned in tests/twinSpacing.test.ts), so
+  // recording exposure cannot alter selection logic, only the apply-side Elo
+  // updates the ruling mandates.
+  //
+  // KNOWN PRODUCT BEHAVIOUR (reviewer 2026-12-25, logged non-blocking): the
+  // window is a rolling Math.max, so practising one concept more often than
+  // every 12h keeps that concept's answers frozen until 12h of quiet. Scoped
+  // per-concept — other concepts of the same topic still update.
+  const legacyNowMs = Date.now();
+  const legacyPriorFeedbackAtMs = getConceptLastFeedbackMs(progress, source.conceptId);
+  const legacyContaminated =
+    legacyPriorFeedbackAtMs > 0 &&
+    legacyPriorFeedbackAtMs <= legacyNowMs &&
+    legacyNowMs - legacyPriorFeedbackAtMs < CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS;
+
   const expected = computeExpectedScore(source.elo, prevTopicStat.elo);
   const actual = isCorrect ? 1 : 0;
-  const rawNewElo = prevTopicStat.elo + ELO_K_FACTOR * (actual - expected);
+  const rawNewElo = legacyContaminated
+    ? prevTopicStat.elo
+    : prevTopicStat.elo + ELO_K_FACTOR * (actual - expected);
   const previousEloRounded = Math.round(prevTopicStat.elo);
   const newEloRounded = Math.round(rawNewElo);
   const eloDelta = newEloRounded - previousEloRounded;
@@ -856,12 +904,26 @@ export function applyAnswerToProgressLegacy(
   const consecutiveTopicCount =
     progress.lastTopic === topic ? progress.consecutiveTopicCount + 1 : 1;
 
+  // Ruling (d) option 1 (reviewer 2026-12-25): record this answer's feedback
+  // exposure so the evidence rule above is effective from the legacy arm's own
+  // activity. Mirrors the canonical write (rolling Math.max); the legacy arm
+  // has no deferred-exam mode, so feedback is always revealed here. Written
+  // AFTER the contamination read above — exposure is always evaluated first.
+  const updatedFeedbackExposureAtMs = {
+    ...(progress.feedbackExposureAtMs ?? {}),
+    [source.conceptId]: Math.max(
+      progress.feedbackExposureAtMs?.[source.conceptId] ?? 0,
+      legacyNowMs
+    ),
+  };
+
   const nextProgress: UserProgress = {
     ...ensureProgressShape(progress),
     topicStats: updatedTopicStats,
     seenQuestionIds,
     questionStats: updatedQuestionStats,
     retryQueue: updatedRetryQueue,
+    feedbackExposureAtMs: updatedFeedbackExposureAtMs,
     questionNumber: progress.questionNumber + 1,
     totalAnswered: progress.totalAnswered + 1,
     totalCorrect: progress.totalCorrect + (isCorrect ? 1 : 0),
@@ -1126,6 +1188,25 @@ function attachPredictionMetadata(
   };
 }
 
+/**
+ * Options controlling canonical retry rendering (idea #13, Opus 5.6 ruling).
+ * Default (P1 due-retry path) preserves the historical delayed-probe
+ * behaviour; the P2 exhausted-pool path opts into the last-resort rules.
+ */
+interface RetryRenderOptions {
+  /**
+   * Last resort (ruling (a): "Serve early only as a last resort, always
+   * labelled as a retry"): bypass the feedback/step floors and serve the
+   * concept anyway — NEVER as 'adaptive'.
+   */
+  lastResort?: boolean;
+  /**
+   * When false (early/last-resort serving), a delayed recovery probe never
+   * reclassifies as 'adaptive' — early serves keep an explicit retry label.
+   */
+  allowDelayedProbe?: boolean;
+}
+
 function renderQueuedRetry(
   retryItem: RetryItem,
   usablePool: PoolQuestion[],
@@ -1133,7 +1214,8 @@ function renderQueuedRetry(
   seenSet: Set<string>,
   mode: DifficultyMode,
   probsForTopic: (topic: string) => Float64Array,
-  selectionTimeMs: number
+  selectionTimeMs: number,
+  opts: RetryRenderOptions = {}
 ): RenderedQuestion | null {
   const conceptVariants = usablePool.filter((q) => q.conceptId === retryItem.conceptId);
   if (conceptVariants.length === 0) return null;
@@ -1145,63 +1227,129 @@ function renderQueuedRetry(
   const targetElo =
     struggleSeverity >= 2 && missedQuestion ? missedQuestion.elo : topicElo + 50;
 
-  const unseenTwins = conceptVariants.filter(
-    (q) => !seenSet.has(q.id) && q.id !== retryItem.missedQuestionId
-  );
+  // Ruling (a): 2-minute feedback floor — no retry (any option, any label)
+  // within 2 minutes of the concept's last feedback. The last-resort path
+  // bypasses every floor (pool exhausted; something must be served).
+  const lastResort = opts.lastResort === true;
+  const lastFeedbackMs = getConceptLastFeedbackMs(progress, retryItem.conceptId);
+  const feedbackFloorPassed =
+    lastResort ||
+    lastFeedbackMs <= 0 ||
+    selectionTimeMs - lastFeedbackMs >= RETRY_FEEDBACK_FLOOR_MS;
 
-  if (unseenTwins.length > 0) {
-    const twin = pickClosestToTargetElo(unseenTwins, targetElo, null);
-    const lastReview = conceptStat?.lastSeenTimestamp ?? 0;
-    const reference = Math.max(
-      lastReview,
-      getConceptLastFeedbackMs(progress, retryItem.conceptId)
-    );
-    // An unseen twin queued >= 12h ago with no recent feedback exposure qualifies
-    // as a genuine delayed recovery probe ('adaptive') while keeping retryId to resolve the queue.
-    const delayedProbe =
-      lastReview > 0 &&
-      selectionTimeMs - reference >= CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS;
-    const rendered = shuffleQuestionForRender(
-      twin,
-      delayedProbe ? 'adaptive' : 'retry_twin',
-      retryItem.id
-    );
+  const renderRetryLabelled = (
+    question: PoolQuestion,
+    reasonDetail: string
+  ): RenderedQuestion => {
+    const rendered = shuffleQuestionForRender(question, 'retry_shuffled', retryItem.id);
     const candidate = scoreCandidate(
-      twin,
+      question,
       progress,
       seenSet,
       DIFFICULTY_TARGET_PROB[mode],
       mode,
-      probsForTopic(twin.topic),
+      probsForTopic(question.topic),
       selectionTimeMs
     );
     return attachPredictionMetadata(
       rendered,
       candidate,
       'retry_weak',
-      `Retry of missed concept "${retryItem.conceptId}" via unseen twin.`,
+      `Retry of missed concept "${retryItem.conceptId}" ${reasonDetail}`,
       selectionTimeMs
     );
+  };
+
+  if (feedbackFloorPassed) {
+    const unseenTwins = conceptVariants.filter(
+      (q) => !seenSet.has(q.id) && q.id !== retryItem.missedQuestionId
+    );
+
+    if (unseenTwins.length > 0) {
+      const twin = pickClosestToTargetElo(unseenTwins, targetElo, null);
+      const lastReview = conceptStat?.lastSeenTimestamp ?? 0;
+      const reference = Math.max(
+        lastReview,
+        getConceptLastFeedbackMs(progress, retryItem.conceptId)
+      );
+      // An unseen twin queued >= 12h ago with no recent feedback exposure qualifies
+      // as a genuine delayed recovery probe ('adaptive') while keeping retryId to resolve the queue.
+      // Early/last-resort serving (ruling (a)) keeps the explicit retry label instead.
+      const delayedProbe =
+        opts.allowDelayedProbe !== false &&
+        lastReview > 0 &&
+        selectionTimeMs - reference >= CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS;
+      const rendered = shuffleQuestionForRender(
+        twin,
+        delayedProbe ? 'adaptive' : 'retry_twin',
+        retryItem.id
+      );
+      const candidate = scoreCandidate(
+        twin,
+        progress,
+        seenSet,
+        DIFFICULTY_TARGET_PROB[mode],
+        mode,
+        probsForTopic(twin.topic),
+        selectionTimeMs
+      );
+      return attachPredictionMetadata(
+        rendered,
+        candidate,
+        'retry_weak',
+        `Retry of missed concept "${retryItem.conceptId}" via unseen twin.`,
+        selectionTimeMs
+      );
+    }
   }
 
-  const missedOriginal = missedQuestion ?? conceptVariants[0];
-  const rendered = shuffleQuestionForRender(missedOriginal, 'retry_shuffled', retryItem.id);
-  const candidate = scoreCandidate(
-    missedOriginal,
-    progress,
-    seenSet,
-    DIFFICULTY_TARGET_PROB[mode],
-    mode,
-    probsForTopic(missedOriginal.topic),
-    selectionTimeMs
-  );
-  return attachPredictionMetadata(
-    rendered,
-    candidate,
-    'retry_weak',
-    `Retry of missed concept "${retryItem.conceptId}" (fresh option shuffle).`,
-    selectionTimeMs
-  );
+  // Ruling (b) fallback ladder (canonical only): with no unseen twin, resurface
+  // a SEEN option only when BOTH floors hold — >= TWIN_RESURFACE_MIN_STEPS
+  // question-steps since that question's lastSeenAt AND >= 10 min since the
+  // concept's feedback. Both options are labelled retry_shuffled: a success
+  // may clear the queue but is NOT proof of recovery.
+  const seenOthers = lastResort
+    ? conceptVariants.filter((q) => q.id !== retryItem.missedQuestionId)
+    : conceptVariants.filter((q) => q.id !== retryItem.missedQuestionId && seenSet.has(q.id));
+  const stepsSinceLastSeen = (q: PoolQuestion): number => {
+    const lastSeenStep = progress.questionStats[q.id]?.lastSeenAt ?? 0;
+    return lastSeenStep > 0 ? progress.questionNumber - lastSeenStep : Number.POSITIVE_INFINITY;
+  };
+  const leastRecentFirst = (a: PoolQuestion, b: PoolQuestion): number =>
+    (progress.questionStats[a.id]?.lastSeenAt ?? 0) - (progress.questionStats[b.id]?.lastSeenAt ?? 0);
+
+  const cooldownPassed =
+    lastResort ||
+    lastFeedbackMs <= 0 ||
+    selectionTimeMs - lastFeedbackMs >= CONCEPT_EVIDENCE.FEEDBACK_COOLDOWN_MS;
+
+  if (cooldownPassed) {
+    // Option 2: least-recently-seen OTHER twin.
+    for (const twin of [...seenOthers].sort(leastRecentFirst)) {
+      if (lastResort || stepsSinceLastSeen(twin) >= TWIN_RESURFACE_MIN_STEPS) {
+        return renderRetryLabelled(
+          twin,
+          lastResort
+            ? '(last resort: pool exhausted, spacing floors bypassed).'
+            : '(least-recently-seen twin; spacing floors met).'
+        );
+      }
+    }
+    // Option 3: the missed original, same floors, same retry label.
+    const original = missedQuestion ?? conceptVariants[0];
+    if (lastResort || stepsSinceLastSeen(original) >= TWIN_RESURFACE_MIN_STEPS) {
+      return renderRetryLabelled(
+        original,
+        lastResort
+          ? '(last resort: pool exhausted, spacing floors bypassed).'
+          : '(fresh option shuffle; spacing floors met).'
+      );
+    }
+  }
+
+  // Ruling (b): HOLD the retry — keep it queued and continue ordinary
+  // selection. Never substitute another concept for a held retry.
+  return null;
 }
 
 /**
@@ -1298,8 +1446,11 @@ export function selectNextQuestion(
   // --- PRIORITY 2: EXACT FULL-POOL SINGLE-PASS BAYESIAN PICK ---
   const targetProb = DIFFICULTY_TARGET_PROB[mode];
   if (independentCandidates.length === 0) {
-    // No independent candidates exist in scope: preserve explicit retry
-    // classification rather than silently serving a queued twin as 'adaptive'.
+    // No independent candidates exist in scope: last-resort territory (ruling
+    // (a)). Serve queued retries with an explicit retry label — never silently
+    // as 'adaptive'. First pass respects every spacing floor (early serving
+    // keeps the retry label via allowDelayedProbe: false); only if EVERY
+    // gated option held do we force-serve anyway, still retry-labelled.
     const queuedInScope = p.retryQueue
       .filter((item) => !focusTopic || item.topic === focusTopic)
       .sort((a, b) => a.dueAtQuestion - b.dueAtQuestion);
@@ -1311,9 +1462,23 @@ export function selectNextQuestion(
         seenSet,
         mode,
         probsForTopic,
-        selectionTimeMs
+        selectionTimeMs,
+        { allowDelayedProbe: false }
       );
       if (renderedRetry) return renderedRetry;
+    }
+    for (const retryItem of queuedInScope) {
+      const forcedRetry = renderQueuedRetry(
+        retryItem,
+        usablePool,
+        p,
+        seenSet,
+        mode,
+        probsForTopic,
+        selectionTimeMs,
+        { allowDelayedProbe: false, lastResort: true }
+      );
+      if (forcedRetry) return forcedRetry;
     }
   }
 
@@ -1463,7 +1628,7 @@ export function applyAnswerToProgress(
 
   // Explicit three-way event separation:
   // 1) Valid practice attempt (`!isInvalid`)
-  // 2) Clean independent measurement opportunity (`!isInvalid && evidenceWeight === 1`)
+  // 2) Clean independent measurement opportunity (`!isInvalid && behaviorWeight === 1`)
   // 3) Solution/feedback exposure (`revealsFeedback`)
   const isInvalid = isInvalidSubmission(effectiveTelemetry.activeTimeMs);
   const isImmediateRetry =
@@ -1522,7 +1687,27 @@ export function applyAnswerToProgress(
     rendered.difficultyTier ?? getDifficultyTier(source.elo);
 
   // --- Canonical 41-node Bayesian 3PL-IRT EAP update (single topic ability truth) ---
-  const evidenceWeight = behavior.measurementWeight ?? 1;
+  // Idea #13 evidence rule (Opus 5.6 ruling): an answer given within 12h of
+  // feedback on this concept is locally dependent on the explanation and must
+  // NOT sharpen the topic EAP, whatever its deliveryMode. priorFeedbackAtMs
+  // was captured near the top of this function BEFORE any feedback timestamp
+  // is recorded below (ruling: "Check exposure before recording the new
+  // feedback"), so exposure is always evaluated first.
+  // SCOPE: the ruling freezes the topic-EAP (ability) layer only. The
+  // concept-layer Fisher residual keeps its own doctrine (10-min recent-
+  // feedback hygiene + 12h separation for retention credit — pinned by the
+  // Astra Step 3 regression suite), so `behaviorWeight` still drives
+  // isCleanIndependent / concept evidence while `eapEvidenceWeight` drives
+  // the posterior update.
+  // KNOWN PRODUCT BEHAVIOUR (reviewer 2026-12-25, logged non-blocking): the
+  // exposure write below is a rolling Math.max, so dense same-concept practice
+  // (<12h apart) keeps this concept's answers frozen until 12h of quiet.
+  const feedbackContaminated =
+    priorFeedbackAtMs > 0 &&
+    priorFeedbackAtMs <= now &&
+    now - priorFeedbackAtMs < CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS;
+  const behaviorWeight = behavior.measurementWeight ?? 1;
+  const eapEvidenceWeight = feedbackContaminated ? 0 : behaviorWeight;
   let newEloRounded: number;
   let eloDelta: number;
   let updatedTopicStats: Record<string, TopicStats>;
@@ -1534,8 +1719,9 @@ export function applyAnswerToProgress(
     updatedTopicStats = hasExistingTopicStat
       ? p.topicStats
       : { ...p.topicStats, [topic]: prevTopicStat };
-  } else if (evidenceWeight === 0) {
-    // Valid excluded observation (immediate assisted retry): preserve EAP posterior & diffusion anchor
+  } else if (eapEvidenceWeight === 0) {
+    // Valid excluded observation (immediate assisted retry, or within 12h of
+    // concept feedback per idea #13): preserve EAP posterior & diffusion anchor
     newEloRounded = prevDisplayElo;
     eloDelta = 0;
     const topicStability = clamp(
@@ -1570,7 +1756,7 @@ export function applyAnswerToProgress(
       priorEapLogPost,
       source.elo,
       isCorrect,
-      evidenceWeight,
+      eapEvidenceWeight,
       guessingFloor(source.isMultiSelect)
     );
     const nextEapSummary = summarizeEapPosterior(nextEapLogPost);
@@ -1619,7 +1805,7 @@ export function applyAnswerToProgress(
   //   feedback-assisted reviews; untouched on invalid submissions).
   // - Feedback exposure timestamp is tracked separately on `feedbackExposureAtMs`
   //   even if an invalid click revealed the solution (without initializing FSRS).
-  const isCleanIndependent = !isInvalid && evidenceWeight === 1 && !isFeedbackAssisted;
+  const isCleanIndependent = !isInvalid && behaviorWeight === 1 && !isFeedbackAssisted;
   let nextConceptStatus: ConceptStatus = prevConceptStatus;
   let updatedConceptStats: Record<string, ConceptStats>;
 
@@ -1657,7 +1843,7 @@ export function applyAnswerToProgress(
         { scoreSum: nextScoreSum, informationSum: nextInfoSum },
         score,
         information,
-        evidenceWeight,
+        behaviorWeight,
         CONCEPT_EVIDENCE.DECAY_RHO
       );
       nextScoreSum = nextEvidence.scoreSum;
@@ -1828,7 +2014,13 @@ export function applyAnswerToProgress(
     if (!isCorrect) {
       const unfairMiss =
         behavior.state === 'distracted_away' || behavior.state === 'rushed_guess';
-      const delay = unfairMiss ? 1 + Math.floor(Math.random() * 2) : randomRetryDelay();
+      // Idea #13 ruling (a): unfair misses previously retried after only 1-2
+      // steps — floor ALL canonical retries at >= 3 steps. (The legacy enqueue
+      // above stays frozen per ruling (d).)
+      const delay = Math.max(
+        3,
+        unfairMiss ? 1 + Math.floor(Math.random() * 2) : randomRetryDelay()
+      );
       retryScheduledIn = delay;
       const dueAtQuestion = p.questionNumber + delay;
       const existingIdx = updatedRetryQueue.findIndex(
@@ -2334,8 +2526,35 @@ export function selectBoundedSessionQuestion(
       }
     }
     const freshConceptCandidates = candidates.filter((q) => !askedConcepts.has(q.conceptId));
-    const examCandidates =
+    let examCandidates =
       freshConceptCandidates.length > 0 ? freshConceptCandidates : candidates;
+
+    // Capture one consistent timestamp for this pass (feedback-exposure filter
+    // below + MI ranking further down).
+    const selectionTimeMs = Date.now();
+
+    // Idea #13 ruling (e): exam_sim's MI ranking ignores feedback exposure —
+    // a concept whose explanation was seen within the last 12h must not be
+    // re-served here while alternatives exist. Concepts with recent feedback
+    // are excluded from candidates; if NOTHING would remain, the unfiltered
+    // set is kept (never deliver zero questions for a diagnostic).
+    const recentlyExplained = new Set<string>();
+    for (const q of examCandidates) {
+      const fbMs = getConceptLastFeedbackMs(p, q.conceptId);
+      if (
+        fbMs > 0 &&
+        fbMs <= selectionTimeMs &&
+        selectionTimeMs - fbMs < CONCEPT_EVIDENCE.RECOVERY_SEPARATION_MS
+      ) {
+        recentlyExplained.add(q.conceptId);
+      }
+    }
+    if (recentlyExplained.size > 0) {
+      const withoutRecent = examCandidates.filter(
+        (q) => !recentlyExplained.has(q.conceptId)
+      );
+      if (withoutRecent.length > 0) examCandidates = withoutRecent;
+    }
 
     const topics = extractTopics(examCandidates);
     const askedByTopic = new Map<string, number>();
@@ -2360,7 +2579,6 @@ export function selectBoundedSessionQuestion(
       : examCandidates;
     const activeSlice = topicPool.length > 0 ? topicPool : examCandidates;
     const topicStat = targetTopic ? p.topicStats[targetTopic] : undefined;
-    const selectionTimeMs = Date.now();
     const topicProbs = logPostToProbs(getTopicPosteriorAt(topicStat, selectionTimeMs));
 
     const scoredSlice = activeSlice.map((q) => {

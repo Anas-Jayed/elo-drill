@@ -1074,6 +1074,27 @@ test('retry queue prefers unseen twins, clears on correct, reschedules on miss',
   assert.equal(progress.retryQueue.length, 1);
   assert.equal(progress.retryQueue[0].conceptId, 'git-object-model');
 
+  // Opus 5.6 ruling (idea #13a): the canonical 2-minute feedback floor holds a
+  // retry delivered immediately after feedback was revealed. Backdate the
+  // concept feedback so this pin tests twin preference/clearing/rescheduling
+  // in a spacing-respecting scenario (the floors themselves are pinned in
+  // tests/twinSpacing.test.ts).
+  const feedbackBackdated = Date.now() - 5 * 60_000;
+  progress = {
+    ...progress,
+    conceptStats: {
+      ...progress.conceptStats,
+      'git-object-model': {
+        ...progress.conceptStats['git-object-model'],
+        lastFeedbackAtMs: feedbackBackdated,
+      },
+    },
+    feedbackExposureAtMs: {
+      ...(progress.feedbackExposureAtMs ?? {}),
+      'git-object-model': feedbackBackdated,
+    },
+  };
+
   // Make the retry due and select again -> unseen twin (tw-b) must be preferred
   progress = { ...progress, questionNumber: progress.retryQueue[0].dueAtQuestion };
   const retryRendered = selectNextQuestion(pool, progress, null);
