@@ -127,7 +127,8 @@ function reloadSpy(): { fn: () => void; count: () => number } {
 
 test('frozen fixtures match their SHA-256 pins (never regenerate to pass)', () => {
   for (const [name, pin] of Object.entries(FROZEN_PINS)) {
-    const raw = readFileSync(new URL(name, FIXTURE_DIR), 'utf8');
+    // Normalize CRLF -> LF so Windows git core.autocrlf checkouts match the frozen LF SHA-256 pins.
+    const raw = readFileSync(new URL(name, FIXTURE_DIR), 'utf8').replace(/\r\n/g, '\n');
     const hash = createHash('sha256').update(raw, 'utf8').digest('hex');
     assert.equal(
       hash,
