@@ -330,8 +330,8 @@ export function ByoGeneratePanel({
         </div>
       </div>
 
-      {/* PKCE callback notice (if just returned from OpenRouter) */}
-      {pkceNotice && (
+      {/* PKCE callback notice (if just returned from OpenRouter; hidden when loud uncapped warning replaces it) */}
+      {pkceNotice && !(hasKey && keyInfo?.isUncapped && pkceNotice.kind === 'connected') && (
         <div
           className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
             pkceNotice.kind === 'connected'
@@ -427,8 +427,8 @@ export function ByoGeneratePanel({
             >
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.label} (${(m.promptUsdPerToken * 1_000_000).toFixed(2)} / $
-                  {(m.completionUsdPerToken * 1_000_000).toFixed(2)} per 1M tok)
+                  {m.label} (${(m.promptUsdPerToken * 1_000_000).toFixed(2)}/$
+                  {(m.completionUsdPerToken * 1_000_000).toFixed(2)} /1M)
                 </option>
               ))}
             </select>

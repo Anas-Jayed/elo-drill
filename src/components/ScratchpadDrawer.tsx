@@ -226,10 +226,10 @@ export function ScratchpadDrawer({ isOpen, onToggle, lang }: ScratchpadDrawerPro
         type="button"
         onClick={onToggle}
         title={`${t.scratchpadTitle} (B)`}
-        className="fixed right-0 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-l-xl border border-r-0 border-[#243247] bg-[#111827]/95 px-2 py-3 text-xs font-semibold text-[#CBD5E1] shadow-lg shadow-black/40 backdrop-blur transition-colors hover:border-[#38BDF8]/60 hover:bg-[#172133] hover:text-[#F8FAFC]"
+        className="fixed bottom-4 right-4 z-30 flex items-center gap-1.5 rounded-full border border-[#243247] bg-[#111827]/95 px-3 py-2 text-xs font-semibold text-[#CBD5E1] shadow-lg shadow-black/40 backdrop-blur transition-colors hover:border-[#38BDF8]/60 hover:bg-[#172133] hover:text-[#F8FAFC] lg:bottom-auto lg:right-0 lg:top-1/2 lg:-translate-y-1/2 lg:flex-col lg:rounded-l-xl lg:rounded-r-none lg:border-r-0 lg:px-2 lg:py-3"
       >
         <PenTool className="h-4 w-4 text-[#38BDF8]" />
-        <span className="[writing-mode:vertical-rl] rotate-180 tracking-wide">
+        <span className="tracking-wide lg:[writing-mode:vertical-rl] lg:rotate-180">
           {t.scratchpadTitle}
         </span>
         {hasContent && <span className="h-1.5 w-1.5 rounded-full bg-[#38BDF8]" />}
