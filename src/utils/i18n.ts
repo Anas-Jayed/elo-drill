@@ -395,6 +395,7 @@ export const UI_TEXT = {
     flaggedCopyFixDone: 'Fix prompt copied',
     flaggedUnflagBtn: 'Restore',
     flaggedClearAllBtn: 'Clear all',
+    glossaryLabel: 'Glossary',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -765,5 +766,6 @@ export const UI_TEXT = {
     flaggedCopyFixDone: 'Prompt de fix copié',
     flaggedUnflagBtn: 'Restaurer',
     flaggedClearAllBtn: 'Tout effacer',
+    glossaryLabel: 'Lexique',
   },
 } as const;

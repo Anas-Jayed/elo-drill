@@ -28,6 +28,7 @@ import type {
   SubmissionFeedback,
 } from '../types/quiz';
 import { FormatCodeText } from '../utils/formatCodeText';
+import { normalizeGlossary } from '../utils/glossary';
 import { UI_TEXT, type Lang } from '../utils/i18n';
 import {
   tierLabel as topicLevelLabel,
@@ -108,6 +109,12 @@ export function QuestionCard({
   const correctSet = new Set(correctIndices);
   const selectedSet = new Set(selectedIndices);
   const canSubmit = !submitted && selectedIndices.length > 0;
+  // Idea #14 (Opus ruling): glossary tooltips are rendered STRICTLY post-answer
+  // so definitions can never leak answers or pollute pre-answer hover telemetry.
+  const postAnswerGlossary = submitted ? normalizeGlossary(source.glossary) : null;
+  const postAnswerGlossaryEntries = postAnswerGlossary
+    ? Object.entries(postAnswerGlossary)
+    : [];
 
   // JSON-native hint: authored once inside the question pool, revealed locally
   // with zero latency (no network, no API key).
@@ -288,7 +295,7 @@ export function QuestionCard({
 
       {/* Question Stem */}
       <h1 className="font-display text-lg font-medium leading-relaxed text-[#F8FAFC] sm:text-xl">
-        <FormatCodeText text={source.question} />
+        <FormatCodeText text={source.question} glossary={postAnswerGlossary} />
       </h1>
 
       {/* Optional Monospace Code / Makefile / YAML Snippet */}
@@ -587,8 +594,27 @@ export function QuestionCard({
           )}
 
           <p className="mt-2.5 text-sm leading-relaxed text-[#E2E8F0]">
-            <FormatCodeText text={source.explanation} />
+            <FormatCodeText text={source.explanation} glossary={postAnswerGlossary} />
           </p>
+
+          {/* Idea #14: Post-answer glossary strip (hover/tap safe, zero pre-answer leak) */}
+          {postAnswerGlossaryEntries.length > 0 && (
+            <div className="mt-3 rounded-lg border border-[#1E293B] bg-[#090F1A] px-3 py-2">
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
+                {t.glossaryLabel}
+              </div>
+              <dl className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
+                {postAnswerGlossaryEntries.map(([term, def]) => (
+                  <div key={term} className="inline-flex items-baseline gap-1.5">
+                    <dt className="rounded border border-[#243247] bg-[#111C2E] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#7DD3FC]">
+                      {term}
+                    </dt>
+                    <dd className="text-[#CBD5E1]">{def}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
         </motion.div>
       )}
 

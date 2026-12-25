@@ -1,4 +1,5 @@
 import type { PoolQuestion } from '../types/quiz';
+import { normalizeGlossary } from '../utils/glossary';
 
 export interface ParsePoolResult {
   questions: PoolQuestion[];
@@ -349,6 +350,9 @@ function validateQuestionItem(
   // Invalid values are ignored with a warning — never a parse error.
   const est = normalizeEstimatedTimeSec(rec.estimatedTimeSec);
 
+  // Optional post-answer glossary (idea #14).
+  const glossary = normalizeGlossary(rec.glossary);
+
   return {
     question: {
       id,
@@ -364,6 +368,7 @@ function validateQuestionItem(
       hint,
       optionExplanations,
       ...(est.value !== undefined ? { estimatedTimeSec: est.value } : {}),
+      ...(glossary ? { glossary } : {}),
     },
     ...(est.warning ? { warning: `Item #${index + 1} (${id}): ${est.warning}` } : {}),
   };

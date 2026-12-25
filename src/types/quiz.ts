@@ -20,7 +20,14 @@ export interface PoolQuestion {
    * `estimateExpectedTimeMs`). Invalid values are ignored with a validator
    * warning — never a parse error.
    */
+  /** Optional author-supplied expected solve time in SECONDS */
   estimatedTimeSec?: number;
+  /**
+   * Optional post-answer glossary mapping abbreviations/symbols to concise
+   * definitions (Idea #14). Displayed ONLY AFTER submitting an answer to avoid
+   * answer leaks and hover-telemetry pollution.
+   */
+  glossary?: Record<string, string> | null;
 }
 
 /** Frozen pre-answer forecast captured at question selection time (or marked as fallback). */
