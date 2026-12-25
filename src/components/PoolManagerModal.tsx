@@ -53,6 +53,20 @@ import authoringPromptEnRaw from '../prompts/authoring-en.txt?raw';
 import authoringPromptFrRaw from '../prompts/authoring-fr.txt?raw';
 import followUpPromptEnRaw from '../prompts/followup-en.txt?raw';
 import followUpPromptFrRaw from '../prompts/followup-fr.txt?raw';
+import modEstimatedTimeEnRaw from '../prompts/modules/estimated-time-en.txt?raw';
+import modEstimatedTimeFrRaw from '../prompts/modules/estimated-time-fr.txt?raw';
+import modGlossaryEnRaw from '../prompts/modules/glossary-en.txt?raw';
+import modGlossaryFrRaw from '../prompts/modules/glossary-fr.txt?raw';
+import modNoTwinsEnRaw from '../prompts/modules/no-twins-en.txt?raw';
+import modNoTwinsFrRaw from '../prompts/modules/no-twins-fr.txt?raw';
+import modNoHintsEnRaw from '../prompts/modules/no-hints-en.txt?raw';
+import modNoHintsFrRaw from '../prompts/modules/no-hints-fr.txt?raw';
+import modNoOptionExplEnRaw from '../prompts/modules/no-option-explanations-en.txt?raw';
+import modNoOptionExplFrRaw from '../prompts/modules/no-option-explanations-fr.txt?raw';
+import modNoChapterNotesEnRaw from '../prompts/modules/no-chapter-notes-en.txt?raw';
+import modNoChapterNotesFrRaw from '../prompts/modules/no-chapter-notes-fr.txt?raw';
+import modPastPaperEnRaw from '../prompts/modules/past-paper-en.txt?raw';
+import modPastPaperFrRaw from '../prompts/modules/past-paper-fr.txt?raw';
 import {
   BATCH_COUNT_DEFAULT,
   BATCH_COUNT_MAX,
@@ -63,6 +77,34 @@ import {
   normalizeQuestionCount,
   substitutePlaceholders,
 } from '../prompts/batchPlan';
+import {
+  composeModularPrompt,
+  DEFAULT_PROMPT_OPTIONS,
+  estimatePromptTokens,
+  type PromptBuilderOptions,
+  type PromptModuleFragments,
+} from '../prompts/promptBuilder';
+
+const PROMPT_FRAGMENTS: Record<Lang, PromptModuleFragments> = {
+  en: {
+    estimatedTime: modEstimatedTimeEnRaw,
+    glossary: modGlossaryEnRaw,
+    noTwins: modNoTwinsEnRaw,
+    noHints: modNoHintsEnRaw,
+    noOptionExplanations: modNoOptionExplEnRaw,
+    noChapterNotes: modNoChapterNotesEnRaw,
+    pastPaper: modPastPaperEnRaw,
+  },
+  fr: {
+    estimatedTime: modEstimatedTimeFrRaw,
+    glossary: modGlossaryFrRaw,
+    noTwins: modNoTwinsFrRaw,
+    noHints: modNoHintsFrRaw,
+    noOptionExplanations: modNoOptionExplFrRaw,
+    noChapterNotes: modNoChapterNotesFrRaw,
+    pastPaper: modPastPaperFrRaw,
+  },
+};
 
 /** Idea #7: UI-facing result of a backup import (rendered by this modal). */
 export interface ImportBackupUiResult {
@@ -170,7 +212,8 @@ function buildAuthoringPrompt(
   lang: Lang,
   categories: string[],
   poolSeed: string,
-  questionCount: number
+  questionCount: number,
+  options: PromptBuilderOptions
 ): string {
   const catList = categories.map((name) => JSON.stringify(name)).join(', ');
 
@@ -183,17 +226,14 @@ function buildAuthoringPrompt(
         ? `- category: if the notes belong to one of these saved subjects, copy its name exactly: ${catList}. Otherwise write a short, broad subject name (≤ 40 chars; a course name, not a chapter title).`
         : '- category: a short, broad subject name inferred from the notes (≤ 40 chars; a course name, not a chapter title). Keep it identical in later batches.';
 
-  const template = normalizePromptText(
-    lang === 'fr' ? authoringPromptFrRaw : authoringPromptEnRaw
+  // Idea #10: compose base ?raw template + selected ?raw module fragments
+  // and substitute placeholders in a single pass.
+  return composeModularPrompt(
+    lang === 'fr' ? authoringPromptFrRaw : authoringPromptEnRaw,
+    PROMPT_FRAGMENTS[lang],
+    options,
+    { poolSeed, questionCount, categoryLine }
   );
-  // Idea #6: numeric batch placeholders. Substitution is single-pass
-  // (substitutePlaceholders), so key order cannot matter — values containing
-  // "${...}" text are inserted verbatim and never rescanned.
-  return substitutePlaceholders(template, {
-    poolSeed,
-    ...buildBatchValues(questionCount),
-    categoryLine,
-  });
 }
 
 /** Idea #6: the follow-up prompt now carries the same batch counts. */
@@ -266,9 +306,16 @@ export function PoolManagerModal({
   const [batchCountInput, setBatchCountInput] = useState<string>(
     String(BATCH_COUNT_DEFAULT)
   );
+  const [promptOptions, setPromptOptions] = useState<PromptBuilderOptions>(() => ({
+    ...DEFAULT_PROMPT_OPTIONS,
+  }));
   const authoringPrompt = useMemo(
-    () => buildAuthoringPrompt(lang, categories, poolSeed, batchCount),
-    [lang, categories, poolSeed, batchCount]
+    () => buildAuthoringPrompt(lang, categories, poolSeed, batchCount, promptOptions),
+    [lang, categories, poolSeed, batchCount, promptOptions]
+  );
+  const promptTokenEstimate = useMemo(
+    () => estimatePromptTokens(authoringPrompt, batchCount, promptOptions),
+    [authoringPrompt, batchCount, promptOptions]
   );
   const batchValues = useMemo(() => buildBatchValues(batchCount), [batchCount]);
   /** Normalize on blur/Enter only — never per keystroke (ruling (a)). */
@@ -1683,6 +1730,89 @@ export function PoolManagerModal({
                   {t.batchCountTruncationHint}
                 </p>
               )}
+              {/* Idea #10: Modular prompt toggles + approximate token estimate */}
+              <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    {
+                      key: 'pastPaperMode',
+                      label: t.promptOptPastPaper,
+                      checked: promptOptions.pastPaperMode,
+                      disabled: false,
+                    },
+                    {
+                      key: 'includeTwins',
+                      label: t.promptOptTwins,
+                      checked: !promptOptions.pastPaperMode && promptOptions.includeTwins,
+                      disabled: promptOptions.pastPaperMode,
+                    },
+                    {
+                      key: 'includeEstimatedTime',
+                      label: t.promptOptEstTime,
+                      checked: promptOptions.includeEstimatedTime,
+                      disabled: false,
+                    },
+                    {
+                      key: 'includeGlossary',
+                      label: t.promptOptGlossary,
+                      checked: promptOptions.includeGlossary,
+                      disabled: false,
+                    },
+                    {
+                      key: 'includeHints',
+                      label: t.promptOptHints,
+                      checked: promptOptions.includeHints,
+                      disabled: false,
+                    },
+                    {
+                      key: 'includeOptionExplanations',
+                      label: t.promptOptOptionExpl,
+                      checked: promptOptions.includeOptionExplanations,
+                      disabled: false,
+                    },
+                    {
+                      key: 'includeChapterNotes',
+                      label: t.promptOptChapterNotes,
+                      checked: promptOptions.includeChapterNotes,
+                      disabled: false,
+                    },
+                  ] as const
+                ).map((opt) => (
+                  <label
+                    key={opt.key}
+                    className={`inline-flex select-none items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                      opt.disabled
+                        ? 'cursor-not-allowed border-[#1B2434] bg-[#090D15] text-[#475569]'
+                        : opt.checked
+                          ? 'cursor-pointer border-[#38BDF8]/40 bg-[#0D2136] text-[#BAE6FD]'
+                          : 'cursor-pointer border-[#1E293B] bg-[#0B101A] text-[#94A3B8] hover:border-[#334155]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={opt.checked}
+                      disabled={opt.disabled}
+                      onChange={(e) =>
+                        setPromptOptions((prev) => ({
+                          ...prev,
+                          [opt.key]: e.target.checked,
+                        }))
+                      }
+                      className="h-3 w-3 rounded accent-[#38BDF8]"
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                ))}
+                <span
+                  className="ml-auto font-mono text-[10px] text-[#64748B]"
+                  title={t.promptTokenEstimateHint}
+                >
+                  {t.promptTokenEstimate(
+                    promptTokenEstimate.inputTokens,
+                    promptTokenEstimate.outputTokens
+                  )}
+                </span>
+              </div>
               <p className="mb-2.5 text-[11px] leading-relaxed text-[#94A3B8]">
                 {t.aiPromptDesc}
               </p>

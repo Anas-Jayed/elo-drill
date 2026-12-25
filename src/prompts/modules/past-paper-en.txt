@@ -1,0 +1,4 @@
+MODE OVERRIDE — EXACT PAST-PAPER TRANSCRIPTION
+- The attached document is an existing past paper / exam MCQ set. Transcribe up to ${questionCount} questions per batch VERBATIM into the ELO Drill JSON schema: preserve the original stem wording, code snippets, and answer options without rewording, inventing new questions, or creating artificial twins (use 1 question per conceptId, suffix "-a").
+- If an original item has fewer or more than 4 options, skip it only if it cannot be faithfully mapped to 4 distinct choices without altering meaning; never invent fake answers. Keep the original question order across batches (b01, b02, ...).
+- Assign accurate "correctIndices", realistic "elo" (900–1500), broad "topic", and concise "explanation".

@@ -1,0 +1,2 @@
+OPTION ACTIVE — QUESTIONS INDÉPENDANTES (SANS JUMELLES)
+- Ignore la règle de paires JUMELLES ci-dessus pour ce lot : génère ${questionCount} notions distinctes et indépendantes (1 seule question par conceptId, suffixe « -a » uniquement) au lieu de paires. Conserve l’équilibre facile/moyen/difficile sur les ${questionCount} questions.

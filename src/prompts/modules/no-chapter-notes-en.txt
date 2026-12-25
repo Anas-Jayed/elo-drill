@@ -1,0 +1,2 @@
+TOKEN-SAVER OVERRIDE — CHAPTER RECAPS DISABLED
+- Omit "chapterNotes" (or set "chapterNotes": {}) in the top-level JSON object.

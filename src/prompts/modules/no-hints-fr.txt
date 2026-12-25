@@ -1,0 +1,2 @@
+OPTION COMPACTE — INDICES DÉSACTIVÉS
+- Mets "hint": null sur chaque question (ne rédige pas d’indice).

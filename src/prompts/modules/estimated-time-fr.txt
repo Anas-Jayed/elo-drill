@@ -1,0 +1,3 @@
+TEMPS ESTIMÉ DE RÉSOLUTION (CLÉ OPTIONNELLE)
+- Ajoute "estimatedTimeSec" (entier positif en secondes, 5–240) à chaque question : temps réaliste pour qu’un étudiant préparé lise l’énoncé, déroule le code/tableau, compare les 4 propositions et réponde.
+- Repères : rappel direct ~12–20 s ; application d’une règle ~25–45 s ; trace de code, requête SQL ou raisonnement multi-étapes ~45–120 s.

@@ -402,6 +402,17 @@ export const UI_TEXT = {
     flaggedUnflagBtn: 'Restore',
     flaggedClearAllBtn: 'Clear all',
     glossaryLabel: 'Glossary',
+    promptOptPastPaper: 'Exact past paper',
+    promptOptTwins: 'Twin pairs',
+    promptOptEstTime: 'Est. time',
+    promptOptGlossary: 'Glossary',
+    promptOptHints: 'Hints',
+    promptOptOptionExpl: 'Option notes',
+    promptOptChapterNotes: '60s recaps',
+    promptTokenEstimate: (inTok: number, outTok: number) =>
+      `~${inTok} in · ~${outTok} out tok (approx.)`,
+    promptTokenEstimateHint:
+      'Rough approximation (~chars/4 for prompt + estimated JSON output size).',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -780,5 +791,16 @@ export const UI_TEXT = {
     flaggedUnflagBtn: 'Restaurer',
     flaggedClearAllBtn: 'Tout effacer',
     glossaryLabel: 'Lexique',
+    promptOptPastPaper: 'Annales exactes',
+    promptOptTwins: 'Paires jumelles',
+    promptOptEstTime: 'Temps estimé',
+    promptOptGlossary: 'Lexique',
+    promptOptHints: 'Indices',
+    promptOptOptionExpl: 'Notes options',
+    promptOptChapterNotes: 'Fiches 60s',
+    promptTokenEstimate: (inTok: number, outTok: number) =>
+      `~${inTok} ent · ~${outTok} sor tok (approx.)`,
+    promptTokenEstimateHint:
+      'Estimation approximative (~caractères/4 pour le prompt + taille JSON de sortie).',
   },
 } as const;

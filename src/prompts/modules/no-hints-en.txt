@@ -1,0 +1,2 @@
+TOKEN-SAVER OVERRIDE — HINTS DISABLED
+- Set "hint": null on every question (do not write hint text).

@@ -1,0 +1,2 @@
+TOKEN-SAVER OVERRIDE — PER-OPTION EXPLANATIONS DISABLED
+- Set "optionExplanations": null on every question (keep the main "explanation" concise and accurate).

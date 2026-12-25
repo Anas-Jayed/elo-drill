@@ -163,7 +163,7 @@ export function buildGenerationPrompt(opts: PromptOptions): string {
     '',
     'Requirements:',
     '- Return ONLY a raw JSON array (no prose before or after).',
-    '- Each item must have: id, conceptId, topic, elo (850-1550), isMultiSelect, question, codeSnippet (string or null), options (exactly 4 plausible choices of similar length), correctIndices (0-3), explanation, hint (short nudge without spoiling), optionExplanations (array of 4 strings).',
+    '- Each item must have: id, conceptId, topic, elo (850-1550), isMultiSelect, question, codeSnippet (string or null), options (exactly 4 plausible choices of similar length), correctIndices (0-3), explanation, hint (short nudge without spoiling), optionExplanations (array of 4 strings), and optional estimatedTimeSec (integer 5-240, expected reading + solving seconds).',
     '- Pair questions by conceptId (2 differently worded twin questions testing the same concept) so spaced retries test understanding instead of memorization.',
     '- Spread ELO across Easy (850-1050), Medium/Exam (1100-1250), and Hard/code-tracing (1300-1550).',
     '- Never invent facts outside the provided notes. Escape backslashes properly inside JSON strings.',

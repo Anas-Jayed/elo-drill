@@ -1,0 +1,4 @@
+MODE ACTIF — TRANSCRIPTION EXACTE D’ANNALES
+- Le document joint est une annale ou un QCM d’examen existant. Transcris jusqu’à ${questionCount} questions par lot À L’IDENTIQUE au format JSON ELO Drill : conserve la formulation exacte des énoncés, extraits de code et propositions sans reformuler, sans inventer de questions ni créer de jumelles artificielles (1 question par conceptId, suffixe « -a »).
+- Si une question d’origine n’a pas 4 propositions, ne l’altère pas artificiellement ; conserve l’ordre exact de l’annale au fil des lots (b01, b02, ...).
+- Renseigne fidèlement "correctIndices", un "elo" réaliste (900–1500), un "topic" large et une "explanation" concise.

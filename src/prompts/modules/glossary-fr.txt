@@ -1,0 +1,3 @@
+LEXIQUE POST-RÉPONSE (CLÉ OPTIONNELLE)
+- Quand une question contient des abréviations, symboles formels ou variables du cours (ex. « ENS0 », « MVCC », « AVL »), ajoute "glossary": {"TERME": "définition courte et neutre (20 mots max.)"} avec 1 à 4 entrées.
+- Ne révèle ni ne suggère JAMAIS la bonne réponse dans une définition (l’application n’affiche le lexique qu’après validation). Omets "glossary" s’il n’y a aucun terme spécialisé.

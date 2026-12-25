@@ -1,0 +1,3 @@
+ESTIMATED SOLVE TIME (OPTIONAL KEY)
+- Include "estimatedTimeSec" (positive integer in seconds, 5–240) on every question: realistic total time for a prepared student to read the stem, trace any code/table, compare all 4 options, and answer (not speed-reading).
+- Guide: short recall ~12–20s; rule application ~25–45s; code tracing, SQL query, or multi-step reasoning ~45–120s.

@@ -1,0 +1,3 @@
+POST-ANSWER GLOSSARY (OPTIONAL KEY)
+- When a question uses domain abbreviations, formal symbols, or course-specific variables (e.g. "ENS0", "MVCC", "AVL"), add "glossary": {"TERM": "short neutral definition (<= 20 words)"} with 1–4 entries.
+- NEVER reveal or hint at the correct answer inside a glossary definition (the app displays definitions only after the student answers). Omit "glossary" if no non-obvious symbols appear.

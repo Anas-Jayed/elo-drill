@@ -1,0 +1,2 @@
+MODE OVERRIDE — SINGLE QUESTIONS (NO TWINS)
+- Ignore the TWINS pairing requirement above for this batch: generate ${questionCount} distinct, independent concepts (1 question per conceptId, using suffix "-a" only) instead of pairs. Keep the easy/medium/hard difficulty balance across the ${questionCount} items.
