@@ -1,5 +1,6 @@
 import type { PoolQuestion } from '../types/quiz';
 import { normalizeGlossary } from '../utils/glossary';
+import { normalizeMnemonic } from '../utils/redemption';
 import { extractDeckEnvelope, type DeckPackMeta } from './deckPack';
 
 export interface ParsePoolResult {
@@ -363,6 +364,10 @@ function validateQuestionItem(
   // Optional post-answer glossary (idea #14).
   const glossary = normalizeGlossary(rec.glossary);
 
+  // Optional rare post-answer mnemonic (capped at 140 chars; Opus Round 4).
+  const mnem = normalizeMnemonic(rec.mnemonic);
+  const warnings = [est.warning, mnem.warning].filter((w): w is string => Boolean(w));
+
   return {
     question: {
       id,
@@ -379,8 +384,9 @@ function validateQuestionItem(
       optionExplanations,
       ...(est.value !== undefined ? { estimatedTimeSec: est.value } : {}),
       ...(glossary ? { glossary } : {}),
+      ...(mnem.value !== undefined && mnem.value !== null ? { mnemonic: mnem.value } : {}),
     },
-    ...(est.warning ? { warning: `Item #${index + 1} (${id}): ${est.warning}` } : {}),
+    ...(warnings.length > 0 ? { warning: `Item #${index + 1} (${id}): ${warnings.join('; ')}` } : {}),
   };
 }
 

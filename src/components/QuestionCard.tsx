@@ -40,6 +40,10 @@ import { FormatCodeText } from '../utils/formatCodeText';
 import { normalizeGlossary } from '../utils/glossary';
 import { UI_TEXT, type Lang } from '../utils/i18n';
 import {
+  formatRedemptionMessage,
+  type RedemptionCallout,
+} from '../utils/redemption';
+import {
   tierLabel as topicLevelLabel,
   tiersChanged,
 } from '../utils/tierLabel';
@@ -68,6 +72,13 @@ interface QuestionCardProps {
   onHintRevealed: () => void;
   /** Disable hints during Mock Exam (/20) mode. */
   hintsDisabled?: boolean;
+  /** True during Mock Exam (/20) mode — disables post-submit Redemption & mnemonic extras. */
+  isExamSim?: boolean;
+  /** Post-submit Redemption callout (Opus Round 4: strictly post-submit, non-rushed correct only). */
+  redemptionCallout?: RedemptionCallout | null;
+  /** Controlled optional pre-submit confidence rating (lifted to App so prior high-conf misses are honest). */
+  confidence?: ConfidenceLevel | null;
+  onSelectConfidence?: (level: ConfidenceLevel | null) => void;
 }
 
 const TIER_CLASSES: Record<DifficultyTier, string> = {
@@ -102,6 +113,10 @@ export function QuestionCard({
   telemetry,
   onHintRevealed,
   hintsDisabled = false,
+  isExamSim = false,
+  redemptionCallout = null,
+  confidence: controlledConfidence,
+  onSelectConfidence,
 }: QuestionCardProps) {
   const t = UI_TEXT[lang];
   const {
@@ -124,6 +139,21 @@ export function QuestionCard({
   const postAnswerGlossaryEntries = postAnswerGlossary
     ? Object.entries(postAnswerGlossary)
     : [];
+  // Optional rare post-answer mnemonic (Opus Round 4): strictly hidden until submit,
+  // disabled in exam simulations and calibration blocks.
+  const postAnswerMnemonic =
+    submitted &&
+    !isExamSim &&
+    typeof source.mnemonic === 'string' &&
+    source.mnemonic.trim().length > 0
+      ? source.mnemonic.trim()
+      : null;
+  // Post-submit Redemption callout (Opus Round 4): strictly hidden pre-submit,
+  // never shown on wrong answers, disabled in exam simulations.
+  const visibleRedemption =
+    submitted && feedback && feedback.isCorrect && !isExamSim && redemptionCallout
+      ? redemptionCallout
+      : null;
 
   // JSON-native hint: authored once inside the question pool, revealed locally
   // with zero latency (no network, no API key).
@@ -132,12 +162,16 @@ export function QuestionCard({
       ? source.hint.trim()
       : null;
   const [hintRevealed, setHintRevealed] = useState(false);
-  const [confidenceState, setConfidenceState] = useState<{
+  const [internalConfidenceState, setInternalConfidenceState] = useState<{
     key: string;
     level: ConfidenceLevel | null;
   }>({ key: rendered.instanceKey, level: null });
   const confidence =
-    confidenceState.key === rendered.instanceKey ? confidenceState.level : null;
+    controlledConfidence !== undefined
+      ? controlledConfidence
+      : internalConfidenceState.key === rendered.instanceKey
+        ? internalConfidenceState.level
+        : null;
   const [flagOpen, setFlagOpen] = useState(false);
   const [flagReason, setFlagReason] = useState<FlagReason>('wrong_answer');
   const [flagNote, setFlagNote] = useState('');
@@ -560,8 +594,8 @@ export function QuestionCard({
         })}
       </div>
 
-      {/* Optional pre-submit Confidence toggle (CBM / Hypercorrection — neutral by default, 0 extra clicks) */}
-      {!submitted && (
+      {/* Optional pre-submit Confidence toggle (CBM / Hypercorrection — neutral by default, 0 extra clicks, hidden in exam_sim) */}
+      {!submitted && !isExamSim && (
         <div
           className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#182130] bg-[#0C121E]/70 px-3 py-2"
           role="group"
@@ -585,15 +619,17 @@ export function QuestionCard({
                   key={level}
                   type="button"
                   aria-pressed={active}
-                  onClick={() =>
-                    setConfidenceState((prev) => ({
-                      key: rendered.instanceKey,
-                      level: toggleConfidenceSelection(
-                        prev.key === rendered.instanceKey ? prev.level : null,
-                        level
-                      ),
-                    }))
-                  }
+                  onClick={() => {
+                    const nextLevel = toggleConfidenceSelection(confidence, level);
+                    if (onSelectConfidence) {
+                      onSelectConfidence(nextLevel);
+                    } else {
+                      setInternalConfidenceState({
+                        key: rendered.instanceKey,
+                        level: nextLevel,
+                      });
+                    }
+                  }}
                   className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                     active
                       ? activeClasses
@@ -723,6 +759,22 @@ export function QuestionCard({
             </div>
           )}
 
+          {/* Post-submit Redemption callout (Opus Round 4: strictly after non-rushed correct answer, never claims mastery) */}
+          {visibleRedemption && (
+            <div
+              data-testid="redemption-callout"
+              className="mt-2.5 flex items-start gap-2 rounded-md border border-[#10B981]/40 bg-[#09231E] px-3 py-2 text-xs leading-relaxed text-[#A7F3D0]"
+            >
+              <RotateCcw className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#34D399]" />
+              <div>
+                <span className="font-semibold text-[#6EE7B7]">
+                  {t.redemptionLabel}:
+                </span>{' '}
+                <span>{formatRedemptionMessage(visibleRedemption, lang)}</span>
+              </div>
+            </div>
+          )}
+
           {/* Optional CBM / Hypercorrection metacognitive callout */}
           {confidenceEval && (
             <div
@@ -744,6 +796,22 @@ export function QuestionCard({
           <p className="mt-2.5 text-sm leading-relaxed text-[#E2E8F0]">
             <FormatCodeText text={source.explanation} glossary={postAnswerGlossary} />
           </p>
+
+          {/* Optional rare post-answer mnemonic (Opus Round 4: <=140 chars, hidden until submit, disabled in exam_sim) */}
+          {postAnswerMnemonic && (
+            <div
+              data-testid="post-answer-mnemonic"
+              className="mt-3 flex items-start gap-2 rounded-md border border-[#38BDF8]/30 bg-[#0C1929] px-3 py-2 text-xs leading-relaxed text-[#BAE6FD]"
+            >
+              <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+              <div>
+                <span className="font-semibold text-[#7DD3FC]">{t.mnemonicLabel}:</span>{' '}
+                <span>
+                  <FormatCodeText text={postAnswerMnemonic} glossary={postAnswerGlossary} />
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Idea #14: Post-answer glossary strip (hover/tap safe, zero pre-answer leak) */}
           {postAnswerGlossaryEntries.length > 0 && (

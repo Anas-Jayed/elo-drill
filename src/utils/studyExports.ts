@@ -185,6 +185,7 @@ export function buildAnkiTsv(
   const labelHint = lang === 'fr' ? 'Indice' : 'Hint';
   const labelAnswer = lang === 'fr' ? 'Réponse' : 'Answer';
   const labelAnswers = lang === 'fr' ? 'Réponses' : 'Answers';
+  const labelMnemonic = lang === 'fr' ? 'Mémo' : 'Memory hook';
 
   const cleanExtraTags = extraTags.map(sanitizeAnkiTag).filter(Boolean);
 
@@ -215,6 +216,10 @@ export function buildAnkiTsv(
 
     if (q.explanation && q.explanation.trim().length > 0) {
       backParts.push(toTsvHtmlCell(q.explanation));
+    }
+
+    if (typeof q.mnemonic === 'string' && q.mnemonic.trim().length > 0) {
+      backParts.push(`<i><b>${labelMnemonic}:</b> ${toTsvHtmlCell(q.mnemonic.trim())}</i>`);
     }
 
     const tags = new Set<string>([
@@ -291,6 +296,7 @@ export function buildPrintableCheatSheetHtml(params: CheatSheetParams): string {
       : 'Core Questions & Key Takeaways';
   const sectionNotesTitle = isFr ? 'Fiches Express 60s par chapitre' : '60-Second Chapter Recaps';
   const answerPrefix = isFr ? 'Réponse' : 'Answer';
+  const mnemonicPrefix = isFr ? 'Mémo' : 'Memory hook';
   const mistakeBadgeLabel = isFr ? 'Erreur' : 'Mistake';
 
   const cardsHtml = items
@@ -308,6 +314,10 @@ export function buildPrintableCheatSheetHtml(params: CheatSheetParams): string {
       const badgeHtml = isMistake
         ? `<span class="badge badge-warn">${mistakeBadgeLabel}</span>`
         : '';
+      const mnemonicHtml =
+        typeof q.mnemonic === 'string' && q.mnemonic.trim().length > 0
+          ? `<p class="mnemonic"><strong>${mnemonicPrefix}:</strong> ${escapeHtml(q.mnemonic.trim())}</p>`
+          : '';
 
       return `<article class="card">
   <div class="card-meta">
@@ -318,6 +328,7 @@ export function buildPrintableCheatSheetHtml(params: CheatSheetParams): string {
   ${codeHtml}
   <p class="a-text"><strong>${answerPrefix}:</strong> ${answers}</p>
   <p class="expl">${escapeHtml(q.explanation)}</p>
+  ${mnemonicHtml}
 </article>`;
     })
     .join('\n');
@@ -431,6 +442,7 @@ export function buildPrintableCheatSheetHtml(params: CheatSheetParams): string {
     }
     .a-text { margin: 0 0 4px; color: #065f46; }
     .expl { margin: 0; color: #334155; font-size: 11.5px; }
+    .mnemonic { margin: 4px 0 0; color: #0369a1; font-size: 11px; font-style: italic; }
     .notes-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));

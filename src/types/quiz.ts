@@ -30,6 +30,12 @@ export interface PoolQuestion {
    * answer leaks and hover-telemetry pollution.
    */
   glossary?: Record<string, string> | null;
+  /**
+   * Optional rare post-answer memory hook (capped at 140 chars; Opus Round 4).
+   * Omit on reasoning items (never forced on every item). Hidden until submit,
+   * disabled in exam simulations and calibration blocks.
+   */
+  mnemonic?: string | null;
 }
 
 /** Frozen pre-answer forecast captured at question selection time (or marked as fallback). */

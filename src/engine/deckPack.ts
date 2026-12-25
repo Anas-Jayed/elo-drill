@@ -568,6 +568,7 @@ export function buildDeckPackV1(params: {
       : {}),
     ...(q.estimatedTimeSec !== undefined ? { estimatedTimeSec: q.estimatedTimeSec } : {}),
     ...(q.glossary !== undefined ? { glossary: q.glossary } : {}),
+    ...(q.mnemonic !== undefined ? { mnemonic: q.mnemonic } : {}),
   }));
 
   return {

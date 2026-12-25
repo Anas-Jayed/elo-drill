@@ -1,4 +1,5 @@
 import { MAX_GLOSSARY_TERM_LEN, MAX_GLOSSARY_TERMS } from '../utils/glossary';
+import { MAX_MNEMONIC_LENGTH } from '../utils/redemption';
 
 const FORBIDDEN_GLOSSARY_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -116,6 +117,14 @@ export function validateQuestionRecord(q: unknown): string | null {
       if (typeof definition !== 'string' || definition.trim().length === 0) {
         return '"glossary" definitions must be non-empty strings';
       }
+    }
+  }
+  if (rec.mnemonic !== undefined && rec.mnemonic !== null) {
+    if (typeof rec.mnemonic !== 'string') {
+      return '"mnemonic" must be a string, null, or absent';
+    }
+    if (rec.mnemonic.trim().length > MAX_MNEMONIC_LENGTH) {
+      return `"mnemonic" exceeds maximum of ${MAX_MNEMONIC_LENGTH} characters`;
     }
   }
   return null;

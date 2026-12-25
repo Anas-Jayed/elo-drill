@@ -494,6 +494,9 @@ export const UI_TEXT = {
     exportPrivateBackupBtn: 'Local Private Backup',
     privateBugReportBlocked: 'Public bug reports are disabled for private decks.',
     privateBackupNotice: 'Local backup only — private decks remain non-shareable.',
+    // --- Post-submit Redemption & Optional Rare Mnemonic (Opus Round 4) ---
+    redemptionLabel: 'Redemption',
+    mnemonicLabel: 'Memory hook',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -965,5 +968,8 @@ export const UI_TEXT = {
     exportPrivateBackupBtn: 'Sauvegarde privée locale',
     privateBugReportBlocked: 'Les signalements publics sont désactivés pour les decks privés.',
     privateBackupNotice: 'Sauvegarde locale uniquement — les decks privés restent non partageables.',
+    // --- Rattrapage post-validation & Mémo optionnel rare (Opus Round 4) ---
+    redemptionLabel: 'Rattrapage',
+    mnemonicLabel: 'Mémo',
   },
 } as const;

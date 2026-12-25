@@ -158,6 +158,7 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
       ...q.options,
       q.explanation,
       q.hint ?? '',
+      q.mnemonic ?? '',
       ...(q.optionExplanations ?? []),
       ...glossaryFields,
     ];
@@ -361,6 +362,9 @@ export function normalizeQuestionForExport(q: PoolQuestion): Record<string, unkn
   // (the parser already stripped anything it warned about).
   if (typeof q.estimatedTimeSec === 'number') out.estimatedTimeSec = q.estimatedTimeSec;
   if (q.glossary && Object.keys(q.glossary).length > 0) out.glossary = q.glossary;
+  if (typeof q.mnemonic === 'string' && q.mnemonic.trim().length > 0) {
+    out.mnemonic = q.mnemonic.trim();
+  }
   return out;
 }
 

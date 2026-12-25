@@ -67,6 +67,7 @@ import {
   computePoolQuestionKeys,
   emptyMistakeStore,
   historyEntryToNotebookAnswer,
+  questionKey,
   recordAnswer,
   removePoolEntries,
   type MistakeStore,
@@ -147,6 +148,12 @@ import {
   setDeckExamDate,
   type ExamDateMap,
 } from './utils/examCountdown';
+import type { ConfidenceLevel } from './utils/confidenceMarking';
+import {
+  evaluatePostSubmitRedemption,
+  findPriorMissContext,
+  type RedemptionCallout,
+} from './utils/redemption';
 import type {
   CommunityPoolMeta,
   DifficultyMode,
@@ -504,7 +511,22 @@ export default function App() {
   const [hintUsed, setHintUsed] = useState(false);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [lastTelemetry, setLastTelemetry] = useState<QuestionTelemetry | null>(null);
+  const [confidenceState, setConfidenceState] = useState<{
+    key: string;
+    level: ConfidenceLevel | null;
+  }>({ key: '', level: null });
+  const [redemptionState, setRedemptionState] = useState<{
+    instanceKey: string;
+    callout: RedemptionCallout;
+  } | null>(null);
+  /** In-memory only: tracks items/concepts where the student explicitly rated `high` confidence on their last miss. */
+  const confidentlyWrongRef = useRef<Set<string>>(new Set());
   const deepLinkAttemptedRef = useRef(false);
+
+  const currentConfidence: ConfidenceLevel | null =
+    currentQuestion && confidenceState.key === currentQuestion.instanceKey
+      ? confidenceState.level
+      : null;
 
   // Behavioral telemetry for the currently displayed question instance.
   const telemetry = useQuestionTelemetry(
@@ -1273,6 +1295,23 @@ export default function App() {
 
   const handleSubmit = useCallback(() => {
     if (!currentQuestion || submitted || selectedIndices.length === 0) return;
+    const nowMs = Date.now();
+    const qKey = questionKey(
+      currentQuestion.source.question,
+      [...currentQuestion.source.options],
+      currentQuestion.source.codeSnippet ?? undefined
+    );
+    const hadPriorHighConfMiss =
+      confidentlyWrongRef.current.has(qKey) ||
+      confidentlyWrongRef.current.has(currentQuestion.source.conceptId);
+    const priorMiss = findPriorMissContext({
+      question: currentQuestion.source,
+      mistakeStore,
+      conceptStats: progress.conceptStats,
+      nowMs,
+      priorConfidentlyWrong: hadPriorHighConfMiss,
+    });
+
     const telemetrySnapshot: QuestionTelemetry = {
       ...telemetry.getSnapshot(),
       hintUsed,
@@ -1285,6 +1324,42 @@ export default function App() {
     );
     setLastTelemetry(telemetrySnapshot);
     setProgress(nextProgress);
+    const lastEntry = nextProgress.answerHistory[nextProgress.answerHistory.length - 1];
+    const isValidAttempt = lastEntry?.isValidAttempt !== false;
+
+    // Update in-memory explicit high-confidence miss tracker (zero EAP/FSRS/telemetry impact)
+    if (isValidAttempt) {
+      if (!result.isCorrect) {
+        if (currentConfidence === 'high') {
+          confidentlyWrongRef.current.add(qKey);
+          confidentlyWrongRef.current.add(currentQuestion.source.conceptId);
+        } else {
+          confidentlyWrongRef.current.delete(qKey);
+          confidentlyWrongRef.current.delete(currentQuestion.source.conceptId);
+        }
+      } else if (result.behavior?.state !== 'rushed_guess') {
+        confidentlyWrongRef.current.delete(qKey);
+        confidentlyWrongRef.current.delete(currentQuestion.source.conceptId);
+      }
+    }
+
+    // Evaluate post-submit Redemption callout (Opus Round 4: strictly after submit,
+    // non-rushed correct answers only, disabled in exam_sim, zero EAP/FSRS side effects).
+    const redemptionCallout = evaluatePostSubmitRedemption({
+      submitted: true,
+      isCorrect: result.isCorrect,
+      behaviorState: result.behavior?.state,
+      isValidAttempt,
+      priorMiss,
+      nowMs: Math.max(nowMs, lastEntry?.timestamp ?? nowMs),
+      disabledInMode: session.mode === 'exam_sim',
+    });
+    setRedemptionState(
+      redemptionCallout
+        ? { instanceKey: currentQuestion.instanceKey, callout: redemptionCallout }
+        : null
+    );
+
     // Mistake notebook (idea #4, Opus ruling): record EVERY valid answer —
     // including correct ones (they can resolve entries). Read back the history
     // entry the engine just wrote so live keys and seeded keys are identical by
@@ -1293,7 +1368,6 @@ export default function App() {
     // setState updater (StrictMode double-run hazard); a notebook failure can
     // never block the answer.
     try {
-      const lastEntry = nextProgress.answerHistory[nextProgress.answerHistory.length - 1];
       if (lastEntry && lastEntry.questionId === currentQuestion.source.id) {
         const notebookAnswer = historyEntryToNotebookAnswer(lastEntry);
         if (notebookAnswer) {
@@ -1328,7 +1402,7 @@ export default function App() {
         };
       });
     }
-  }, [currentQuestion, hintUsed, progress, selectedIndices, session.mode, submitted, telemetry, mistakeStore]);
+  }, [currentConfidence, currentQuestion, hintUsed, progress, selectedIndices, session.mode, submitted, telemetry, mistakeStore]);
 
   const handleNext = useCallback(() => {
     if (!submitted || pool.length === 0) return;
@@ -1808,6 +1882,16 @@ export default function App() {
                 telemetry={lastTelemetry}
                 onHintRevealed={handleHintRevealed}
                 hintsDisabled={session.mode === 'exam_sim'}
+                isExamSim={session.mode === 'exam_sim'}
+                redemptionCallout={
+                  redemptionState?.instanceKey === currentQuestion.instanceKey
+                    ? redemptionState.callout
+                    : null
+                }
+                confidence={currentConfidence}
+                onSelectConfidence={(level) =>
+                  setConfidenceState({ key: currentQuestion.instanceKey, level })
+                }
               />
             </div>
 
