@@ -488,6 +488,12 @@ export const UI_TEXT = {
     calibrationBlockLocalPreviewOnly:
       'Built locally (offline NullCloudPort — 0 network requests sent). Exact payload:',
     calibrationBlockSubmittedOk: 'Submitted aggregate block successfully.',
+    // --- DeckPack v1 & Private Deck Guardrails (B-03, B-10) ---
+    privateDeckBadge: 'Private · Not shareable',
+    exportDeckPackBtn: 'Export DeckPack',
+    exportPrivateBackupBtn: 'Local Private Backup',
+    privateBugReportBlocked: 'Public bug reports are disabled for private decks.',
+    privateBackupNotice: 'Local backup only — private decks remain non-shareable.',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -953,5 +959,11 @@ export const UI_TEXT = {
     calibrationBlockLocalPreviewOnly:
       'Généré localement (NullCloudPort hors-ligne — 0 requête réseau). Payload exact :',
     calibrationBlockSubmittedOk: 'Bloc agrégé envoyé avec succès.',
+    // --- DeckPack v1 & Garde-fous deck privé (B-03, B-10) ---
+    privateDeckBadge: 'Privé · Non partageable',
+    exportDeckPackBtn: 'Exporter DeckPack',
+    exportPrivateBackupBtn: 'Sauvegarde privée locale',
+    privateBugReportBlocked: 'Les signalements publics sont désactivés pour les decks privés.',
+    privateBackupNotice: 'Sauvegarde locale uniquement — les decks privés restent non partageables.',
   },
 } as const;

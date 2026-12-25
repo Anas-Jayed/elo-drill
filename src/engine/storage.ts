@@ -299,6 +299,12 @@ export function loadPersistedPool(): PersistedPool {
       ...(isPlainObject(parsed.chapterNotes)
         ? { chapterNotes: parsed.chapterNotes as Record<string, string[]> }
         : {}),
+      ...(isPlainObject(parsed.deckPackMeta)
+        ? { deckPackMeta: parsed.deckPackMeta as PersistedPool['deckPackMeta'] }
+        : {}),
+      ...(isPlainObject(parsed.questionProvenance)
+        ? { questionProvenance: parsed.questionProvenance as PersistedPool['questionProvenance'] }
+        : {}),
     };
   } catch {
     return { questions: [], sources: [] };

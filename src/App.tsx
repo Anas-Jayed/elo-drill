@@ -51,10 +51,17 @@ import {
 } from './engine/eloEngine';
 import { computeExamReadinessPrediction } from './engine/psychometrics';
 import {
-  mergeQuestionPools,
   parseQuestionsJson,
   resolveMatchingCategory,
 } from './engine/poolParser';
+import {
+  buildQuestionProvenanceMap,
+  generateDeckUuid,
+  isDeckPrivate,
+  mergeQuestionPoolsWithProvenance,
+  type DeckPackMeta,
+  type QuestionProvenanceMap,
+} from './engine/deckPack';
 import {
   buildSeedStore,
   computePoolQuestionKeys,
@@ -263,6 +270,8 @@ function loadInitialState(): {
   pool: PoolQuestion[];
   sources: ImportedSourceMeta[];
   chapterNotes?: Record<string, string[]>;
+  deckPackMeta?: DeckPackMeta;
+  questionProvenance?: QuestionProvenanceMap;
   savedDecks: SavedDeck[];
   activeDeckId: string | null;
   progress: UserProgress;
@@ -347,6 +356,8 @@ function loadInitialState(): {
     pool: persistedPool.questions,
     sources: persistedPool.sources,
     chapterNotes: persistedPool.chapterNotes,
+    deckPackMeta: persistedPool.deckPackMeta,
+    questionProvenance: persistedPool.questionProvenance,
     savedDecks,
     activeDeckId,
     progress,
@@ -405,6 +416,12 @@ export default function App() {
   const [sources, setSources] = useState<ImportedSourceMeta[]>(initial.sources);
   const [chapterNotes, setChapterNotes] = useState<Record<string, string[]> | undefined>(
     initial.chapterNotes
+  );
+  const [deckPackMeta, setDeckPackMeta] = useState<DeckPackMeta | undefined>(
+    initial.deckPackMeta
+  );
+  const [questionProvenance, setQuestionProvenance] = useState<QuestionProvenanceMap | undefined>(
+    initial.questionProvenance
   );
   const [savedDecks, setSavedDecks] = useState<SavedDeck[]>(initial.savedDecks);
   const [categories, setCategories] = useState<string[]>(() => {
@@ -607,7 +624,9 @@ export default function App() {
       questions: PoolQuestion[],
       rawName: string,
       notes?: Record<string, string[]>,
-      category?: string
+      category?: string,
+      meta?: DeckPackMeta,
+      provenance?: QuestionProvenanceMap
     ): string => {
       const cleanName = rawName.replace(/\.json$/i, '').trim() || 'Saved Pool';
       const existing = savedDecks.find(
@@ -617,13 +636,25 @@ export default function App() {
         existing?.id ?? `deck_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const mergedNotes = mergeChapterNotes(existing?.chapterNotes, notes);
       const resolvedCategory = ensureCategory(category) ?? existing?.category;
+      const resolvedMeta = meta ?? existing?.deckPackMeta;
+      const resolvedProv =
+        provenance ??
+        existing?.questionProvenance ??
+        (resolvedMeta ? buildQuestionProvenanceMap(questions, resolvedMeta) : undefined);
+      const effectiveShareable = !isDeckPrivate(
+        resolvedMeta ?? { shareable: existing?.shareable ?? false },
+        resolvedProv
+      );
       const entry: SavedDeck = {
         id: deckId,
         name: cleanName,
         savedAt: Date.now(),
         questions,
+        shareable: effectiveShareable,
         ...(mergedNotes ? { chapterNotes: mergedNotes } : {}),
         ...(resolvedCategory ? { category: resolvedCategory } : {}),
+        ...(resolvedMeta ? { deckPackMeta: { ...resolvedMeta, shareable: effectiveShareable } } : {}),
+        ...(resolvedProv ? { questionProvenance: resolvedProv } : {}),
       };
       const next = existing
         ? [entry, ...savedDecks.filter((d) => d.id !== existing.id)]
@@ -642,19 +673,96 @@ export default function App() {
       sourceName: string,
       persistAsDeck = true,
       incomingNotes?: Record<string, string[]>,
-      category?: string
+      category?: string,
+      incomingMeta?: DeckPackMeta,
+      incomingProvenance?: QuestionProvenanceMap
     ) => {
       const mergedNotes = mergeChapterNotes(chapterNotes, incomingNotes);
+      const effectiveIncomingMeta: DeckPackMeta = incomingMeta ?? {
+        deckId: generateDeckUuid(),
+        revision: 1,
+        languages: [],
+        shareable: false,
+        license: null,
+        attribution: [],
+        origin: 'unknown',
+        requires: [],
+        ext: {},
+        sourceKind: 'legacy-array',
+      };
+      const effectiveIncomingProv =
+        incomingProvenance ?? buildQuestionProvenanceMap(incoming, effectiveIncomingMeta);
+
+      const activeDeck = savedDecks.find((d) => d.id === activeDeckId);
+      const effectiveExistingMeta: DeckPackMeta = deckPackMeta ??
+        activeDeck?.deckPackMeta ?? {
+          deckId: activeDeckId ?? generateDeckUuid(),
+          revision: 1,
+          languages: [],
+          shareable: activeDeck?.shareable ?? false,
+          license: null,
+          attribution: [],
+          origin: 'unknown',
+          requires: [],
+          ext: {},
+          sourceKind: 'legacy-object',
+        };
+
+      const {
+        merged,
+        provenance: mergedProv,
+        added,
+        updated,
+        mergedShareable,
+      } = mergeQuestionPoolsWithProvenance({
+        existing: pool,
+        existingProvenance: questionProvenance ?? activeDeck?.questionProvenance,
+        existingMeta: effectiveExistingMeta,
+        incoming,
+        incomingProvenance: effectiveIncomingProv,
+        incomingMeta: effectiveIncomingMeta,
+      });
+
+      const mergedMeta: DeckPackMeta = {
+        ...effectiveExistingMeta,
+        shareable: mergedShareable,
+        license: mergedShareable ? effectiveExistingMeta.license : null,
+      };
+
       let deckId = activeDeckId;
       if (persistAsDeck) {
-        const savedId = upsertSavedDeck(incoming, sourceName, mergedNotes, category);
+        const savedId = upsertSavedDeck(
+          incoming,
+          sourceName,
+          mergedNotes,
+          category,
+          effectiveIncomingMeta,
+          effectiveIncomingProv
+        );
         if (!deckId) {
           deckId = savedId;
           setActiveDeckId(deckId);
           saveActiveDeckId(deckId);
         }
       }
-      const { merged, added, updated } = mergeQuestionPools(pool, incoming);
+      // If merging into an existing active deck, update that deck's shareable/provenance
+      if (deckId && activeDeck) {
+        const updatedDecks = savedDecks.map((d) =>
+          d.id === deckId
+            ? {
+                ...d,
+                questions: merged,
+                shareable: mergedShareable,
+                deckPackMeta: mergedMeta,
+                questionProvenance: mergedProv,
+                ...(mergedNotes ? { chapterNotes: mergedNotes } : {}),
+              }
+            : d
+        );
+        saveSavedDecks(updatedDecks);
+        setSavedDecks(updatedDecks);
+      }
+
       const nextSources: ImportedSourceMeta[] = [
         ...sources,
         {
@@ -670,6 +778,8 @@ export default function App() {
         questions: merged,
         sources: nextSources,
         ...(mergedNotes ? { chapterNotes: mergedNotes } : {}),
+        deckPackMeta: mergedMeta,
+        questionProvenance: mergedProv,
       });
       const progressRes = savePersistedProgress(syncedProgress);
       if (!progressRes.ok && progressRes.error) setStorageWarning(progressRes.error);
@@ -681,6 +791,8 @@ export default function App() {
       setPool(merged);
       setSources(nextSources);
       setChapterNotes(mergedNotes);
+      setDeckPackMeta(mergedMeta);
+      setQuestionProvenance(mergedProv);
       setProgress(syncedProgress);
 
       if (!currentQuestion && merged.length > 0) {
@@ -707,7 +819,19 @@ export default function App() {
           saveResult.ok && progressRes.ok ? undefined : (saveResult.error ?? progressRes.error),
       };
     },
-    [activeDeckId, chapterNotes, currentQuestion, flaggedStore, pool, progress, sources, upsertSavedDeck]
+    [
+      activeDeckId,
+      chapterNotes,
+      currentQuestion,
+      deckPackMeta,
+      flaggedStore,
+      pool,
+      progress,
+      questionProvenance,
+      savedDecks,
+      sources,
+      upsertSavedDeck,
+    ]
   );
 
   const handleLoadDeck = useCallback(
@@ -717,16 +841,26 @@ export default function App() {
       persistAsDeck = false,
       knownDeckId?: string,
       incomingNotes?: Record<string, string[]>,
-      category?: string
+      category?: string,
+      incomingMeta?: DeckPackMeta,
+      incomingProvenance?: QuestionProvenanceMap
     ) => {
       if (activeDeckId && pool.length > 0) {
         const res = saveDeckProgress(activeDeckId, progress);
         if (!res.ok && res.error) setStorageWarning(res.error);
       }
 
+      const knownDeck = knownDeckId ? savedDecks.find((d) => d.id === knownDeckId) : undefined;
+      const resolvedMeta: DeckPackMeta | undefined = incomingMeta ?? knownDeck?.deckPackMeta;
+      const resolvedProv: QuestionProvenanceMap | undefined =
+        incomingProvenance ??
+        knownDeck?.questionProvenance ??
+        (resolvedMeta ? buildQuestionProvenanceMap(incoming, resolvedMeta) : undefined);
+
       const targetDeckId = persistAsDeck
-        ? upsertSavedDeck(incoming, deckName, incomingNotes, category)
-        : (knownDeckId ?? upsertSavedDeck(incoming, deckName, incomingNotes, category));
+        ? upsertSavedDeck(incoming, deckName, incomingNotes, category, resolvedMeta, resolvedProv)
+        : (knownDeckId ??
+          upsertSavedDeck(incoming, deckName, incomingNotes, category, resolvedMeta, resolvedProv));
 
       const nextSources: ImportedSourceMeta[] = [
         {
@@ -746,6 +880,8 @@ export default function App() {
         questions: incoming,
         sources: nextSources,
         ...(incomingNotes ? { chapterNotes: incomingNotes } : {}),
+        ...(resolvedMeta ? { deckPackMeta: resolvedMeta } : {}),
+        ...(resolvedProv ? { questionProvenance: resolvedProv } : {}),
       });
       const progressRes = savePersistedProgress(nextProgress);
       if (!progressRes.ok && progressRes.error) setStorageWarning(progressRes.error);
@@ -757,6 +893,8 @@ export default function App() {
       setPool(incoming);
       setSources(nextSources);
       setChapterNotes(incomingNotes);
+      setDeckPackMeta(resolvedMeta);
+      setQuestionProvenance(resolvedProv);
       setProgress(nextProgress);
       setFocusTopic(null);
       setSession(createFreeSession());
@@ -783,7 +921,7 @@ export default function App() {
             : (saveResult.error ?? progressRes.error),
       };
     },
-    [activeDeckId, flaggedStore, pool.length, progress, upsertSavedDeck]
+    [activeDeckId, flaggedStore, pool.length, progress, savedDecks, upsertSavedDeck]
   );
 
   // Support deep links like ?pool=unistra-l2-c-systemes-fr to launch a community pool directly
@@ -810,7 +948,31 @@ export default function App() {
             setLang(match.lang);
             savePersistedLang(match.lang);
           }
-          handleLoadDeck(parsed.questions, match.name, true, undefined, parsed.chapterNotes);
+          const communityMeta: DeckPackMeta = {
+            ...(parsed.deckPackMeta ?? {
+              deckId: match.id,
+              revision: 1,
+              languages: match.lang ? [match.lang] : [],
+              attribution: [{ name: match.author }],
+              requires: [],
+              ext: {},
+              sourceKind: 'legacy-object' as const,
+            }),
+            deckId: parsed.deckPackMeta?.sourceKind === 'deckpack-v1' ? parsed.deckPackMeta.deckId : match.id,
+            title: match.name,
+            origin: 'community',
+            shareable: true,
+            license: parsed.deckPackMeta?.license ?? 'CC-BY-4.0',
+          };
+          handleLoadDeck(
+            parsed.questions,
+            match.name,
+            true,
+            undefined,
+            parsed.chapterNotes,
+            undefined,
+            communityMeta
+          );
         }
       })
       .catch(() => {
@@ -932,7 +1094,13 @@ export default function App() {
       // deck's CURRENT progress overlaid (buildBackup does the overlay and
       // normalizes dangling active-deck ids to null).
       const { backup, dropped } = buildBackup({
-        pool: { questions: pool, sources, chapterNotes },
+        pool: {
+          questions: pool,
+          sources,
+          chapterNotes,
+          ...(deckPackMeta ? { deckPackMeta } : {}),
+          ...(questionProvenance ? { questionProvenance } : {}),
+        },
         progress,
         savedDecks,
         activeDeckId,
@@ -1757,9 +1925,14 @@ export default function App() {
                 saveCalibrationConsent(next);
               }}
               pool={selectablePool}
-              deckId={activeDeckId ?? activePoolTitle}
+              deckId={deckPackMeta?.deckId ?? activeDeckId ?? activePoolTitle}
               deckShareable={
-                savedDecks.find((d) => d.id === activeDeckId)?.shareable !== false
+                !isDeckPrivate(
+                  deckPackMeta ?? savedDecks.find((d) => d.id === activeDeckId)?.deckPackMeta ?? {
+                    shareable: savedDecks.find((d) => d.id === activeDeckId)?.shareable ?? true,
+                  },
+                  questionProvenance ?? savedDecks.find((d) => d.id === activeDeckId)?.questionProvenance
+                )
               }
               cloudPort={DEFAULT_CLOUD_PORT}
               lang={lang}

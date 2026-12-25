@@ -1,5 +1,6 @@
 import type { PoolQuestion } from '../types/quiz';
 import { normalizeGlossary } from '../utils/glossary';
+import { extractDeckEnvelope, type DeckPackMeta } from './deckPack';
 
 export interface ParsePoolResult {
   questions: PoolQuestion[];
@@ -13,6 +14,8 @@ export interface ParsePoolResult {
   chapterNotes?: Record<string, string[]>;
   /** Optional top-level subject/category declared by the JSON or AI prompt */
   category?: string;
+  /** DeckPack v1 or legacy envelope metadata (strict 3-step import router). */
+  deckPackMeta?: DeckPackMeta;
   /**
    * Idea #8 pool linter: IDs that appeared more than once within the batch.
    * The parser keeps the LAST definition (unchanged behavior); this list lets
@@ -401,47 +404,22 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
     }
   }
 
-  let items: unknown[];
-  let chapterNotes: Record<string, string[]> | undefined;
-  let category: string | undefined;
-  if (Array.isArray(parsed)) {
-    items = parsed;
-  } else if (
-    parsed &&
-    typeof parsed === 'object' &&
-    Array.isArray((parsed as Record<string, unknown>).questions)
-  ) {
-    const rec = parsed as Record<string, unknown>;
-    items = rec.questions as unknown[];
-    const rawCat =
-      typeof rec.category === 'string'
-        ? rec.category
-        : typeof rec.subject === 'string'
-          ? rec.subject
-          : undefined;
-    if (rawCat && rawCat.trim().length > 0) {
-      category = rawCat.trim().slice(0, 60);
-    }
-    if (rec.chapterNotes && typeof rec.chapterNotes === 'object' && !Array.isArray(rec.chapterNotes)) {
-      const cleanedNotes: Record<string, string[]> = {};
-      for (const [k, v] of Object.entries(rec.chapterNotes as Record<string, unknown>)) {
-        if (Array.isArray(v)) {
-          const validBullets = v
-            .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
-            .map((b) => b.trim());
-          if (validBullets.length > 0) cleanedNotes[k.trim()] = validBullets;
-        }
-      }
-      if (Object.keys(cleanedNotes).length > 0) chapterNotes = cleanedNotes;
-    }
-  } else {
+  // Strict 3-step DeckPack v1 / legacy import order (Opus Round 4):
+  // (1) bare array -> legacy; (2) `format` present -> strict DeckPack v1 (NEVER fall back);
+  // (3) object with `questions` -> legacy (persisted deckId, origin: "unknown", shareable: false).
+  const envelope = extractDeckEnvelope(parsed);
+  if (!envelope.ok) {
     return {
       questions: [],
-      errors: ['Root JSON value must be an array of question objects (or { "questions": [...] }).'],
+      errors: [envelope.error],
       skippedCount: 0,
       warnings: [],
     };
   }
+  const items = envelope.items;
+  const chapterNotes = envelope.chapterNotes;
+  const category = envelope.category;
+  const deckPackMeta = envelope.meta;
 
   if (items.length === 0) {
     return { questions: [], errors: ['Question array is empty.'], skippedCount: 0, warnings: [] };
@@ -483,6 +461,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
     errors,
     skippedCount: errors.length,
     warnings,
+    deckPackMeta,
     ...(duplicateIds.length > 0 ? { duplicateIds } : {}),
     ...(chapterNotes ? { chapterNotes } : {}),
     ...(category ? { category } : {}),

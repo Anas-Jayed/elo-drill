@@ -1,3 +1,5 @@
+import type { DeckPackMeta, QuestionProvenanceMap } from '../engine/deckPack';
+
 export interface PoolQuestion {
   id: string;
   conceptId: string;
@@ -365,6 +367,10 @@ export interface PersistedPool {
   questions: PoolQuestion[];
   sources: ImportedSourceMeta[];
   chapterNotes?: Record<string, string[]>;
+  /** DeckPack v1 envelope metadata (optional, backward compatible with legacy storage & fixtures). */
+  deckPackMeta?: DeckPackMeta;
+  /** Per-question provenance stored outside the 14 canonical PoolQuestion keys. */
+  questionProvenance?: QuestionProvenanceMap;
 }
 
 export interface SavedDeck {
@@ -377,6 +383,10 @@ export interface SavedDeck {
   category?: string;
   /** Whether the deck is allowed to be shared or calibrated (false for past-paper/private decks). */
   shareable?: boolean;
+  /** DeckPack v1 envelope metadata (preserves deckId, origin, license, attribution, ext). */
+  deckPackMeta?: DeckPackMeta;
+  /** Per-question provenance stored outside the 14 canonical PoolQuestion keys. */
+  questionProvenance?: QuestionProvenanceMap;
 }
 
 export interface CommunityPoolMeta {

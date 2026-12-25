@@ -35,6 +35,16 @@ import {
 } from '../src/engine/mistakeNotebook';
 import { parseQuestionsJson } from '../src/engine/poolParser';
 import {
+  buildDeckPackV1,
+  checkDeckFeatureGate,
+  isDeckPublishable,
+} from '../src/engine/deckPack';
+import {
+  buildCalibrationBlockPayload,
+  buildLinkedCalibrationForms,
+} from '../src/engine/calibrationBlock';
+import { createCloudPort, DEFAULT_CLOUD_PORT } from '../src/engine/cloudPort';
+import {
   computeExamReadinessPrediction,
   DEFAULT_UNCALIBRATED_EXAM_OPTIONS,
 } from '../src/engine/psychometrics';
@@ -52,7 +62,7 @@ import {
   selectWeakQuestionsForExport,
 } from '../src/utils/studyExports';
 
-test('B-10 offline release gate: full parse -> practice -> predict -> exam -> export flow makes zero network calls', () => {
+test('B-10 offline release gate: full parse -> practice -> predict -> exam -> export -> CloudPort flow makes zero network calls', async () => {
   const originalFetch = globalThis.fetch;
   let networkAttempts = 0;
 
@@ -244,6 +254,62 @@ test('B-10 offline release gate: full parse -> practice -> predict -> exam -> ex
       { poolSeed: 'offline01', questionCount: 20, categoryLine: '- category: "Systèmes"' }
     );
     assert.ok(prompt.length > 200);
+
+    // 6. DeckPack v1 round-trip + CloudPort / NullCloudPort zero-network check
+    const exportedPack = buildDeckPackV1({
+      questions: parsed.questions,
+      title: 'Systèmes & C',
+      meta: {
+        origin: 'community',
+        shareable: true,
+        license: 'CC-BY-4.0',
+        languages: ['fr'],
+        ext: { customTag: 'offline-gate' },
+      },
+      chapterNotes: parsed.chapterNotes,
+    });
+    const reparsedPack = parseQuestionsJson(JSON.stringify(exportedPack));
+    assert.equal(reparsedPack.errors.length, 0);
+    assert.equal(reparsedPack.deckPackMeta?.sourceKind, 'deckpack-v1');
+    assert.equal(reparsedPack.deckPackMeta?.ext.customTag, 'offline-gate');
+    assert.equal(isDeckPublishable(reparsedPack.deckPackMeta), true);
+    assert.equal(checkDeckFeatureGate('local_backup', { shareable: false }).allowed, true);
+
+    assert.equal(DEFAULT_CLOUD_PORT.isConfigured(), false);
+    assert.deepEqual(DEFAULT_CLOUD_PORT.getCapabilities(), {
+      calibrationSubmit: false,
+      communityCatalogue: false,
+      deckPublish: false,
+    });
+    const nullPort = createCloudPort(null);
+    const catRes = await nullPort.fetchCommunityCatalogue();
+    assert.equal(catRes.ok, false);
+    const pubRes = await nullPort.publishDeckPack(exportedPack, true);
+    assert.equal(pubRes.ok, false);
+
+    // 7. CalibrationBlockV1 local build + NullCloudPort submit -> 0 network calls
+    const calSuite = buildLinkedCalibrationForms(parsed.questions, exportedPack.deckId, {
+      shareable: true,
+    });
+    if (calSuite.eligible) {
+      const form = calSuite.suite.forms[0];
+      const builtBlock = buildCalibrationBlockPayload({
+        deckId: exportedPack.deckId,
+        deckShareable: true,
+        form,
+        answers: form.questions.map((q, pos) => ({
+          position: pos,
+          selectedCanonicalIndices: [...q.correctIndices],
+        })),
+        consent: { enabled: true, distractorOptIn: false },
+      });
+      assert.equal(builtBlock.ok, true);
+      if (builtBlock.ok) {
+        const subRes = await nullPort.submitCalibrationBlock(builtBlock.payload);
+        assert.equal(subRes.ok, false);
+        if (!subRes.ok) assert.equal(subRes.reason, 'offline_null_port');
+      }
+    }
 
     assert.equal(networkAttempts, 0, 'MIT core attempted a network request in offline mode');
   } finally {

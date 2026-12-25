@@ -15,6 +15,7 @@ import {
   FolderPlus,
   Globe,
   Link2,
+  Lock,
   RotateCcw,
   Sparkles,
   Tag,
@@ -27,6 +28,13 @@ import {
   resolveMatchingCategory,
   SAMPLE_SCHEMA_JSON,
 } from '../engine/poolParser';
+import {
+  buildDeckPackV1,
+  checkDeckFeatureGate,
+  isDeckPrivate,
+  type DeckPackMeta,
+  type QuestionProvenanceMap,
+} from '../engine/deckPack';
 import type { DeckProgressSummary } from '../engine/storage';
 import {
   INITIAL_TOPIC_ELO,
@@ -148,7 +156,9 @@ interface PoolManagerModalProps {
     sourceName: string,
     persistAsDeck?: boolean,
     chapterNotes?: Record<string, string[]>,
-    category?: string
+    category?: string,
+    deckPackMeta?: DeckPackMeta,
+    questionProvenance?: QuestionProvenanceMap
   ) => {
     added: number;
     updated: number;
@@ -160,7 +170,9 @@ interface PoolManagerModalProps {
     persistAsDeck?: boolean,
     knownDeckId?: string,
     chapterNotes?: Record<string, string[]>,
-    category?: string
+    category?: string,
+    deckPackMeta?: DeckPackMeta,
+    questionProvenance?: QuestionProvenanceMap
   ) => {
     storageWarning?: string;
   };
@@ -383,7 +395,7 @@ export function PoolManagerModal({
     details: string[];
     fixPrompt?: string;
     /** Idea #5: per-file import sanity badges (success notices only). */
-    quality?: { name: string; metrics: PoolQualitySummary }[];
+    quality?: { name: string; metrics: PoolQualitySummary; isPrivate?: boolean }[];
     /** Idea #7: rescue file download (restore failed AND rollback failed). */
     rescue?: { json: string; filename: string };
   } | null>(null);
@@ -461,7 +473,7 @@ export function PoolManagerModal({
     const linterWarnings: string[] = [];
     // Idea #5: one sanity-badge row per file, analyzed BEFORE merge/dedupe so
     // a good file can't hide a bad one in an aggregate.
-    const qualityRows: { name: string; metrics: PoolQualitySummary }[] = [];
+    const qualityRows: { name: string; metrics: PoolQualitySummary; isPrivate?: boolean }[] = [];
 
     for (const file of files) {
       if (!file.name.toLowerCase().endsWith('.json') && file.type !== 'application/json') {
@@ -501,9 +513,11 @@ export function PoolManagerModal({
         linterWarnings.push(...lint.warnings.map((msg) => `${file.name} — ${msg}`));
 
         if (parsed.questions.length > 0) {
+          const importedPrivate = isDeckPrivate(parsed.deckPackMeta);
           qualityRows.push({
             name: file.name,
             metrics: analyzePoolQuestions(parsed.questions),
+            isPrivate: importedPrivate,
           });
           const resolvedCategory =
             importTargetCategory !== '__auto__'
@@ -518,7 +532,8 @@ export function PoolManagerModal({
               true,
               undefined,
               parsed.chapterNotes,
-              resolvedCategory
+              resolvedCategory,
+              parsed.deckPackMeta
             );
             totalAdded += parsed.questions.length;
             if (res.storageWarning) storageWarning = res.storageWarning;
@@ -528,7 +543,8 @@ export function PoolManagerModal({
               file.name,
               true,
               parsed.chapterNotes,
-              resolvedCategory
+              resolvedCategory,
+              parsed.deckPackMeta
             );
             totalAdded += res.added;
             totalUpdated += res.updated;
@@ -627,7 +643,13 @@ export function PoolManagerModal({
     const details: string[] = [];
     if (resolvedCategory) details.push(t.routedToSubject(resolvedCategory));
 
-    const quality = [{ name: label, metrics: analyzePoolQuestions(parsed.questions) }];
+    const quality = [
+      {
+        name: label,
+        metrics: analyzePoolQuestions(parsed.questions),
+        isPrivate: isDeckPrivate(parsed.deckPackMeta),
+      },
+    ];
 
     if (importMode === 'isolated' || pool.length === 0) {
       const res = onLoadDeck(
@@ -636,7 +658,8 @@ export function PoolManagerModal({
         true,
         undefined,
         parsed.chapterNotes,
-        resolvedCategory
+        resolvedCategory,
+        parsed.deckPackMeta
       );
       if (res.storageWarning) details.push(res.storageWarning);
       if (parsed.errors.length > 0) details.push(...parsed.errors.slice(0, 5));
@@ -653,7 +676,8 @@ export function PoolManagerModal({
         label,
         true,
         parsed.chapterNotes,
-        resolvedCategory
+        resolvedCategory,
+        parsed.deckPackMeta
       );
       if (res.storageWarning) details.push(res.storageWarning);
       if (parsed.errors.length > 0) details.push(...parsed.errors.slice(0, 5));
@@ -785,8 +809,35 @@ export function PoolManagerModal({
         });
         return;
       }
+      const communityMeta: DeckPackMeta = {
+        ...(parsed.deckPackMeta ?? {
+          deckId: item.id,
+          revision: 1,
+          languages: item.lang ? [item.lang] : [],
+          attribution: [{ name: item.author }],
+          requires: [],
+          ext: {},
+          sourceKind: 'legacy-object' as const,
+        }),
+        deckId:
+          parsed.deckPackMeta?.sourceKind === 'deckpack-v1'
+            ? parsed.deckPackMeta.deckId
+            : item.id,
+        title: item.name,
+        origin: 'community',
+        shareable: true,
+        license: parsed.deckPackMeta?.license ?? 'CC-BY-4.0',
+      };
       if (action === 'load') {
-        const resLoad = onLoadDeck(parsed.questions, item.name, true, undefined, parsed.chapterNotes);
+        const resLoad = onLoadDeck(
+          parsed.questions,
+          item.name,
+          true,
+          undefined,
+          parsed.chapterNotes,
+          undefined,
+          communityMeta
+        );
         setStatusNotice({
           kind: 'success',
           title: t.loadedPoolSuccess(item.name, parsed.questions.length),
@@ -794,10 +845,19 @@ export function PoolManagerModal({
             ...(resLoad.storageWarning ? [resLoad.storageWarning] : []),
             ...lint.warnings.slice(0, 4),
           ],
-          quality: [{ name: item.name, metrics: analyzePoolQuestions(parsed.questions) }],
+          quality: [
+            { name: item.name, metrics: analyzePoolQuestions(parsed.questions), isPrivate: false },
+          ],
         });
       } else {
-        const resMerge = onImportQuestions(parsed.questions, item.name, true, parsed.chapterNotes);
+        const resMerge = onImportQuestions(
+          parsed.questions,
+          item.name,
+          true,
+          parsed.chapterNotes,
+          undefined,
+          communityMeta
+        );
         setStatusNotice({
           kind: 'success',
           title: t.mergedSuccess(resMerge.added, resMerge.updated),
@@ -805,7 +865,9 @@ export function PoolManagerModal({
             ...(resMerge.storageWarning ? [resMerge.storageWarning] : []),
             ...lint.warnings.slice(0, 4),
           ],
-          quality: [{ name: item.name, metrics: analyzePoolQuestions(parsed.questions) }],
+          quality: [
+            { name: item.name, metrics: analyzePoolQuestions(parsed.questions), isPrivate: false },
+          ],
         });
       }
     } catch {
@@ -1187,6 +1249,10 @@ export function PoolManagerModal({
                   const diff = getDifficultyBadge(stats.eloAvg, t);
                   const isActive = activeDeckId === deck.id;
                   const progSummary = deckProgressSummaries[deck.id];
+                  const deckIsPrivate = isDeckPrivate(
+                    deck.deckPackMeta ?? { shareable: deck.shareable ?? false },
+                    deck.questionProvenance
+                  );
                   return (
                     <div
                       key={deck.id}
@@ -1206,6 +1272,15 @@ export function PoolManagerModal({
                             {isActive && (
                               <span className="rounded bg-[#0B2620] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#34D399]">
                                 {t.activeBadge}
+                              </span>
+                            )}
+                            {deckIsPrivate && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/40 bg-[#261B0A] px-1.5 py-0.5 text-[10px] font-medium text-[#FDE68A]"
+                                title={t.privateBackupNotice}
+                              >
+                                <Lock className="h-2.5 w-2.5" />
+                                {t.privateDeckBadge}
                               </span>
                             )}
                             {deck.category && (
@@ -1278,13 +1353,47 @@ export function PoolManagerModal({
                           <button
                             type="button"
                             onClick={() => {
+                              const pack = buildDeckPackV1({
+                                questions: deck.questions,
+                                title: deck.name,
+                                meta: deck.deckPackMeta ?? {
+                                  shareable: deck.shareable ?? false,
+                                },
+                                category: deck.category,
+                                chapterNotes: deck.chapterNotes,
+                                provenance: deck.questionProvenance,
+                              });
+                              const slug = deck.name
+                                .toLowerCase()
+                                .replace(/[^a-z0-9]+/g, '-')
+                                .replace(/^-|-$/g, '') || 'deck';
+                              downloadRescueJson(
+                                JSON.stringify(pack, null, 2),
+                                `${slug}${deckIsPrivate ? '-private-local-backup' : ''}.deckpack.json`
+                              );
+                            }}
+                            title={
+                              deckIsPrivate ? t.exportPrivateBackupBtn : t.exportDeckPackBtn
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-[#243247] bg-[#111827] px-2 py-1 text-xs font-medium text-[#94A3B8] transition-colors hover:border-[#38BDF8]/50 hover:text-[#E2E8F0]"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span className="hidden sm:inline">
+                              {deckIsPrivate ? t.exportPrivateBackupBtn : t.exportDeckPackBtn}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
                               const res = onLoadDeck(
                                 deck.questions,
                                 deck.name,
                                 false,
                                 deck.id,
                                 deck.chapterNotes,
-                                deck.category
+                                deck.category,
+                                deck.deckPackMeta,
+                                deck.questionProvenance
                               );
                               setStatusNotice({
                                 kind: 'success',
@@ -1305,7 +1414,9 @@ export function PoolManagerModal({
                                   deck.name,
                                   false,
                                   deck.chapterNotes,
-                                  deck.category
+                                  deck.category,
+                                  deck.deckPackMeta,
+                                  deck.questionProvenance
                                 );
                                 setStatusNotice({
                                   kind: 'success',
@@ -1549,9 +1660,12 @@ export function PoolManagerModal({
                 </button>
               )}
             </div>
-            {statusNotice.quality?.map(({ name, metrics: m }, i) => {
+            {statusNotice.quality?.map(({ name, metrics: m, isPrivate }, i) => {
               const flags = getPoolQualityFlags(m);
               const warnings = getPoolQualityWarnings(m);
+              const reportGate = checkDeckFeatureGate('bug_report', {
+                shareable: !isPrivate,
+              });
               const badgeClass = (warned: boolean) =>
                 `inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 ${
                   warned
@@ -1579,7 +1693,7 @@ export function PoolManagerModal({
                   <span className={badgeClass(false)}>
                     {t.poolQualityAvgTime(m.avgExpectedTimeSec)}
                   </span>
-                  {warnings.length > 0 && (
+                  {warnings.length > 0 && reportGate.allowed && (
                     <a
                       href={buildPoolQualityReportUrl(name, m)}
                       target="_blank"
@@ -1590,6 +1704,12 @@ export function PoolManagerModal({
                       <ExternalLink className="h-3 w-3" />
                       {t.poolQualityReport}
                     </a>
+                  )}
+                  {warnings.length > 0 && !reportGate.allowed && (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[#94A3B8]">
+                      <Lock className="h-2.5 w-2.5" />
+                      {t.privateBugReportBlocked}
+                    </span>
                   )}
                 </div>
               );

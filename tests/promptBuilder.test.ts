@@ -63,6 +63,10 @@ test('composeModularPrompt renders cleanly with zero remaining placeholders acro
     assert.match(pastPaperPrompt, /"hint": null/);
     assert.match(pastPaperPrompt, /"optionExplanations": null/);
     assert.match(pastPaperPrompt, /chapterNotes/);
+    assert.match(pastPaperPrompt, /"format": "elo-drill\/deckpack"/);
+    assert.match(pastPaperPrompt, /"shareable": false/);
+    assert.match(pastPaperPrompt, /"license": null/);
+    assert.match(pastPaperPrompt, /"origin": "past-paper"/);
     assert.ok(!pastPaperPrompt.includes('estimatedTimeSec'));
   }
 });
