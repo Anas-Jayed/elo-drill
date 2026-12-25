@@ -272,7 +272,7 @@ export function buildAbilityCardSvg(params: AbilityShareCardParams): string {
     <text x="64" y="172" fill="#7DD3FC" font-size="14" font-weight="700" letter-spacing="1.4">${headingLabel}</text>
 
     <text x="64" y="302" fill="${accent}" font-size="124" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${gradeDisplay}</text>
-    <text x="${insufficient ? 170 : 390}" y="302" fill="#64748B" font-size="44" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">/ 20</text>
+    <text x="${insufficient ? 170 : gradeDisplay.length <= 3 ? 315 : 390}" y="302" fill="#64748B" font-size="44" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">/ 20</text>
 
     <text x="64" y="352" fill="#CBD5E1" font-size="20" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${rangeDisplay}</text>
 

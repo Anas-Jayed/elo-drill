@@ -1,0 +1,4 @@
+Your last JSON failed to import into ELO Drill with this error:
+${errorSummary}
+
+Return the same batch, corrected, as one ```json code block only (nothing before or after).

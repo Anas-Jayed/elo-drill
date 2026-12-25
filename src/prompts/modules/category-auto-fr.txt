@@ -1,0 +1,1 @@
+- category : un nom de matière court et général déduit du cours (40 caractères max. ; un intitulé de cours, pas un titre de chapitre). Garde-le identique dans les lots suivants.

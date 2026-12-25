@@ -600,8 +600,9 @@ export default function App() {
       setProgress(syncedProgress);
 
       if (!currentQuestion && merged.length > 0) {
+        const activeMerged = filterUnflaggedPool(merged, flaggedStore).activePool;
         const nextQ = selectNextQuestion(
-          merged,
+          activeMerged,
           syncedProgress,
           null,
           syncedProgress.difficultyMode
@@ -622,7 +623,7 @@ export default function App() {
           saveResult.ok && progressRes.ok ? undefined : (saveResult.error ?? progressRes.error),
       };
     },
-    [activeDeckId, chapterNotes, currentQuestion, pool, progress, sources, upsertSavedDeck]
+    [activeDeckId, chapterNotes, currentQuestion, flaggedStore, pool, progress, sources, upsertSavedDeck]
   );
 
   const handleLoadDeck = useCallback(
@@ -676,8 +677,9 @@ export default function App() {
       setFocusTopic(null);
       setSession(createFreeSession());
 
+      const activeIncoming = filterUnflaggedPool(incoming, flaggedStore).activePool;
       const nextQ = selectNextQuestion(
-        incoming,
+        activeIncoming,
         nextProgress,
         null,
         nextProgress.difficultyMode
@@ -697,7 +699,7 @@ export default function App() {
             : (saveResult.error ?? progressRes.error),
       };
     },
-    [activeDeckId, pool.length, progress, upsertSavedDeck]
+    [activeDeckId, flaggedStore, pool.length, progress, upsertSavedDeck]
   );
 
   // Support deep links like ?pool=unistra-l2-c-systemes-fr to launch a community pool directly
@@ -772,7 +774,7 @@ export default function App() {
 
     if (pool.length > 0) {
       const nextQ = selectNextQuestion(
-        pool,
+        selectablePool,
         freshProgress,
         null,
         freshProgress.difficultyMode
@@ -782,7 +784,7 @@ export default function App() {
       setSubmitted(false);
       setFeedback(null);
     }
-  }, [activeDeckId, pool, topics, mistakeStore]);
+  }, [activeDeckId, pool, selectablePool, topics, mistakeStore]);
 
   // "Clear notebook" empties EVERYTHING (all decks). Saving an empty store
   // (not removing the key) prevents the startup reseed from rebuilding it.
@@ -963,7 +965,7 @@ export default function App() {
       setView('quiz');
       window.scrollTo({ top: 0, behavior: 'instant' });
     },
-    [focusTopic, pool, progress]
+    [focusTopic, pool, progress, selectablePool]
   );
 
   // Fixed multi-select telemetry: clicking a 2nd/3rd required checkbox is NOT hesitation;

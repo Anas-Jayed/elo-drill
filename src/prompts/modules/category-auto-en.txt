@@ -1,0 +1,1 @@
+- category: a short, broad subject name inferred from the notes (≤ 40 chars; a course name, not a chapter title). Keep it identical in later batches.

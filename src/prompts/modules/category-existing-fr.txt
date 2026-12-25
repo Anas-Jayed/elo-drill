@@ -1,0 +1,1 @@
+- category : si le cours relève de l’une de ces matières enregistrées, recopie son nom à l’identique : ${catList}. Sinon, indique un nom de matière court et général (40 caractères max. ; un intitulé de cours, pas un titre de chapitre).

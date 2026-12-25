@@ -67,6 +67,12 @@ import modNoChapterNotesEnRaw from '../prompts/modules/no-chapter-notes-en.txt?r
 import modNoChapterNotesFrRaw from '../prompts/modules/no-chapter-notes-fr.txt?raw';
 import modPastPaperEnRaw from '../prompts/modules/past-paper-en.txt?raw';
 import modPastPaperFrRaw from '../prompts/modules/past-paper-fr.txt?raw';
+import modFixPromptEnRaw from '../prompts/modules/fix-prompt-en.txt?raw';
+import modFixPromptFrRaw from '../prompts/modules/fix-prompt-fr.txt?raw';
+import modCategoryExistingEnRaw from '../prompts/modules/category-existing-en.txt?raw';
+import modCategoryExistingFrRaw from '../prompts/modules/category-existing-fr.txt?raw';
+import modCategoryAutoEnRaw from '../prompts/modules/category-auto-en.txt?raw';
+import modCategoryAutoFrRaw from '../prompts/modules/category-auto-fr.txt?raw';
 import {
   BATCH_COUNT_DEFAULT,
   BATCH_COUNT_MAX,
@@ -196,10 +202,10 @@ function normalizePromptText(raw: string): string {
 }
 
 function buildFixPrompt(lang: Lang, errorSummary: string): string {
-  if (lang === 'fr') {
-    return `Ton dernier JSON n’a pas pu être importé dans ELO Drill avec cette erreur :\n${errorSummary}\n\nRenvoie le même lot corrigé dans un seul bloc de code \`\`\`json uniquement (aucun texte avant ni après).`;
-  }
-  return `Your last JSON failed to import into ELO Drill with this error:\n${errorSummary}\n\nReturn the same batch, corrected, as one \`\`\`json code block only (nothing before or after).`;
+  const template = normalizePromptText(
+    lang === 'fr' ? modFixPromptFrRaw : modFixPromptEnRaw
+  );
+  return substitutePlaceholders(template, { errorSummary });
 }
 
 /**
@@ -217,14 +223,16 @@ function buildAuthoringPrompt(
 ): string {
   const catList = categories.map((name) => JSON.stringify(name)).join(', ');
 
-  const categoryLine =
+  const categoryTemplate = normalizePromptText(
     lang === 'fr'
       ? categories.length > 0
-        ? `- category : si le cours relève de l’une de ces matières enregistrées, recopie son nom à l’identique : ${catList}. Sinon, indique un nom de matière court et général (40 caractères max. ; un intitulé de cours, pas un titre de chapitre).`
-        : '- category : un nom de matière court et général déduit du cours (40 caractères max. ; un intitulé de cours, pas un titre de chapitre). Garde-le identique dans les lots suivants.'
+        ? modCategoryExistingFrRaw
+        : modCategoryAutoFrRaw
       : categories.length > 0
-        ? `- category: if the notes belong to one of these saved subjects, copy its name exactly: ${catList}. Otherwise write a short, broad subject name (≤ 40 chars; a course name, not a chapter title).`
-        : '- category: a short, broad subject name inferred from the notes (≤ 40 chars; a course name, not a chapter title). Keep it identical in later batches.';
+        ? modCategoryExistingEnRaw
+        : modCategoryAutoEnRaw
+  );
+  const categoryLine = substitutePlaceholders(categoryTemplate, { catList });
 
   // Idea #10: compose base ?raw template + selected ?raw module fragments
   // and substitute placeholders in a single pass.

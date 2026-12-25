@@ -1,0 +1,1 @@
+- category: if the notes belong to one of these saved subjects, copy its name exactly: ${catList}. Otherwise write a short, broad subject name (≤ 40 chars; a course name, not a chapter title).

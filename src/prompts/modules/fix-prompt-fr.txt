@@ -1,0 +1,4 @@
+Ton dernier JSON n’a pas pu être importé dans ELO Drill avec cette erreur :
+${errorSummary}
+
+Renvoie le même lot corrigé dans un seul bloc de code ```json uniquement (aucun texte avant ni après).
