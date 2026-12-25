@@ -19,12 +19,14 @@ import { TopEloBar } from './components/TopEloBar';
 import {
   applyAnswerToProgress,
   applySkipToProgress,
+  computeChapterOverviews,
   createInitialProgress,
   extractTopics,
   selectBoundedSessionQuestion,
   selectNextQuestion,
   syncProgressWithPool,
 } from './engine/eloEngine';
+import { computeExamReadinessPrediction } from './engine/psychometrics';
 import {
   mergeQuestionPools,
   parseQuestionsJson,
@@ -1331,6 +1333,17 @@ export default function App() {
             <SessionDebriefCard
               summary={session.completedSummary}
               lang={lang}
+              abilityCardData={{
+                poolTitle: activePoolTitle,
+                examNow: computeExamReadinessPrediction(pool, progress, 0),
+                examIn7d: computeExamReadinessPrediction(pool, progress, 7),
+                chapters: computeChapterOverviews(pool, progress),
+                totalAnswered: progress.totalAnswered,
+                shareUrl:
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}${window.location.pathname}`
+                    : undefined,
+              }}
               onDrillMissedTopic={handleDrillTopic}
               onRetrySession={() => handleStartSessionMode(session.completedSummary!.mode)}
               onBackAdaptive={() => handleStartSessionMode('free')}

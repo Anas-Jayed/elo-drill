@@ -376,6 +376,10 @@ export const UI_TEXT = {
     exportCheatSheetBtn: 'Cheat Sheet',
     ankiExportedNotice: (n: number, weakOnly: boolean) =>
       weakOnly ? `Exported ${n} weak cards` : `Exported ${n} cards`,
+    shareSummaryBtn: 'Copy /20 summary',
+    shareSummaryCopied: 'Summary copied',
+    downloadAbilityCardBtn: 'Download /20 card',
+    abilityCardSaved: 'Card saved',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -727,5 +731,9 @@ export const UI_TEXT = {
     exportCheatSheetBtn: 'Fiche PDF',
     ankiExportedNotice: (n: number, weakOnly: boolean) =>
       weakOnly ? `${n} cartes fragiles exportées` : `${n} cartes exportées`,
+    shareSummaryBtn: 'Copier le bilan /20',
+    shareSummaryCopied: 'Bilan copié',
+    downloadAbilityCardBtn: 'Carte /20 (PNG)',
+    abilityCardSaved: 'Carte téléchargée',
   },
 } as const;

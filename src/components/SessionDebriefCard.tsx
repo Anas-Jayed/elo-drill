@@ -1,7 +1,22 @@
-import { Award, CheckCircle2, Play, RotateCcw, Target, TrendingUp } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Award,
+  Check,
+  CheckCircle2,
+  ImageDown,
+  Play,
+  RotateCcw,
+  Target,
+  TrendingUp,
+} from 'lucide-react';
 import { motion } from 'motion/react';
 import type { StudySessionMode } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import {
+  buildAbilityCardSvg,
+  downloadAbilityCardImage,
+  type AbilityShareCardParams,
+} from '../utils/shareCard';
 
 export interface SessionDebriefSummary {
   mode: Exclude<StudySessionMode, 'free'>;
@@ -20,6 +35,7 @@ export interface SessionDebriefSummary {
 interface SessionDebriefCardProps {
   summary: SessionDebriefSummary;
   lang: Lang;
+  abilityCardData?: Omit<AbilityShareCardParams, 'lang'>;
   onDrillMissedTopic: (topic: string) => void;
   onRetrySession: () => void;
   onBackAdaptive: () => void;
@@ -28,11 +44,28 @@ interface SessionDebriefCardProps {
 export function SessionDebriefCard({
   summary,
   lang,
+  abilityCardData,
   onDrillMissedTopic,
   onRetrySession,
   onBackAdaptive,
 }: SessionDebriefCardProps) {
   const t = UI_TEXT[lang];
+  const [cardSaved, setCardSaved] = useState(false);
+
+  const handleDownloadCard = async () => {
+    if (!abilityCardData) return;
+    try {
+      const svg = buildAbilityCardSvg({ ...abilityCardData, lang });
+      await downloadAbilityCardImage(
+        svg,
+        `elo-drill-ability-${new Date().toISOString().slice(0, 10)}`
+      );
+      setCardSaved(true);
+      setTimeout(() => setCardSaved(false), 2000);
+    } catch {
+      // Download unavailable
+    }
+  };
   const accuracyPct = summary.total > 0 ? Math.round((summary.correct / summary.total) * 100) : 0;
   const focusPct =
     summary.total > 0
@@ -186,6 +219,24 @@ export function SessionDebriefCard({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
+          {abilityCardData && (
+            <button
+              type="button"
+              onClick={() => void handleDownloadCard()}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                cardSaved
+                  ? 'border-[#10B981]/50 bg-[#0B2620] text-[#34D399]'
+                  : 'border-[#38BDF8]/40 bg-[#0E1E30] text-[#7DD3FC] hover:bg-[#132942]'
+              }`}
+            >
+              {cardSaved ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <ImageDown className="h-3.5 w-3.5" />
+              )}
+              <span>{cardSaved ? t.abilityCardSaved : t.downloadAbilityCardBtn}</span>
+            </button>
+          )}
           {topMissedTopic && (
             <button
               type="button"

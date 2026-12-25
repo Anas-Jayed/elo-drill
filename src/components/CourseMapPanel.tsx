@@ -6,7 +6,9 @@ import {
   ChevronDown,
   Download,
   FileText,
+  ImageDown,
   Play,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -23,6 +25,11 @@ import {
   buildPrintableCheatSheetHtml,
   selectWeakQuestionsForExport,
 } from '../utils/studyExports';
+import {
+  buildAbilityCardSvg,
+  buildAbilityShareText,
+  downloadAbilityCardImage,
+} from '../utils/shareCard';
 import { tierLabel } from '../utils/tierLabel';
 
 interface CourseMapPanelProps {
@@ -88,6 +95,49 @@ export function CourseMapPanel({
   );
   const [openRecapTopic, setOpenRecapTopic] = useState<string | null>(null);
   const [ankiNotice, setAnkiNotice] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [cardSaved, setCardSaved] = useState(false);
+
+  const shareCardParams = useMemo(
+    () => ({
+      poolTitle: poolTitle || 'ELO Drill',
+      examNow,
+      examIn7d,
+      chapters,
+      totalAnswered: progress.totalAnswered,
+      lang,
+      shareUrl:
+        typeof window !== 'undefined'
+          ? `${window.location.origin}${window.location.pathname}`
+          : undefined,
+    }),
+    [poolTitle, examNow, examIn7d, chapters, progress.totalAnswered, lang]
+  );
+
+  const handleCopyAbilitySummary = async () => {
+    try {
+      const text = buildAbilityShareText(shareCardParams);
+      await navigator.clipboard.writeText(text);
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleDownloadAbilityCard = async () => {
+    try {
+      const svg = buildAbilityCardSvg(shareCardParams);
+      await downloadAbilityCardImage(
+        svg,
+        `elo-drill-ability-${new Date().toISOString().slice(0, 10)}`
+      );
+      setCardSaved(true);
+      setTimeout(() => setCardSaved(false), 2000);
+    } catch {
+      // Download unavailable
+    }
+  };
 
   const handleExportAnki = () => {
     if (pool.length === 0) return;
@@ -248,17 +298,53 @@ export function CourseMapPanel({
               </div>
             )}
           </div>
-          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[#64748B] tabular-nums">
-            <span>{t.examCoverageLabel(examNow.seenConcepts, examNow.totalConcepts)}</span>
-            <span>
-              {t.examEvidenceLabel}: {t.examEvidenceQuality[examNow.evidenceQuality]}
-            </span>
-            {examNow.isShortened && examNow.examLength > 0 && (
-              <span className="text-[#FBBF24]">{t.examShortForm(examNow.examLength)}</span>
-            )}
-            {examIn7d.insufficientRetentionData && (
-              <span className="text-[#FBBF24]">{t.examRetentionUnavailable}</span>
-            )}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#1E293B]/70 pt-2">
+            <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-[#64748B] tabular-nums">
+              <span>{t.examCoverageLabel(examNow.seenConcepts, examNow.totalConcepts)}</span>
+              <span>
+                {t.examEvidenceLabel}: {t.examEvidenceQuality[examNow.evidenceQuality]}
+              </span>
+              {examNow.isShortened && examNow.examLength > 0 && (
+                <span className="text-[#FBBF24]">{t.examShortForm(examNow.examLength)}</span>
+              )}
+              {examIn7d.insufficientRetentionData && (
+                <span className="text-[#FBBF24]">{t.examRetentionUnavailable}</span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyAbilitySummary()}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  copiedSummary
+                    ? 'border-[#10B981]/50 bg-[#0B2620] text-[#34D399]'
+                    : 'border-[#243247] bg-[#0B1220] text-[#94A3B8] hover:border-[#38BDF8]/50 hover:text-[#E2E8F0]'
+                }`}
+              >
+                {copiedSummary ? (
+                  <Check className="h-3 w-3" />
+                ) : (
+                  <Share2 className="h-3 w-3" />
+                )}
+                <span>{copiedSummary ? t.shareSummaryCopied : t.shareSummaryBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownloadAbilityCard()}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  cardSaved
+                    ? 'border-[#10B981]/50 bg-[#0B2620] text-[#34D399]'
+                    : 'border-[#38BDF8]/40 bg-[#0E1E30] text-[#7DD3FC] hover:bg-[#132942]'
+                }`}
+              >
+                {cardSaved ? (
+                  <Check className="h-3 w-3" />
+                ) : (
+                  <ImageDown className="h-3 w-3" />
+                )}
+                <span>{cardSaved ? t.abilityCardSaved : t.downloadAbilityCardBtn}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
