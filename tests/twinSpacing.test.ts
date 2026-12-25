@@ -406,36 +406,55 @@ test('idea #13d: feedback timestamps never change the frozen legacy selection', 
   const pool = [qA, qB, qC];
   const progress = createInitialProgress(extractTopics(pool));
 
+  // selectNextQuestionLegacy breaks top-K ties with Math.random(); pin the RNG
+  // identically for each paired call across multiple draws so the invariant is
+  // deterministic and non-flaky.
+  const withPinnedRng = <T,>(seedVal: number, fn: () => T): T => {
+    const orig = Math.random;
+    Math.random = () => seedVal;
+    try {
+      return fn();
+    } finally {
+      Math.random = orig;
+    }
+  };
+
   // Fresh state: identical picks with and without feedback timestamps present.
   const withTs: UserProgress = {
     ...progress,
     feedbackExposureAtMs: { 'c-inv': Date.now() - 60_000, 'c-other': Date.now() - 60_000 },
   };
-  const plain = selectNextQuestionLegacy(pool, progress, null);
-  const stamped = selectNextQuestionLegacy(pool, withTs, null);
-  assert.ok(plain && stamped);
-  assert.equal(
-    stamped.source.id,
-    plain.source.id,
-    'selection ignores feedback timestamps (fresh state)'
-  );
-  assert.equal(stamped.deliveryMode, plain.deliveryMode);
+  for (const r of [0.0, 0.35, 0.7, 0.99]) {
+    const plain = withPinnedRng(r, () => selectNextQuestionLegacy(pool, progress, null));
+    const stamped = withPinnedRng(r, () => selectNextQuestionLegacy(pool, withTs, null));
+    assert.ok(plain && stamped);
+    assert.equal(
+      stamped.source.id,
+      plain.source.id,
+      `selection ignores feedback timestamps (fresh state, r=${r})`
+    );
+    assert.equal(stamped.deliveryMode, plain.deliveryMode);
+  }
 
   // Post-apply state (real timestamps recorded by the arm itself): stripping
   // them must not change the pick either. (selectNextQuestionLegacy reads no
   // feedback fields — verified by reading :698-780 — these pins enforce it.)
-  const r1 = shuffleQuestionForRender(qA, 'adaptive', null);
-  const after = applyAnswerToProgressLegacy(progress, r1, [wrongIndexOf(r1)]);
-  const stripped: UserProgress = { ...after.nextProgress, feedbackExposureAtMs: {} };
-  const keep = selectNextQuestionLegacy(pool, after.nextProgress, null);
-  const strip = selectNextQuestionLegacy(pool, stripped, null);
-  assert.ok(keep && strip);
-  assert.equal(
-    strip.source.id,
-    keep.source.id,
-    'selection ignores feedback timestamps (post-apply state)'
+  const r1 = withPinnedRng(0.25, () => shuffleQuestionForRender(qA, 'adaptive', null));
+  const after = withPinnedRng(0.25, () =>
+    applyAnswerToProgressLegacy(progress, r1, [wrongIndexOf(r1)])
   );
-  assert.equal(strip.deliveryMode, keep.deliveryMode);
+  const stripped: UserProgress = { ...after.nextProgress, feedbackExposureAtMs: {} };
+  for (const r of [0.0, 0.35, 0.7, 0.99]) {
+    const keep = withPinnedRng(r, () => selectNextQuestionLegacy(pool, after.nextProgress, null));
+    const strip = withPinnedRng(r, () => selectNextQuestionLegacy(pool, stripped, null));
+    assert.ok(keep && strip);
+    assert.equal(
+      strip.source.id,
+      keep.source.id,
+      `selection ignores feedback timestamps (post-apply state, r=${r})`
+    );
+    assert.equal(strip.deliveryMode, keep.deliveryMode);
+  }
 });
 
 // ---------------------------------------------------------------------------
