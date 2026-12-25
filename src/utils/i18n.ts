@@ -413,6 +413,11 @@ export const UI_TEXT = {
       `~${inTok} in · ~${outTok} out tok (approx.)`,
     promptTokenEstimateHint:
       'Rough approximation (~chars/4 for prompt + estimated JSON output size).',
+    jsonFormatHeading: 'Expected JSON format',
+    showFormatBtn: 'Show format',
+    hideFormatBtn: 'Hide format',
+    showPromptBtn: 'Show prompt',
+    hidePromptBtn: 'Hide prompt',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -802,5 +807,10 @@ export const UI_TEXT = {
       `~${inTok} ent · ~${outTok} sor tok (approx.)`,
     promptTokenEstimateHint:
       'Estimation approximative (~caractères/4 pour le prompt + taille JSON de sortie).',
+    jsonFormatHeading: 'Format JSON attendu',
+    showFormatBtn: 'Voir le format',
+    hideFormatBtn: 'Masquer le format',
+    showPromptBtn: 'Voir l’invite',
+    hidePromptBtn: 'Masquer l’invite',
   },
 } as const;

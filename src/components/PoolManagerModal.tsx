@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
   Code2,
   Copy,
@@ -1604,32 +1606,43 @@ export function PoolManagerModal({
 
         {/* Collapsible JSON Schema Reference */}
         <div className="rounded-lg border border-[#1B2434] bg-[#090D15]">
-          <div className="flex items-center justify-between px-3.5 py-2">
-            <button
-              type="button"
-              onClick={() => setShowSchema((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#E2E8F0]"
-            >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1]">
               <Code2 className="h-3.5 w-3.5 text-[#38BDF8]" />
-              <span>{showSchema ? t.hideSchema : t.viewSchema}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopySchema()}
-              className="inline-flex items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
-            >
-              {copiedSchema ? (
-                <>
-                  <Check className="h-3 w-3 text-[#34D399]" />
-                  <span className="text-[#34D399]">{t.copied}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  <span>{t.copyExample}</span>
-                </>
-              )}
-            </button>
+              <span>{t.jsonFormatHeading}</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowSchema((v) => !v)}
+                aria-expanded={showSchema}
+                className="inline-flex items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+              >
+                {showSchema ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+                <span>{showSchema ? t.hideFormatBtn : t.showFormatBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopySchema()}
+                className="inline-flex items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+              >
+                {copiedSchema ? (
+                  <>
+                    <Check className="h-3 w-3 text-[#34D399]" />
+                    <span className="text-[#34D399]">{t.copied}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>{t.copyExample}</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
           {showSchema && (
             <pre className="overflow-x-auto border-t border-[#1B2434] p-3.5 font-mono text-[11.5px] leading-5 text-[#CBD5E1]">
@@ -1638,26 +1651,27 @@ export function PoolManagerModal({
           )}
         </div>
 
-        {/* Copyable AI Authoring Prompt (hints + per-option trap notes, zero API) */}
+        {/* Copyable AI Authoring Prompt (options always visible; raw prompt collapsed by default) */}
         <div className="rounded-lg border border-[#1B2434] bg-[#090D15]">
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2">
-            <button
-              type="button"
-              onClick={() => setShowPrompt((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#E2E8F0]"
-            >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1]">
               <Sparkles className="h-3.5 w-3.5 text-[#7DD3FC]" />
               <span>{t.aiPromptHeading}</span>
-            </button>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {/* Idea #6: current batch count stays visible even when the
-                  prompt section is collapsed (the follow-up copy lives here). */}
-              <span
-                className="shrink-0 font-mono text-[10px] text-[#64748B]"
-                title={t.batchCountSummary(batchCount, batchValues)}
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowPrompt((v) => !v)}
+                aria-expanded={showPrompt}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
               >
-                {batchCount}q
-              </span>
+                {showPrompt ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+                <span>{showPrompt ? t.hidePromptBtn : t.showPromptBtn}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => void handleCopyFollowUp()}
@@ -1678,7 +1692,7 @@ export function PoolManagerModal({
               <button
                 type="button"
                 onClick={() => void handleCopyPrompt()}
-                className="inline-flex shrink-0 items-center gap-1 rounded border border-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-[#38BDF8]/40 bg-[#0E1E30] px-2.5 py-0.5 text-[11px] font-medium text-[#7DD3FC] transition-colors hover:border-[#38BDF8]/70 hover:bg-[#132942] hover:text-[#E0F2FE]"
               >
                 {copiedPrompt ? (
                   <>
@@ -1694,141 +1708,146 @@ export function PoolManagerModal({
               </button>
             </div>
           </div>
-          {showPrompt && (
-            <div className="border-t border-[#1B2434] p-3.5">
-              {/* Idea #6: slider + numeric input (Anas #3). Odd values round
-                  up; the numeric input normalizes on blur/Enter only. */}
-              <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <label className="flex items-center gap-2 text-[11px] font-medium text-[#94A3B8]">
-                  <span>{t.batchCountLabel}</span>
-                  <input
-                    type="range"
-                    min={BATCH_COUNT_MIN}
-                    max={BATCH_COUNT_MAX}
-                    step={BATCH_COUNT_STEP}
-                    value={batchCount}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      setBatchCount(v);
-                      setBatchCountInput(String(v));
-                    }}
-                    className="h-1.5 w-32 cursor-pointer rounded-full accent-[#38BDF8]"
-                    aria-label={t.batchCountLabel}
-                  />
-                  <input
-                    type="number"
-                    min={BATCH_COUNT_MIN}
-                    max={BATCH_COUNT_MAX}
-                    value={batchCountInput}
-                    onChange={(e) => setBatchCountInput(e.target.value)}
-                    onBlur={commitBatchCountInput}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') commitBatchCountInput();
-                    }}
-                    className="w-14 rounded border border-[#1E293B] bg-[#070B12] px-1.5 py-0.5 text-center font-mono text-[11px] text-[#E2E8F0] focus:border-[#38BDF8]/60 focus:outline-none"
-                    aria-label={t.batchCountLabel}
-                  />
-                </label>
-                <span className="text-[11px] text-[#64748B]">
-                  {t.batchCountSummary(batchCount, batchValues)}
-                </span>
-              </div>
-              {batchCount > BATCH_TRUNCATION_HINT_ABOVE && (
-                <p className="mb-2 text-[11px] text-[#FBBF24]">
-                  {t.batchCountTruncationHint}
-                </p>
-              )}
-              {/* Idea #10: Modular prompt toggles + approximate token estimate */}
-              <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    {
-                      key: 'pastPaperMode',
-                      label: t.promptOptPastPaper,
-                      checked: promptOptions.pastPaperMode,
-                      disabled: false,
-                    },
-                    {
-                      key: 'includeTwins',
-                      label: t.promptOptTwins,
-                      checked: !promptOptions.pastPaperMode && promptOptions.includeTwins,
-                      disabled: promptOptions.pastPaperMode,
-                    },
-                    {
-                      key: 'includeEstimatedTime',
-                      label: t.promptOptEstTime,
-                      checked: promptOptions.includeEstimatedTime,
-                      disabled: false,
-                    },
-                    {
-                      key: 'includeGlossary',
-                      label: t.promptOptGlossary,
-                      checked: promptOptions.includeGlossary,
-                      disabled: false,
-                    },
-                    {
-                      key: 'includeHints',
-                      label: t.promptOptHints,
-                      checked: promptOptions.includeHints,
-                      disabled: false,
-                    },
-                    {
-                      key: 'includeOptionExplanations',
-                      label: t.promptOptOptionExpl,
-                      checked: promptOptions.includeOptionExplanations,
-                      disabled: false,
-                    },
-                    {
-                      key: 'includeChapterNotes',
-                      label: t.promptOptChapterNotes,
-                      checked: promptOptions.includeChapterNotes,
-                      disabled: false,
-                    },
-                  ] as const
-                ).map((opt) => (
-                  <label
-                    key={opt.key}
-                    className={`inline-flex select-none items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors ${
-                      opt.disabled
-                        ? 'cursor-not-allowed border-[#1B2434] bg-[#090D15] text-[#475569]'
-                        : opt.checked
-                          ? 'cursor-pointer border-[#38BDF8]/40 bg-[#0D2136] text-[#BAE6FD]'
-                          : 'cursor-pointer border-[#1E293B] bg-[#0B101A] text-[#94A3B8] hover:border-[#334155]'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={opt.checked}
-                      disabled={opt.disabled}
-                      onChange={(e) =>
-                        setPromptOptions((prev) => ({
-                          ...prev,
-                          [opt.key]: e.target.checked,
-                        }))
-                      }
-                      className="h-3 w-3 rounded accent-[#38BDF8]"
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                ))}
-                <span
-                  className="ml-auto font-mono text-[10px] text-[#64748B]"
-                  title={t.promptTokenEstimateHint}
-                >
-                  {t.promptTokenEstimate(
-                    promptTokenEstimate.inputTokens,
-                    promptTokenEstimate.outputTokens
-                  )}
-                </span>
-              </div>
-              <p className="mb-2.5 text-[11px] leading-relaxed text-[#94A3B8]">
-                {t.aiPromptDesc}
-              </p>
-              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-[#1B2434] bg-[#070B12] p-3 font-mono text-[11px] leading-5 text-[#CBD5E1]">
-                {authoringPrompt}
-              </pre>
+
+          {/* Prompt customization controls — always visible by default */}
+          <div className="border-t border-[#1B2434] px-3.5 py-3">
+            {/* Idea #6: slider + numeric input (Anas #3). Odd values round
+                up; the numeric input normalizes on blur/Enter only. */}
+            <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <label className="flex items-center gap-2 text-[11px] font-medium text-[#94A3B8]">
+                <span>{t.batchCountLabel}</span>
+                <input
+                  type="range"
+                  min={BATCH_COUNT_MIN}
+                  max={BATCH_COUNT_MAX}
+                  step={BATCH_COUNT_STEP}
+                  value={batchCount}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setBatchCount(v);
+                    setBatchCountInput(String(v));
+                  }}
+                  className="h-1.5 w-32 cursor-pointer rounded-full accent-[#38BDF8]"
+                  aria-label={t.batchCountLabel}
+                />
+                <input
+                  type="number"
+                  min={BATCH_COUNT_MIN}
+                  max={BATCH_COUNT_MAX}
+                  value={batchCountInput}
+                  onChange={(e) => setBatchCountInput(e.target.value)}
+                  onBlur={commitBatchCountInput}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitBatchCountInput();
+                  }}
+                  className="w-14 rounded border border-[#1E293B] bg-[#070B12] px-1.5 py-0.5 text-center font-mono text-[11px] text-[#E2E8F0] focus:border-[#38BDF8]/60 focus:outline-none"
+                  aria-label={t.batchCountLabel}
+                />
+              </label>
+              <span className="text-[11px] text-[#64748B]">
+                {t.batchCountSummary(batchCount, batchValues)}
+              </span>
             </div>
-          )}
+            {batchCount > BATCH_TRUNCATION_HINT_ABOVE && (
+              <p className="mb-2 text-[11px] text-[#FBBF24]">
+                {t.batchCountTruncationHint}
+              </p>
+            )}
+            {/* Idea #10: Modular prompt toggles + approximate token estimate */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {
+                    key: 'pastPaperMode',
+                    label: t.promptOptPastPaper,
+                    checked: promptOptions.pastPaperMode,
+                    disabled: false,
+                  },
+                  {
+                    key: 'includeTwins',
+                    label: t.promptOptTwins,
+                    checked: !promptOptions.pastPaperMode && promptOptions.includeTwins,
+                    disabled: promptOptions.pastPaperMode,
+                  },
+                  {
+                    key: 'includeEstimatedTime',
+                    label: t.promptOptEstTime,
+                    checked: promptOptions.includeEstimatedTime,
+                    disabled: false,
+                  },
+                  {
+                    key: 'includeGlossary',
+                    label: t.promptOptGlossary,
+                    checked: promptOptions.includeGlossary,
+                    disabled: false,
+                  },
+                  {
+                    key: 'includeHints',
+                    label: t.promptOptHints,
+                    checked: promptOptions.includeHints,
+                    disabled: false,
+                  },
+                  {
+                    key: 'includeOptionExplanations',
+                    label: t.promptOptOptionExpl,
+                    checked: promptOptions.includeOptionExplanations,
+                    disabled: false,
+                  },
+                  {
+                    key: 'includeChapterNotes',
+                    label: t.promptOptChapterNotes,
+                    checked: promptOptions.includeChapterNotes,
+                    disabled: false,
+                  },
+                ] as const
+              ).map((opt) => (
+                <label
+                  key={opt.key}
+                  className={`inline-flex select-none items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                    opt.disabled
+                      ? 'cursor-not-allowed border-[#1B2434] bg-[#090D15] text-[#475569]'
+                      : opt.checked
+                        ? 'cursor-pointer border-[#38BDF8]/40 bg-[#0D2136] text-[#BAE6FD]'
+                        : 'cursor-pointer border-[#1E293B] bg-[#0B101A] text-[#94A3B8] hover:border-[#334155]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={opt.checked}
+                    disabled={opt.disabled}
+                    onChange={(e) =>
+                      setPromptOptions((prev) => ({
+                        ...prev,
+                        [opt.key]: e.target.checked,
+                      }))
+                    }
+                    className="h-3 w-3 rounded accent-[#38BDF8]"
+                  />
+                  <span>{opt.label}</span>
+                </label>
+              ))}
+              <span
+                className="ml-auto font-mono text-[10px] text-[#64748B]"
+                title={t.promptTokenEstimateHint}
+              >
+                {t.promptTokenEstimate(
+                  promptTokenEstimate.inputTokens,
+                  promptTokenEstimate.outputTokens
+                )}
+              </span>
+            </div>
+
+            {showPrompt && (
+              <div className="mt-3 border-t border-[#1B2434] pt-2.5">
+                <p className="mb-2 text-[11px] leading-relaxed text-[#94A3B8]">
+                  {t.aiPromptDesc}
+                </p>
+                <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-[#1B2434] bg-[#070B12] p-3 font-mono text-[11px] leading-5 text-[#CBD5E1]">
+                  {authoringPrompt}
+                </pre>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Active Pool Breakdown & Management Controls */}
