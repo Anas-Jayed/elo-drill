@@ -100,6 +100,7 @@ Open `http://localhost:3000` (or jump straight into the French C/Systems pool vi
 npm run lint                                                      # TypeScript check
 npm test                                                          # 75 unit tests (engine, psychometrics, FSRS-6, parser, validator, generator)
 npm run build                                                     # Static build into dist/
+npm run check-dist                                                 # Dist hygiene gate: no stale-term wording, no source maps (also runs in CI)
 npm run benchmark                                                 # Adaptive engine benchmark
 npm run validate-pool -- public/community/index.json --strict     # Validate community index & all listed pools
 npm run validate-pool -- path/to/pool.json --fix                  # Repair broken escapes & format JSON

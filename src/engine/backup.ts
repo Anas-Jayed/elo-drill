@@ -62,6 +62,7 @@ import {
   setRestoreBlocked,
 } from './storage';
 import { syncProgressWithPool } from './adaptiveEngine';
+import { isValidQuestionRecord } from './questionRules';
 import {
   buildSeedStore,
   emptyMistakeStore,
@@ -147,70 +148,14 @@ export interface BuildBackupInput {
 }
 
 /**
- * Canonical PoolQuestion shape check. Mirrors poolParser's
- * validateQuestionItem ERROR rules (exactly 4 non-empty string options,
- * unique integer correctIndices 0–3 with fewer than 4 marked, elo 200–3000,
- * non-empty question text, string codeSnippet/explanation) but requires the
- * canonical field names (no import-time `prompt`/`choices` aliases), so a
- * restored pool always matches what the renderer consumes. The app's own
- * exports always pass: questions only enter state through the import
- * validator, which enforces the same rules.
+ * Canonical PoolQuestion shape check — delegates to the SHARED rules in
+ * `questionRules.ts` (idea #8): the backup validator and the import pool
+ * linter run the identical code, so the linter can never accept a question
+ * that `buildBackup` later drops from exports. See questionRules.ts for the
+ * full rule documentation.
  */
 function isValidBackupQuestion(q: unknown): boolean {
-  if (!isPlainObject(q)) return false;
-  const rec = q as Record<string, unknown>;
-  if (typeof rec.id !== 'string' || rec.id.trim().length === 0) return false;
-  if (typeof rec.question !== 'string' || rec.question.trim().length === 0) return false;
-  if (typeof rec.conceptId !== 'string' || rec.conceptId.trim().length === 0) return false;
-  if (typeof rec.topic !== 'string' || rec.topic.trim().length === 0) return false;
-  if (
-    typeof rec.elo !== 'number' ||
-    !Number.isFinite(rec.elo) ||
-    rec.elo < 200 ||
-    rec.elo > 3000
-  ) {
-    return false;
-  }
-  if (typeof rec.isMultiSelect !== 'boolean') return false;
-  if (!(rec.codeSnippet === null || typeof rec.codeSnippet === 'string')) return false;
-  if (typeof rec.explanation !== 'string') return false;
-  const options = rec.options;
-  if (!Array.isArray(options) || options.length !== 4) return false;
-  if (!options.every((o) => typeof o === 'string' && (o as string).trim().length > 0)) {
-    return false;
-  }
-  const ci = rec.correctIndices;
-  if (!Array.isArray(ci) || ci.length === 0) return false;
-  const unique = new Set<number>();
-  for (const idx of ci) {
-    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx > 3) return false;
-    unique.add(idx);
-  }
-  if (unique.size !== ci.length) return false; // duplicates: the validator dedupes, canonical state is unique
-  if (unique.size >= 4) return false; // never all 4 correct (validator rule)
-  // Canonical consistency (reviewer 2026-12-24 minor): a multi-answer
-  // question MUST be marked isMultiSelect. The parser normalizes this
-  // (isMultiSelect = explicit || >1 correct), so stored questions can never
-  // violate it and the app's own exports are unaffected.
-  if (!rec.isMultiSelect && unique.size > 1) return false;
-  // Optional fields, validated only when present.
-  if (rec.hint !== undefined && rec.hint !== null && typeof rec.hint !== 'string') return false;
-  if (rec.optionExplanations !== undefined && rec.optionExplanations !== null) {
-    if (
-      !Array.isArray(rec.optionExplanations) ||
-      rec.optionExplanations.length !== 4 ||
-      !rec.optionExplanations.every((o) => typeof o === 'string')
-    ) {
-      return false;
-    }
-  }
-  if (
-    rec.estimatedTimeSec !== undefined &&
-    (typeof rec.estimatedTimeSec !== 'number' || !Number.isFinite(rec.estimatedTimeSec))
-  ) {
-    return false;
-  }
-  return true;
+  return isValidQuestionRecord(q);
 }
 
 /**

@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+/**
+ * Post-build dist hygiene gate (run after `npm run build`; also wired into CI).
+ *
+ * Fails when dist/ contains either:
+ *   1. Stale terms — wording that advertises features no longer shipped in the
+ *      production bundle (the experimental neural knowledge-tracing / MLP
+ *      network, drift guard, replay buffer, FSRS-5-era scheduler claims).
+ *      Confirmed literally zero on a fresh build during the 2026-12-24 audit;
+ *      the shipped bundle must stay at zero.
+ *   2. Source maps — production builds must never emit *.map files, nor an
+ *      INLINE source map (`sourceMappingURL=data:` inside a bundled file).
+ *      (Inline-map check added per reviewer follow-up 2026-12-25; the
+ *      stale-term patterns above stay deliberately broad — fresh builds are
+ *      verified to match zero.)
+ *
+ * Usage: node scripts/check-dist.mjs [distDir]   (default: dist)
+ * Exit 0 = clean. Exit 1 = violation(s) found, each printed as file: terms.
+ */
+import { access, readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const distDir = process.argv[2] ?? 'dist';
+
+/**
+ * Case-insensitive stale-term patterns (regex sources), deliberately broad to
+ * catch casing and punctuation variants:
+ *   - pr[ée]-?entr[ae][iî]n\w*  covers "pré-entraîné", "pre-entrainé",
+ *     "pré-entrainé", "preentrainé"… (circumflex-î included)
+ *   - knowledge[ -]?tracing / replay[ -]?buffer / drift[ -]?guard  cover space
+ *     and hyphen variants of the removed subsystems.
+ *   - fsrs[ -]?5  covers "FSRS-5", "FSRS 5", "FSRS5" (but NOT "FSRS-6").
+ * All patterns were verified to have zero matches on the current dist/.
+ */
+const STALE_TERM_PATTERNS = [
+  'neural',
+  'neuron',
+  'neuronal',
+  'mlp',
+  'pretrained',
+  'pr[ée]-?entr[ae][iî]n\\w*',
+  'knowledge[ -]?tracing',
+  'replay[ -]?buffer',
+  'drift[ -]?guard',
+  'fsrs[ -]?5',
+];
+const STALE_REGEXES = STALE_TERM_PATTERNS.map((p) => new RegExp(p, 'i'));
+
+async function* walk(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) yield* walk(full);
+    else if (entry.isFile()) yield full;
+  }
+}
+
+let filesScanned = 0;
+const violations = [];
+
+try {
+  await access(join(distDir, 'index.html'));
+} catch {
+  console.error(
+    `check-dist: '${distDir}/index.html' not found — run 'npm run build' first (or pass the dist dir as argument).`,
+  );
+  process.exit(1);
+}
+
+for await (const file of walk(distDir)) {
+  filesScanned += 1;
+  if (file.endsWith('.map')) {
+    violations.push(`${file}: source map present`);
+    continue;
+  }
+  let text;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch {
+    violations.push(`${file}: unreadable file`);
+    continue;
+  }
+  // Inline source maps (reviewer follow-up 2026-12-25): a `//# sourceMappingURL=data:...`
+  // comment embeds the map in the file itself, bypassing the *.map check above.
+  if (text.includes('sourceMappingURL=data:')) {
+    violations.push(`${file}: inline source map (sourceMappingURL=data:)`);
+  }
+  const matched = [];
+  for (const re of STALE_REGEXES) {
+    const m = text.match(re);
+    if (m) matched.push(m[0]);
+  }
+  if (matched.length > 0) {
+    violations.push(`${file}: stale term(s): ${matched.join(', ')}`);
+  }
+}
+
+if (violations.length > 0) {
+  console.error(
+    `check-dist FAILED — ${violations.length} violation(s) in ${filesScanned} scanned file(s):`,
+  );
+  for (const v of violations) console.error(`  ${v}`);
+  process.exit(1);
+}
+
+console.log(
+  `check-dist PASSED — ${filesScanned} file(s) scanned, 0 stale-term matches, 0 source maps.`,
+);
