@@ -44,6 +44,7 @@ import {
   computeExamBandWeights,
   CONCEPT_EVIDENCE,
   computeExamReadinessPrediction,
+  type ExamReadinessOptions,
   createEapPriorLogPost,
   evaluateItemCurve,
   EXAM_PREDICTION,
@@ -2285,7 +2286,8 @@ function summarizeHistoryCalibration(progress: UserProgress): EngineCalibrationS
 
 export function computeMasteryDiagnostics(
   pool: PoolQuestion[],
-  progress: UserProgress
+  progress: UserProgress,
+  examOptions?: ExamReadinessOptions
 ): MasteryDiagnostics {
   const p = ensureProgressShape(progress);
   const topics = extractTopics(pool);
@@ -2359,7 +2361,7 @@ export function computeMasteryDiagnostics(
 
   // Readiness: blueprint-standardized expected exam correctness from the exact
   // topic-stratified posterior predictive PMF (no ad-hoc Elo rescaling, no predictor accuracy).
-  const examPrediction = computeExamReadinessPrediction(pool, p, 0);
+  const examPrediction = computeExamReadinessPrediction(pool, p, 0, examOptions);
   const calibration = summarizeHistoryCalibration(p);
   const readiness = examPrediction.estimatedScorePct;
   const readinessAvailable = examPrediction.evidenceQuality !== 'insufficient';

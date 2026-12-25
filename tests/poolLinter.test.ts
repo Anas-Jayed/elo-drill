@@ -79,6 +79,36 @@ test('every canonical violation variant is blocked, and a valid record never is'
   assert.equal(validateQuestionRecord(question()), null);
 });
 
+test('B-02: validateQuestionRecord enforces glossary shape (plain Record<string, string> | null | absent)', () => {
+  assert.equal(validateQuestionRecord(question({ glossary: undefined })), null);
+  assert.equal(validateQuestionRecord({ ...question(), glossary: null }), null);
+  assert.equal(
+    validateQuestionRecord(question({ glossary: { AVL: 'Self-balancing binary search tree' } })),
+    null
+  );
+
+  const badGlossaries: unknown[] = [
+    ['AVL'],
+    'not-an-object',
+    42,
+    { '': 'empty key' },
+    { ['k'.repeat(49)]: 'key exceeds max len' },
+    { AVL: 123 },
+    { AVL: '   ' },
+    JSON.parse('{"__proto__":"pollution"}'),
+    { constructor: 'pollution' },
+    Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`T${i}`, `Def ${i}`])),
+  ];
+  for (const g of badGlossaries) {
+    const rec = { ...question(), glossary: g };
+    assert.notEqual(
+      validateQuestionRecord(rec),
+      null,
+      `expected invalid glossary to be rejected: ${JSON.stringify(g)}`
+    );
+  }
+});
+
 test('lintQuestions convenience wrapper matches lintParsedPool blocking', () => {
   const bad = question({ id: 'q-bad', topic: '' as string });
   assert.equal(lintQuestions([bad]).blocking.length, 1);

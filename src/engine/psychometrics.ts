@@ -44,8 +44,9 @@ export const PSYCHOMETRICS = {
   PRIOR_SD: 1.25,
 
   /**
-   * Default item-difficulty uncertainty prior SD (logit units) for uncalibrated
-   * LLM-authored items (`0.50` logit ≈ `100` Elo SD).
+   * Default item-difficulty uncertainty prior SD in theta units (`Elo / 200`)
+   * for uncalibrated LLM-authored items (`0.50` theta = `100` Elo SD ≈ `0.576`
+   * natural logits at `a = ln(10) / 2`).
    * Tempered 3-point Gauss-Hermite quadrature prevents overconfident EAP
    * updates when LLM-assigned `elo` tags underestimate or noisily rank true
    * human difficulty (Brant et al. 2026 arXiv:2602.06631; Wang et al. 2026
@@ -55,15 +56,16 @@ export const PSYCHOMETRICS = {
   LLM_DIFFICULTY_SIGMA_B: 0.5,
 
   /**
-   * Default shared deck-wide practice-to-exam difficulty shift SD (logit units)
-   * for uncalibrated LLM-authored decks (`0.50` logit ≈ `100` Elo SD).
+   * Default shared deck-wide practice-to-exam difficulty shift SD in theta
+   * units (`Elo / 200`) for uncalibrated LLM-authored decks (`0.50` theta =
+   * `100` Elo SD ≈ `0.576` natural logits at `a = ln(10) / 2`).
    * Marginalized via an outermost 3-point Gauss-Hermite quadrature loop in
    * `computeExamReadinessPrediction` so correlated deck-wide bias widens the
    * `/20` prediction interval rather than cancelling across items.
    */
   LLM_DIFFICULTY_SIGMA_SHIFT: 0.5,
 
-  /** Safety upper bound on `sigmaB` / `sigmaShift` (logit units) for 3-point Gauss-Hermite quadrature stability. */
+  /** Safety upper bound on `sigmaB` / `sigmaShift` in theta units (`Elo / 200`) for 3-point Gauss-Hermite quadrature stability. */
   MAX_DIFFICULTY_SIGMA_B: 2.0,
 } as const;
 
@@ -419,7 +421,7 @@ function stableSigmoid(z: number): number {
 
 /**
  * Convert an item-difficulty standard deviation on the Elo scale (e.g. 100 Elo)
- * to latent logit units `sigmaB = eloSd / ELO_SCALE`, clamped to
+ * to latent theta units `sigmaB = eloSd / ELO_SCALE` (`Elo / 200`), clamped to
  * `[0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B]`. Non-finite or non-positive values map to `0`.
  */
 export function eloSdToSigmaB(eloSd: number): number {
@@ -428,11 +430,11 @@ export function eloSdToSigmaB(eloSd: number): number {
 }
 
 /**
- * Resolve the difficulty-uncertainty parameter `sigmaB` (logit units) for an item:
+ * Resolve the difficulty-uncertainty parameter `sigmaB` in theta units (`Elo / 200`):
  * - When a finite `explicitSigmaB` is provided (including `0`), it takes precedence
  *   and is clamped to `[0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B]`.
  * - Otherwise `'llm_uncalibrated'` maps to `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B`
- *   (`0.50` logit ≈ `100` Elo SD).
+ *   (`0.50` theta = `100` Elo SD ≈ `0.576` natural logits).
  * - `'calibrated'` (the canonical pointwise 3PL baseline) maps to `0`.
  */
 export function resolveItemSigmaB(
@@ -1304,9 +1306,10 @@ export interface ExamReadinessOptions {
   /** Optional item difficulty uncertainty sigmaB (overrides `calibration`; default 0 baseline). */
   sigmaB?: number;
   /**
-   * Optional shared deck-wide practice-to-exam difficulty shift SD in logit units
-   * (e.g. `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_SHIFT = 0.5`; default `0` baseline).
-   * Integrated in an outermost 3-point Gauss-Hermite loop across the entire exam PMF.
+   * Optional shared deck-wide practice-to-exam difficulty shift SD in theta units
+   * (`Elo / 200`; e.g. `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_SHIFT = 0.5` = `100` Elo SD;
+   * default `0` baseline). Integrated in an outermost 3-point Gauss-Hermite loop across
+   * the entire exam PMF.
    */
   sigmaShift?: number;
   /** Optional pool calibration provenance (`'llm_uncalibrated'` applies `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B`). */
@@ -1316,6 +1319,19 @@ export interface ExamReadinessOptions {
   /** Optional deterministic tie-break offset for quota apportionment. */
   tieBreakOffset?: number;
 }
+
+/**
+ * Default exam-readiness prediction options for uncalibrated LLM-authored decks
+ * displayed in the live UI: applies per-item difficulty uncertainty (`sigmaB = 0.5`
+ * theta = `100` Elo SD) and shared deck-wide shift (`sigmaShift = 0.5` theta =
+ * `100` Elo SD) so `/20` prediction intervals honestly reflect uncalibrated LLM tags.
+ */
+export const DEFAULT_UNCALIBRATED_EXAM_OPTIONS: Readonly<
+  Pick<ExamReadinessOptions, 'calibration' | 'sigmaShift'>
+> = Object.freeze({
+  calibration: 'llm_uncalibrated',
+  sigmaShift: PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_SHIFT,
+});
 
 export interface ExamReadinessPrediction {
   /** Expected score on the /20 scale: 20 * E[X] / N. */

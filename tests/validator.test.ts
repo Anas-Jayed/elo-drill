@@ -3,8 +3,10 @@ import test from 'node:test';
 import {
   analyzePoolText,
   checkIndexMetadata,
+  formatNormalizedPoolForExport,
   formatReport,
   hasStrictFailure,
+  normalizeQuestionForExport,
 } from '../scripts/validate-pool';
 
 const VALID_POOL = JSON.stringify([
@@ -203,4 +205,154 @@ test('analyzePoolText warns on single-index multi-select, raw Markdown/LaTeX, an
     report.warnings.some((w) => w.includes('chapterNotes bullet(s) start with')),
     `Expected prefixed bullet warning, got: ${report.warnings.join(' | ')}`
   );
+  // B-02: raw markup and single-index multi-select now fail --strict
+  assert.equal(report.rawMarkupCount, 2);
+  assert.equal(report.singleIndexMultiSelectCount, 1);
+  assert.equal(hasStrictFailure(report), true);
+});
+
+test('B-02: normalizeQuestionForExport & formatNormalizedPoolForExport preserve glossary and wrapper', () => {
+  const wrapped = JSON.stringify({
+    category: 'Databases',
+    chapterNotes: {
+      SQL: ['JOIN combines rows from two tables.'],
+    },
+    questions: [
+      {
+        id: 'sql-1a',
+        conceptId: 'sql-join',
+        topic: 'SQL',
+        elo: 1150,
+        isMultiSelect: false,
+        question: 'Which clause filters groups after aggregation?',
+        codeSnippet: null,
+        options: ['WHERE', 'HAVING', 'ORDER BY', 'GROUP BY'],
+        correctIndices: [1],
+        explanation: 'HAVING filters aggregated groups.',
+        estimatedTimeSec: 25,
+        glossary: { HAVING: 'Post-aggregation group filter clause' },
+      },
+    ],
+  });
+
+  const report = analyzePoolText(wrapped, 'wrapped.json');
+  assert.equal(report.isWrappedObject, true);
+  assert.equal(report.category, 'Databases');
+  assert.deepEqual(report.chapterNotes, { SQL: ['JOIN combines rows from two tables.'] });
+  assert.equal(hasStrictFailure(report), false);
+
+  const normalizedQ = normalizeQuestionForExport(report.questions[0]);
+  assert.deepEqual(normalizedQ.glossary, { HAVING: 'Post-aggregation group filter clause' });
+  assert.equal(normalizedQ.estimatedTimeSec, 25);
+
+  const exportedWrapped = JSON.parse(formatNormalizedPoolForExport(report));
+  assert.equal(exportedWrapped.category, 'Databases');
+  assert.deepEqual(exportedWrapped.chapterNotes, { SQL: ['JOIN combines rows from two tables.'] });
+  assert.equal(exportedWrapped.questions.length, 1);
+  assert.deepEqual(exportedWrapped.questions[0].glossary, {
+    HAVING: 'Post-aggregation group filter clause',
+  });
+
+  // Bare array input stays a bare array on --fix export
+  const bareReport = analyzePoolText(VALID_POOL, 'bare.json');
+  assert.equal(bareReport.isWrappedObject, false);
+  const exportedBare = JSON.parse(formatNormalizedPoolForExport(bareReport));
+  assert.equal(Array.isArray(exportedBare), true);
+  assert.equal(exportedBare.length, 2);
+});
+
+test('B-02: raw markup in glossary values and cross-topic conceptId drift fail --strict', () => {
+  const withRawGlossary = JSON.stringify([
+    {
+      id: 'g-1',
+      conceptId: 'c-g',
+      topic: 'OS',
+      elo: 1150,
+      isMultiSelect: false,
+      question: 'What does MMU stand for?',
+      codeSnippet: null,
+      options: ['Memory Management Unit', 'Main Math Unit', 'Master Map Unit', 'Micro Mode Unit'],
+      correctIndices: [0],
+      explanation: 'The MMU translates virtual addresses.',
+      glossary: { MMU: '**Memory** Management Unit ($2^{32}$)' },
+    },
+  ]);
+  const glossReport = analyzePoolText(withRawGlossary, 'gloss.json');
+  assert.equal(glossReport.rawMarkupCount, 1);
+  assert.equal(hasStrictFailure(glossReport), true);
+
+  const withCrossTopic = JSON.stringify([
+    {
+      id: 'ct-1',
+      conceptId: 'shared-concept',
+      topic: 'Topic A',
+      elo: 1100,
+      isMultiSelect: false,
+      question: 'Question one?',
+      codeSnippet: null,
+      options: ['one', 'two', 'three', 'four'],
+      correctIndices: [0],
+      explanation: 'Explanation one.',
+    },
+    {
+      id: 'ct-2',
+      conceptId: 'shared-concept',
+      topic: 'Topic B',
+      elo: 1200,
+      isMultiSelect: false,
+      question: 'Question two?',
+      codeSnippet: null,
+      options: ['one', 'two', 'three', 'four'],
+      correctIndices: [1],
+      explanation: 'Explanation two.',
+    },
+  ]);
+  const ctReport = analyzePoolText(withCrossTopic, 'cross.json');
+  assert.deepEqual(ctReport.crossTopicConcepts, ['shared-concept']);
+  assert.equal(hasStrictFailure(ctReport), true);
+});
+
+test('B-02: deck-level <=35% strictly-longest gate ignores equal-length ties and gates --pipeline', () => {
+  // 10 items: 4 strictly longest (40% > 35%) + 6 equal-length ties (NOT counted)
+  const biasedDeck = JSON.stringify(
+    Array.from({ length: 10 }, (_, i) => ({
+      id: `len-${i}`,
+      conceptId: `c-${Math.floor(i / 2)}`,
+      topic: 'C',
+      elo: 1150,
+      isMultiSelect: false,
+      question: `Question ${i}?`,
+      codeSnippet: null,
+      options: i < 4 ? ['10 20 30 4000', '10 20', '10 30', '10 40'] : ['10 20', '10 30', '10 40', '10 50'],
+      correctIndices: [0],
+      explanation: 'Exact trace.',
+    }))
+  );
+  const biasedReport = analyzePoolText(biasedDeck, 'biased.json');
+  assert.equal(biasedReport.singleSelectCount, 10);
+  assert.equal(biasedReport.strictlyLongestKeyCount, 4);
+  assert.equal(biasedReport.strictlyLongestKeyPct, 40);
+  assert.ok(biasedReport.warnings.some((w) => w.includes('strictly longest')));
+  assert.equal(hasStrictFailure(biasedReport), false);
+  assert.equal(hasStrictFailure(biasedReport, { enforceDeckLengthGate: true }), true);
+
+  // 10 items where ALL 4 options have equal length -> 0% strictly longest -> passes --pipeline
+  const equalDeck = JSON.stringify(
+    Array.from({ length: 10 }, (_, i) => ({
+      id: `eq-${i}`,
+      conceptId: `c-${Math.floor(i / 2)}`,
+      topic: 'C',
+      elo: 1150,
+      isMultiSelect: false,
+      question: `Output ${i}?`,
+      codeSnippet: null,
+      options: ['10 21 30 21', '10 21 30 20', '20 21 30 21', '10 30 40 20'],
+      correctIndices: [0],
+      explanation: 'Exact trace.',
+    }))
+  );
+  const equalReport = analyzePoolText(equalDeck, 'equal.json');
+  assert.equal(equalReport.strictlyLongestKeyCount, 0);
+  assert.equal(equalReport.strictlyLongestKeyPct, 0);
+  assert.equal(hasStrictFailure(equalReport, { enforceDeckLengthGate: true }), false);
 });

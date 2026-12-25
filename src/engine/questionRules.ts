@@ -1,3 +1,7 @@
+import { MAX_GLOSSARY_TERM_LEN, MAX_GLOSSARY_TERMS } from '../utils/glossary';
+
+const FORBIDDEN_GLOSSARY_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Canonical PoolQuestion record rules — single source of truth (idea #8 pool
  * linter, Opus 5.6 GO 2026-12-24/25).
@@ -91,6 +95,28 @@ export function validateQuestionRecord(q: unknown): string | null {
     (typeof rec.estimatedTimeSec !== 'number' || !Number.isFinite(rec.estimatedTimeSec))
   ) {
     return '"estimatedTimeSec" must be a finite number, or absent';
+  }
+  if (rec.glossary !== undefined && rec.glossary !== null) {
+    if (!isPlainObject(rec.glossary)) {
+      return '"glossary" must be a plain object mapping terms to definitions, null, or absent';
+    }
+    const entries = Object.entries(rec.glossary);
+    if (entries.length > MAX_GLOSSARY_TERMS) {
+      return `"glossary" exceeds maximum of ${MAX_GLOSSARY_TERMS} entries`;
+    }
+    for (const [term, definition] of entries) {
+      const cleanTerm = term.trim();
+      if (
+        cleanTerm.length === 0 ||
+        cleanTerm.length > MAX_GLOSSARY_TERM_LEN ||
+        FORBIDDEN_GLOSSARY_KEYS.has(cleanTerm)
+      ) {
+        return '"glossary" contains an invalid or empty term key';
+      }
+      if (typeof definition !== 'string' || definition.trim().length === 0) {
+        return '"glossary" definitions must be non-empty strings';
+      }
+    }
   }
   return null;
 }

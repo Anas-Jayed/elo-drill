@@ -278,7 +278,7 @@
       "topic": "Processus & Fork/Exec",
       "elo": 1050,
       "isMultiSelect": false,
-      "question": "Qu'est-ce qu'un processus **zombie** (`Z`) sous Linux ?",
+      "question": "Qu'est-ce qu'un processus zombie (`Z`) sous Linux ?",
       "codeSnippet": null,
       "options": [
         "Un processus terminé dont l'entrée reste en table tant que le père n'appelle pas `wait`/`waitpid`",
@@ -350,7 +350,7 @@
       "topic": "Processus & Fork/Exec",
       "elo": 1350,
       "isMultiSelect": true,
-      "question": "Lorsqu'un processus appelle `execve(...)` avec succès, quels éléments sont **conservés** par le nouveau programme ?",
+      "question": "Lorsqu'un processus appelle `execve(...)` avec succès, quels éléments sont conservés par le nouveau programme ?",
       "codeSnippet": null,
       "options": [
         "Le PID et le PPID du processus",
@@ -431,7 +431,7 @@
         "La taille du buffer `sizeof(buf)` doit être exactement égale à 4096 octets"
       ],
       "correctIndices": [0],
-      "explanation": "`read()` sur un tube vide ne renvoie `0` (EOF) que lorsque **tous** les descripteurs pointant vers l'extrémité d'écriture (`fd[1]`) sont fermés, y compris celui du père !",
+      "explanation": "`read()` sur un tube vide ne renvoie `0` (EOF) que lorsque tous les descripteurs pointant vers l'extrémité d'écriture (`fd[1]`) sont fermés, y compris celui du père !",
       "hint": "Combien de processus possèdent une copie ouverte de `fd[1]` juste après `fork()` ?",
       "optionExplanations": [
         "Correct : tant que le père garde `fd[1]` ouvert, le noyau pense que quelqu'un peut encore écrire.",
@@ -446,7 +446,7 @@
       "topic": "Descripteurs & Tubes",
       "elo": 1400,
       "isMultiSelect": false,
-      "question": "Que se passe-t-il si un processus tente d'écrire dans `fd[1]` d'un tube dont **toutes** les extrémités de lecture `fd[0]` ont été fermées ?",
+      "question": "Que se passe-t-il si un processus tente d'écrire dans `fd[1]` d'un tube dont toutes les extrémités de lecture `fd[0]` ont été fermées ?",
       "codeSnippet": null,
       "options": [
         "Le processus reçoit `SIGPIPE` (ou `-1` avec `EPIPE` si `SIGPIPE` est ignoré)",
@@ -527,7 +527,7 @@
         "`2`"
       ],
       "correctIndices": [0],
-      "explanation": "POSIX garantit que `open()` attribue toujours le **plus petit entier non négatif disponible**. Comme `1` vient d'être fermé, `open()` renvoie `1`.",
+      "explanation": "POSIX garantit que `open()` attribue toujours le plus petit entier non négatif disponible. Comme `1` vient d'être fermé, `open()` renvoie `1`.",
       "hint": "Quelle règle d'attribution POSIX suit `open()` pour choisir le numéro de descripteur ?",
       "optionExplanations": [
         "Correct : `0` est pris, `1` est libre, donc `open()` choisit `1`.",
@@ -551,7 +551,7 @@
         "`dup2` est deux fois plus lent mais seul `dup2` fonctionne sur les tubes"
       ],
       "correctIndices": [0],
-      "explanation": "`dup2(f, 1)` effectue la fermeture de `1` et la duplication de manière **atomique** côté noyau, évitant qu'un autre thread ne vole le descripteur `1` entre `close` et `dup`.",
+      "explanation": "`dup2(f, 1)` effectue la fermeture de `1` et la duplication de manière atomique côté noyau, évitant qu'un autre thread ne vole le descripteur `1` entre `close` et `dup`.",
       "hint": "Réfléchis à ce qui peut se passer entre deux appels système distincts dans un programme concurrent.",
       "optionExplanations": [
         "Correct : l'atomicité de `dup2` évite la race condition sur le fd `1`.",
@@ -566,7 +566,7 @@
       "topic": "Descripteurs & Tubes",
       "elo": 1350,
       "isMultiSelect": false,
-      "question": "Un processus ouvre un fichier (`open`) **avant** d'appeler `fork()`. Père et fils écrivent ensuite chacun 5 octets via `write(fd, ...)`. Que partage le couple père/fils ?",
+      "question": "Un processus ouvre un fichier (`open`) avant d'appeler `fork()`. Père et fils écrivent ensuite chacun 5 octets via `write(fd, ...)`. Que partage le couple père/fils ?",
       "codeSnippet": null,
       "options": [
         "La même description de fichier ouverte et donc le même curseur (offset) : les écritures se suivent sans s'écraser mutuellement",
@@ -575,7 +575,7 @@
         "Le fils n'a le droit de lire le fichier qu'en lecture seule"
       ],
       "correctIndices": [0],
-      "explanation": "Après `fork()`, les tables de descripteurs du père et du fils pointent vers la **même** description de fichier ouverte dans le noyau : ils partagent le même offset courant et les mêmes drapeaux.",
+      "explanation": "Après `fork()`, les tables de descripteurs du père et du fils pointent vers la même description de fichier ouverte dans le noyau : ils partagent le même offset courant et les mêmes drapeaux.",
       "hint": "Un `fork()` crée-t-il une nouvelle description de fichier ouverte (comme un deuxième `open()`) ou duplique-t-il seulement le lien vers l'existante ?",
       "optionExplanations": [
         "Correct : c'est la même entrée de table système, donc un offset partagé.",
@@ -590,7 +590,7 @@
       "topic": "Descripteurs & Tubes",
       "elo": 1500,
       "isMultiSelect": false,
-      "question": "Dans quel cas deux processus écrivant dans le même fichier ont-ils des positions de curseur (offsets) **indépendantes** (au risque d'écraser les données l'un de l'autre sans `O_APPEND`) ?",
+      "question": "Dans quel cas deux processus écrivant dans le même fichier ont-ils des positions de curseur (offsets) indépendantes (au risque d'écraser les données l'un de l'autre sans `O_APPEND`) ?",
       "codeSnippet": null,
       "options": [
         "Lorsque chacun appelle `open(\"data.txt\", O_WRONLY)` séparément après `fork()`",
@@ -614,7 +614,7 @@
       "topic": "Signaux & Concurrence",
       "elo": 900,
       "isMultiSelect": true,
-      "question": "Quels signaux POSIX ne peuvent **jamais** être interceptés, ignorés ou bloqués par un processus ?",
+      "question": "Quels signaux POSIX ne peuvent jamais être interceptés, ignorés ou bloqués par un processus ?",
       "codeSnippet": null,
       "options": [
         "`SIGKILL`",
@@ -902,7 +902,7 @@
       "topic": "Fichiers & Shell POSIX",
       "elo": 1250,
       "isMultiSelect": false,
-      "question": "Quelle commande redirige **à la fois** `stdout` et `stderr` dans `all.log` en shell POSIX (`sh`/`bash`) ?",
+      "question": "Quelle commande redirige à la fois `stdout` et `stderr` dans `all.log` en shell POSIX (`sh`/`bash`) ?",
       "codeSnippet": null,
       "options": [
         "`./prog > all.log 2>&1`",
@@ -974,7 +974,7 @@
       "topic": "Fichiers & Shell POSIX",
       "elo": 1200,
       "isMultiSelect": false,
-      "question": "Dans un script shell avec `gcc main.c -o app`, comment tester proprement que la compilation a **réussi** avant de lancer `./app` ?",
+      "question": "Dans un script shell avec `gcc main.c -o app`, comment tester proprement que la compilation a réussi avant de lancer `./app` ?",
       "codeSnippet": null,
       "options": [
         "`gcc main.c -o app && ./app` (ou vérifier `[ $? -eq 0 ]`)",

@@ -14,7 +14,10 @@ import {
 } from 'lucide-react';
 import { computeChapterOverviews, computeMasteryDiagnostics } from '../engine/eloEngine';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
-import { computeEligibleCalibrationMetrics } from '../engine/psychometrics';
+import {
+  computeEligibleCalibrationMetrics,
+  DEFAULT_UNCALIBRATED_EXAM_OPTIONS,
+} from '../engine/psychometrics';
 import {
   computePoolQuestionKeys,
   mostMissedTopics,
@@ -129,7 +132,7 @@ export function AnalyticsPanel({
   const t = UI_TEXT[lang];
 
   const diagnostics = useMemo(
-    () => computeMasteryDiagnostics(pool, progress),
+    () => computeMasteryDiagnostics(pool, progress, DEFAULT_UNCALIBRATED_EXAM_OPTIONS),
     [pool, progress]
   );
 

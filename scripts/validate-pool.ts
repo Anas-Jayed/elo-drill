@@ -4,7 +4,9 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { parseQuestionsJson, repairInvalidEscapes } from '../src/engine/poolParser';
 import {
   analyzePoolQuestions,
+  exceedsStrictlyLongestDeckGate,
   getPoolQualityFlags,
+  MAX_STRICTLY_LONGEST_KEY_PCT,
 } from '../src/utils/poolQuality';
 import type { PoolQuestion } from '../src/types/quiz';
 
@@ -16,6 +18,15 @@ export interface PoolQualityReport {
   warnings: string[];
   duplicateIds: string[];
   repairedEscapes: boolean;
+  rawMarkupCount: number;
+  crossTopicConcepts: string[];
+  singleIndexMultiSelectCount: number;
+  singleSelectCount: number;
+  strictlyLongestKeyCount: number;
+  strictlyLongestKeyPct: number;
+  isWrappedObject: boolean;
+  category?: string;
+  chapterNotes?: Record<string, string[]>;
   topicCount: number;
   topics: Record<string, number>;
   conceptCount: number;
@@ -39,6 +50,11 @@ export interface PoolQualityReport {
   questions: PoolQuestion[];
 }
 
+export interface StrictFailureOptions {
+  /** Also fail when strictly-longest single-select rate exceeds 35% (automated pipeline gate). */
+  enforceDeckLengthGate?: boolean;
+}
+
 export interface CommunityIndexEntry {
   id: string;
   name: string;
@@ -52,7 +68,11 @@ export interface CommunityIndexEntry {
   topics?: string[];
 }
 
-function detectDuplicateIds(rawText: string): { duplicateIds: string[]; repairedEscapes: boolean } {
+function inspectRawPoolEnvelope(rawText: string): {
+  duplicateIds: string[];
+  repairedEscapes: boolean;
+  isWrappedObject: boolean;
+} {
   const trimmed = rawText.trim();
   const fenced = trimmed.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/i);
   const candidate = (fenced ? fenced[1] : trimmed).replace(/,\s*([}\]])/g, '$1').trim();
@@ -66,13 +86,19 @@ function detectDuplicateIds(rawText: string): { duplicateIds: string[]; repaired
       parsed = JSON.parse(repairInvalidEscapes(candidate));
       repairedEscapes = true;
     } catch {
-      return { duplicateIds: [], repairedEscapes: false };
+      return { duplicateIds: [], repairedEscapes: false, isWrappedObject: false };
     }
   }
 
+  const isWrappedObject = Boolean(
+    parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      Array.isArray((parsed as Record<string, unknown>).questions)
+  );
   const items = Array.isArray(parsed)
     ? parsed
-    : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).questions)
+    : isWrappedObject
       ? ((parsed as Record<string, unknown>).questions as unknown[])
       : [];
 
@@ -88,11 +114,11 @@ function detectDuplicateIds(rawText: string): { duplicateIds: string[]; repaired
     }
   }
 
-  return { duplicateIds: [...duplicates], repairedEscapes };
+  return { duplicateIds: [...duplicates], repairedEscapes, isWrappedObject };
 }
 
 export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQualityReport {
-  const { duplicateIds, repairedEscapes } = detectDuplicateIds(rawText);
+  const { duplicateIds, repairedEscapes, isWrappedObject } = inspectRawPoolEnvelope(rawText);
   const parsed = parseQuestionsJson(rawText);
   const questions = parsed.questions;
 
@@ -124,12 +150,16 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
   // src/utils/poolQuality.ts module (idea #5). The CLI keeps only the
   // raw-text and chapterNotes scans above plus the warning wording below.
   for (const q of questions) {
+    const glossaryFields = q.glossary
+      ? [...Object.keys(q.glossary), ...Object.values(q.glossary)]
+      : [];
     const textFields = [
       q.question,
       ...q.options,
       q.explanation,
       q.hint ?? '',
       ...(q.optionExplanations ?? []),
+      ...glossaryFields,
     ];
     if (textFields.some((f) => f && hasRawMarkup(f))) {
       rawMarkupCount += 1;
@@ -176,6 +206,11 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
       `${quality.lengthBiasedCount} single-choice question(s) have a noticeably longer correct option (>1.8x distractor avg length).`
     );
   }
+  if (exceedsStrictlyLongestDeckGate(quality)) {
+    warnings.push(
+      `Deck length-bias gate: correct option is strictly longest in ${quality.strictlyLongestKeyPct}% (${quality.strictlyLongestKeyCount}/${quality.singleSelectCount}) of single-select questions (limit <= ${MAX_STRICTLY_LONGEST_KEY_PCT}%).`
+    );
+  }
   if (quality.singleIndexMultiSelectCount > 0) {
     warnings.push(
       `${quality.singleIndexMultiSelectCount} question(s) have isMultiSelect=true with only 1 correct index (gets wrong c=0.10 guessing floor).`
@@ -203,6 +238,15 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     warnings,
     duplicateIds,
     repairedEscapes,
+    rawMarkupCount,
+    crossTopicConcepts: quality.crossTopicConcepts,
+    singleIndexMultiSelectCount: quality.singleIndexMultiSelectCount,
+    singleSelectCount: quality.singleSelectCount,
+    strictlyLongestKeyCount: quality.strictlyLongestKeyCount,
+    strictlyLongestKeyPct: quality.strictlyLongestKeyPct,
+    isWrappedObject,
+    ...(parsed.category ? { category: parsed.category } : {}),
+    ...(parsed.chapterNotes ? { chapterNotes: parsed.chapterNotes } : {}),
     topicCount: quality.topicCount,
     topics: quality.topics,
     conceptCount: quality.conceptCount,
@@ -262,6 +306,11 @@ export function formatReport(report: PoolQualityReport): string {
     `ELO spread      : min ${report.elo.min} | avg ${report.elo.avg} | max ${report.elo.max}`,
     `  Buckets       : Easy(<1075)=${report.elo.easyCount} (${pct(report.elo.easyCount)}), Medium(1075-1259)=${report.elo.mediumCount} (${pct(report.elo.mediumCount)}), Hard(>=1260)=${report.elo.hardCount} (${pct(report.elo.hardCount)})`,
     `Fields          : explanation=${pct(report.richness.withCustomExplanation)}, hint=${pct(report.richness.withHint)}, optionExplanations=${pct(report.richness.withOptionExplanations)}, codeSnippet=${pct(report.richness.withCodeSnippet)}`,
+    ...(report.singleSelectCount > 0
+      ? [
+          `Strictly longest: ${report.strictlyLongestKeyCount}/${report.singleSelectCount} (${report.strictlyLongestKeyPct}%)`,
+        ]
+      : []),
   ];
 
   if (report.warnings.length > 0) {
@@ -271,18 +320,29 @@ export function formatReport(report: PoolQualityReport): string {
   if (report.errors.length > 0) {
     lines.push('Errors:');
     for (const e of report.errors) lines.push(`  [ERR]  ${e}`);
-  } else if (report.validCount > 0 && report.duplicateIds.length === 0) {
+  } else if (!hasStrictFailure(report)) {
     lines.push('Status          : PASS');
   }
 
   return lines.join('\n');
 }
 
-export function hasStrictFailure(report: PoolQualityReport): boolean {
-  return report.validCount === 0 || report.errors.length > 0 || report.duplicateIds.length > 0;
+export function hasStrictFailure(
+  report: PoolQualityReport,
+  options?: StrictFailureOptions
+): boolean {
+  return (
+    report.validCount === 0 ||
+    report.errors.length > 0 ||
+    report.duplicateIds.length > 0 ||
+    report.rawMarkupCount > 0 ||
+    report.crossTopicConcepts.length > 0 ||
+    report.singleIndexMultiSelectCount > 0 ||
+    (Boolean(options?.enforceDeckLengthGate) && exceedsStrictlyLongestDeckGate(report))
+  );
 }
 
-function normalizeQuestionForExport(q: PoolQuestion): Record<string, unknown> {
+export function normalizeQuestionForExport(q: PoolQuestion): Record<string, unknown> {
   const out: Record<string, unknown> = {
     id: q.id,
     conceptId: q.conceptId,
@@ -300,7 +360,24 @@ function normalizeQuestionForExport(q: PoolQuestion): Record<string, unknown> {
   // --fix preserves a valid authored expected time and drops invalid ones
   // (the parser already stripped anything it warned about).
   if (typeof q.estimatedTimeSec === 'number') out.estimatedTimeSec = q.estimatedTimeSec;
+  if (q.glossary && Object.keys(q.glossary).length > 0) out.glossary = q.glossary;
   return out;
+}
+
+/**
+ * Serialize a validated pool for `--fix` export while preserving the top-level
+ * `{ category, chapterNotes, questions }` wrapper whenever the source used one.
+ */
+export function formatNormalizedPoolForExport(report: PoolQualityReport): string {
+  const questions = report.questions.map(normalizeQuestionForExport);
+  if (report.isWrappedObject || report.category || report.chapterNotes) {
+    const wrapped: Record<string, unknown> = {};
+    if (report.category) wrapped.category = report.category;
+    if (report.chapterNotes) wrapped.chapterNotes = report.chapterNotes;
+    wrapped.questions = questions;
+    return JSON.stringify(wrapped, null, 2) + '\n';
+  }
+  return JSON.stringify(questions, null, 2) + '\n';
 }
 
 function isCommunityIndexArray(parsed: unknown): parsed is CommunityIndexEntry[] {
@@ -335,13 +412,14 @@ function isDirectRun(): boolean {
 function main(): void {
   const args = process.argv.slice(2);
   const strict = args.includes('--strict');
+  const pipeline = args.includes('--pipeline');
   const fix = args.includes('--fix');
   const asJson = args.includes('--json');
   const files = args.filter((a) => !a.startsWith('--'));
 
   if (files.length === 0) {
     console.error(
-      'Usage: npm run validate-pool -- <pool.json | community/index.json> [...] [--strict] [--fix] [--json]'
+      'Usage: npm run validate-pool -- <pool.json | community/index.json> [...] [--strict] [--pipeline] [--fix] [--json]'
     );
     process.exit(2);
   }
@@ -365,12 +443,12 @@ function main(): void {
     }
 
     if (fix && report.validCount > 0 && report.errors.length === 0) {
-      const normalized = JSON.stringify(report.questions.map(normalizeQuestionForExport), null, 2) + '\n';
+      const normalized = formatNormalizedPoolForExport(report);
       fs.writeFileSync(resolvedPath, normalized, 'utf-8');
     }
 
     if (asJson) {
-      const { questions: _omitted, ...summary } = report;
+      const { questions: _omitted, chapterNotes: _notes, ...summary } = report;
       jsonReports.push(summary);
     } else {
       console.log(formatReport(report));
@@ -380,7 +458,11 @@ function main(): void {
       console.log('');
     }
 
-    if (strict ? hasStrictFailure(report) : report.validCount === 0 || report.errors.length > 0) {
+    if (
+      strict || pipeline
+        ? hasStrictFailure(report, { enforceDeckLengthGate: pipeline })
+        : report.validCount === 0 || report.errors.length > 0
+    ) {
       failed = true;
     }
   };

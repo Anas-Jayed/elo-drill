@@ -5,6 +5,8 @@ export const LOW_TWIN_COVERAGE_PCT = 50;
 export const MIN_QUESTIONS_FOR_TWIN_WARNING = 10;
 export const LENGTH_BIAS_RATIO = 1.8;
 export const LENGTH_BIAS_MIN_AVG_WRONG = 15;
+export const MAX_STRICTLY_LONGEST_KEY_PCT = 35;
+export const MIN_SINGLE_SELECT_FOR_LONGEST_GATE = 10;
 export const NO_EXPLANATION_SENTINEL = 'No explanation provided in question JSON.';
 
 const NEW_ISSUE_URL = 'https://github.com/Anas-Jayed/elo-drill/issues/new';
@@ -28,6 +30,9 @@ export interface PoolQualityMetrics extends PoolQualitySummary {
   crossTopicConcepts: string[];
   multiSelectCount: number;
   singleIndexMultiSelectCount: number;
+  singleSelectCount: number;
+  strictlyLongestKeyCount: number;
+  strictlyLongestKeyPct: number;
   elo: {
     min: number;
     max: number;
@@ -55,6 +60,34 @@ function isLengthBiased(q: PoolQuestion): boolean {
   return avgWrong >= LENGTH_BIAS_MIN_AVG_WRONG && correctLen > avgWrong * LENGTH_BIAS_RATIO;
 }
 
+/**
+ * True iff a single-select item's correct option is STRICTLY longer (trimmed
+ * char length) than every distractor (`cLen > maxOtherLen`). Equal-length ties
+ * (e.g. fixed-format numeric stdout lines) are intentionally NOT counted.
+ */
+export function isStrictlyLongestKey(q: PoolQuestion): boolean {
+  if (q.isMultiSelect || q.correctIndices.length !== 1) return false;
+  const correctIndex = q.correctIndices[0];
+  const correctLen = (q.options[correctIndex] ?? '').trim().length;
+  let maxOtherLen = -1;
+  for (let i = 0; i < q.options.length; i++) {
+    if (i === correctIndex) continue;
+    const len = (q.options[i] ?? '').trim().length;
+    if (len > maxOtherLen) maxOtherLen = len;
+  }
+  return maxOtherLen >= 0 && correctLen > maxOtherLen;
+}
+
+/** True when a deck's strictly-longest correct-option share exceeds the 35% gate. */
+export function exceedsStrictlyLongestDeckGate(
+  m: Pick<PoolQualityMetrics, 'singleSelectCount' | 'strictlyLongestKeyPct'>
+): boolean {
+  return (
+    m.singleSelectCount >= MIN_SINGLE_SELECT_FOR_LONGEST_GATE &&
+    m.strictlyLongestKeyPct > MAX_STRICTLY_LONGEST_KEY_PCT
+  );
+}
+
 /** Pure, browser-safe analysis of already parsed questions. */
 export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetrics {
   const questionCount = questions.length;
@@ -65,6 +98,8 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
   let lengthBiasedCount = 0;
   let multiSelectCount = 0;
   let singleIndexMultiSelectCount = 0;
+  let singleSelectCount = 0;
+  let strictlyLongestKeyCount = 0;
   let eloMin = questionCount > 0 ? Infinity : 0;
   let eloMax = questionCount > 0 ? -Infinity : 0;
   let eloSum = 0;
@@ -87,6 +122,9 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
     if (q.isMultiSelect) {
       multiSelectCount += 1;
       if (q.correctIndices.length === 1) singleIndexMultiSelectCount += 1;
+    } else if (q.correctIndices.length === 1) {
+      singleSelectCount += 1;
+      if (isStrictlyLongestKey(q)) strictlyLongestKeyCount += 1;
     }
 
     if (q.elo < eloMin) eloMin = q.elo;
@@ -130,6 +168,12 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
       .map(([conceptId]) => conceptId),
     multiSelectCount,
     singleIndexMultiSelectCount,
+    singleSelectCount,
+    strictlyLongestKeyCount,
+    strictlyLongestKeyPct:
+      singleSelectCount > 0
+        ? Math.round((strictlyLongestKeyCount / singleSelectCount) * 1000) / 10
+        : 0,
     lengthBiasedCount,
     missingExplanationCount: questionCount - withCustomExplanation,
     avgExpectedTimeSec:

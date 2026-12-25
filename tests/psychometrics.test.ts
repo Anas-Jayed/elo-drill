@@ -34,6 +34,7 @@ import {
   CONCEPT_EVIDENCE,
   convolvePmfs,
   createEapPriorLogPost,
+  DEFAULT_UNCALIBRATED_EXAM_OPTIONS,
   diffuseEapPosterior,
   EAP_THETA_GRID,
   eloSdToSigmaB,
@@ -1522,6 +1523,26 @@ test('computeExamReadinessPrediction outermost sigmaShift quadrature widens /20 
     withShift.rangeHigh20 - withShift.rangeLow20 > indepOnly.rangeHigh20 - indepOnly.rangeLow20,
     `Expected sigmaShift range [${withShift.rangeLow20}, ${withShift.rangeHigh20}] wider than [${indepOnly.rangeLow20}, ${indepOnly.rangeHigh20}]`
   );
+
+  // B-04 UI preset parity: CourseMapPanel and AnalyticsPanel (via computeMasteryDiagnostics)
+  // share DEFAULT_UNCALIBRATED_EXAM_OPTIONS so both UI panels display identical /20 forecasts.
+  assert.deepEqual(DEFAULT_UNCALIBRATED_EXAM_OPTIONS, {
+    calibration: 'llm_uncalibrated',
+    sigmaShift: PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_SHIFT,
+  });
+  const directUi = computeExamReadinessPrediction(pool, prog, 0, {
+    ...DEFAULT_UNCALIBRATED_EXAM_OPTIONS,
+    nowMs: STEP4_NOW,
+  });
+  const diagUi = computeMasteryDiagnostics(pool, prog, {
+    ...DEFAULT_UNCALIBRATED_EXAM_OPTIONS,
+    nowMs: STEP4_NOW,
+  });
+  assert.deepEqual(diagUi.examPrediction.pmf, directUi.pmf);
+  assert.equal(diagUi.examPrediction.expectedGrade20, directUi.expectedGrade20);
+  assert.equal(diagUi.examPrediction.rangeLow20, directUi.rangeLow20);
+  assert.equal(diagUi.examPrediction.rangeHigh20, directUi.rangeHigh20);
+  assert.ok(directUi.std20 > baseline.std20 + 0.3);
 });
 
 function extractTopicsLocal(pool: PoolQuestion[]): string[] {

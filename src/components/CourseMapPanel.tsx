@@ -20,7 +20,10 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { computeChapterOverviews } from '../engine/eloEngine';
 import type { MistakeStore } from '../engine/mistakeNotebook';
-import { computeExamReadinessPrediction } from '../engine/psychometrics';
+import {
+  computeExamReadinessPrediction,
+  DEFAULT_UNCALIBRATED_EXAM_OPTIONS,
+} from '../engine/psychometrics';
 import type { ChapterOverview, PoolQuestion, UserProgress } from '../types/quiz';
 import {
   computeExamCountdown,
@@ -104,11 +107,23 @@ export function CourseMapPanel({
     [chapters, pool, mistakeStore]
   );
   const examNow = useMemo(
-    () => computeExamReadinessPrediction(pool, progress, 0),
+    () =>
+      computeExamReadinessPrediction(
+        pool,
+        progress,
+        0,
+        DEFAULT_UNCALIBRATED_EXAM_OPTIONS
+      ),
     [pool, progress]
   );
   const examIn7d = useMemo(
-    () => computeExamReadinessPrediction(pool, progress, 7),
+    () =>
+      computeExamReadinessPrediction(
+        pool,
+        progress,
+        7,
+        DEFAULT_UNCALIBRATED_EXAM_OPTIONS
+      ),
     [pool, progress]
   );
   const [todayKey, setTodayKey] = useState<string>(() => getTodayIsoDate());
@@ -158,7 +173,12 @@ export function CourseMapPanel({
   const examOnDate = useMemo(
     () =>
       countdown && countdown.status !== 'passed'
-        ? computeExamReadinessPrediction(pool, progress, countdown.predictionDays)
+        ? computeExamReadinessPrediction(
+            pool,
+            progress,
+            countdown.predictionDays,
+            DEFAULT_UNCALIBRATED_EXAM_OPTIONS
+          )
         : null,
     [countdown, pool, progress]
   );

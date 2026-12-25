@@ -11,10 +11,13 @@ import assert from 'node:assert/strict';
 import {
   analyzePoolQuestions,
   buildPoolQualityReportUrl,
+  exceedsStrictlyLongestDeckGate,
   getPoolQualityFlags,
   getPoolQualityWarnings,
+  isStrictlyLongestKey,
   LENGTH_BIAS_MIN_AVG_WRONG,
   LOW_TWIN_COVERAGE_PCT,
+  MAX_STRICTLY_LONGEST_KEY_PCT,
   MIN_QUESTIONS_FOR_TWIN_WARNING,
   NO_EXPLANATION_SENTINEL,
   type PoolQualitySummary,
@@ -293,4 +296,32 @@ test('FR idea #5 keys', () => {
     fr.poolQualityReportHint,
     'Ouvre une issue GitHub publique, à relire avant envoi.'
   );
+});
+
+test('B-02: isStrictlyLongestKey counts strict > only and exceedsStrictlyLongestDeckGate enforces <=35%', () => {
+  // Equal-length 4-way tie (fixed-format stdout) is NOT strictly longest
+  assert.equal(
+    isStrictlyLongestKey(makeQ({ options: ['10 21 30 21', '10 21 30 20', '20 21 30 21', '10 30 40 20'], correctIndices: [0] })),
+    false
+  );
+  // 2-way tie with longest distractor is NOT strictly longest
+  assert.equal(
+    isStrictlyLongestKey(makeQ({ options: ['abcdef', '123456', 'ab', 'cd'], correctIndices: [0] })),
+    false
+  );
+  // Strictly longer than every distractor IS counted
+  assert.equal(
+    isStrictlyLongestKey(makeQ({ options: ['abcdefg', '123456', 'ab', 'cd'], correctIndices: [0] })),
+    true
+  );
+  // Multi-select is excluded
+  assert.equal(
+    isStrictlyLongestKey(makeQ({ isMultiSelect: true, options: ['abcdefg', '1', '2', '3'], correctIndices: [0, 1] })),
+    false
+  );
+
+  // Boundary: 35% at 20 items passes; 40% at 10 items fails; 50% at 8 items (<10) passes
+  assert.equal(exceedsStrictlyLongestDeckGate({ singleSelectCount: 20, strictlyLongestKeyPct: MAX_STRICTLY_LONGEST_KEY_PCT }), false);
+  assert.equal(exceedsStrictlyLongestDeckGate({ singleSelectCount: 10, strictlyLongestKeyPct: 40 }), true);
+  assert.equal(exceedsStrictlyLongestDeckGate({ singleSelectCount: 8, strictlyLongestKeyPct: 50 }), false);
 });
