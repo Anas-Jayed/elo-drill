@@ -289,10 +289,10 @@
       "question": "Quelle requête renvoie correctement les clients qui n'ont passé AUCUNE commande en 2026 (y compris ceux sans aucune commande du tout) ?",
       "codeSnippet": "SELECT c.id FROM Client c\nLEFT JOIN Commande o\n  ON o.client_id = c.id AND o.annee = 2026\nWHERE o.id IS NULL;",
       "options": [
-        "Cette requête est correcte : `ON` ne lie que les commandes 2026, puis `WHERE o.id IS NULL` garde les clients sans match",
+        "Elle est correcte : `ON` filtre 2026 et `WHERE o.id IS NULL` garde les absents",
         "Il faut déplacer `o.annee = 2026` dans `WHERE` pour qu'elle fonctionne",
         "Elle exclut les clients ayant passé une commande en 2025",
-        "Il faut remplacer `LEFT JOIN` par `INNER JOIN` pour détecter les absences"
+        "Il faut remplacer `LEFT JOIN` par `INNER JOIN` pour détecter les clients sans commande"
       ],
       "correctIndices": [
         0
@@ -316,7 +316,7 @@
       "question": "Pourquoi cette requête SQL est-elle rejetée par le SGBD ?",
       "codeSnippet": "SELECT dept_id, AVG(salaire)\nFROM Employe\nWHERE AVG(salaire) > 3000\nGROUP BY dept_id;",
       "options": [
-        "`WHERE` s'évalue avant `GROUP BY` et ne peut pas contenir de fonction d'agrégation ; il faut `HAVING AVG(salaire) > 3000`",
+        "`WHERE` s'évalue avant `GROUP BY` et refuse les agrégats ; il faut `HAVING`",
         "`AVG(salaire)` ne peut jamais apparaître deux fois dans une même requête SQL",
         "`GROUP BY` doit obligatoirement être écrit avant la clause `WHERE`",
         "Il manque `ORDER BY dept_id` pour que `AVG` puisse calculer une moyenne par groupe"
@@ -374,7 +374,7 @@
       "question": "La table `Tache(id, auteur_id)` contient une ligne où `auteur_id` vaut `NULL`. Que renvoie la requête ci-dessous ?",
       "codeSnippet": "SELECT id FROM Membre\nWHERE id NOT IN (SELECT auteur_id FROM Tache);",
       "options": [
-        "`0` ligne, car `id <> NULL` vaut `UNKNOWN` et fait échouer tout le `AND` implicite de `NOT IN`",
+        "`0` ligne, car `id <> NULL` vaut `UNKNOWN` dans `NOT IN`",
         "Tous les membres qui n'ont créé aucune tâche",
         "Uniquement les membres dont l'identifiant est `NULL`",
         "Une erreur d'exécution SQL interdisant `NOT IN` sur une colonne nullable"
@@ -457,7 +457,7 @@
       "question": "Après un `LEFT JOIN Client c LEFT JOIN Commande o ON o.client_id = c.id GROUP BY c.id`, pourquoi `COUNT(o.id)` donne-t-il `0` pour un client sans commande alors que `COUNT(*)` donne `1` ?",
       "codeSnippet": "SELECT c.id, COUNT(*) AS nb_lignes, COUNT(o.id) AS nb_cmd\nFROM Client c\nLEFT JOIN Commande o ON o.client_id = c.id\nGROUP BY c.id;",
       "options": [
-        "Le `LEFT JOIN` génère 1 ligne avec `o.id = NULL` : `COUNT(*)` compte cette ligne, tandis que `COUNT(o.id)` ignore `NULL`",
+        "Le `LEFT JOIN` produit `o.id = NULL` : `COUNT(*)` compte la ligne, `COUNT(o.id)` ignore `NULL`",
         "`COUNT(*)` compte aussi les colonnes de `Client`, alors que `COUNT(o.id)` ne compte que les entiers positifs",
         "`COUNT(*)` fait la somme des identifiants `c.id`, ce qui vaut toujours au moins `1`",
         "`GROUP BY` crée toujours un groupe supplémentaire vide qui ajoute `1` à `COUNT(*)`"
@@ -572,7 +572,7 @@
       "question": "Soit `Etudiant(id, nom, cp, ville)` de clé unique `id`, avec `id → nom, cp` et `cp → ville`. Quelle forme normale est atteinte au maximum ?",
       "codeSnippet": "Clé : id\nDF : id → nom, cp  ;  cp → ville",
       "options": [
-        "2FN (mais PAS 3FN à cause de la dépendance transitive `id → cp → ville`)",
+        "2FN (mais pas 3FN à cause de `id → cp → ville`)",
         "1FN uniquement (la 2FN est violée par `cp → ville`)",
         "3FN (mais pas FNBC)",
         "FNBC car la clé `id` est composée d'un seul attribut"
@@ -599,7 +599,7 @@
       "question": "Soit `Cours(etud, matiere, prof)` avec `F = { (etud, matiere) → prof,  prof → matiere }` (chaque prof n'enseigne qu'une seule matière). Quel est le niveau exact de normalisation ?",
       "codeSnippet": "R(etud, matiere, prof)\nF = { (etud, matiere) → prof,  prof → matiere }",
       "options": [
-        "En 3FN mais PAS en FNBC, car `prof` n'est pas super-clé bien que `matiere` soit un attribut prime",
+        "En 3FN mais pas en FNBC, car `prof` n'est pas super-clé",
         "En FNBC, car `matiere` appartient à la clé candidate `(etud, matiere)`",
         "Pas même en 2FN, car `prof → matiere` est une dépendance partielle",
         "En 2FN mais pas en 3FN, car `prof → matiere` est transitive"
@@ -626,7 +626,7 @@
       "question": "Quel compromis théorique fondamental distingue la décomposition en 3FN de la décomposition en FNBC (BCNF) ?",
       "codeSnippet": null,
       "options": [
-        "On peut toujours décomposer en 3FN sans perte ET en préservant les DF, alors qu'en FNBC la préservation des DF n'est pas toujours garantie",
+        "La 3FN garantit toujours jointure sans perte et préservation des DF, pas la FNBC",
         "La FNBC préserve toujours toutes les DF, tandis que la 3FN peut perdre des nuplets à la jointure",
         "Toute relation en 3FN est automatiquement en FNBC dès qu'elle possède une clé primaire",
         "La décomposition en FNBC ne garantit pas la jointure sans perte"
@@ -680,7 +680,7 @@
       "question": "Dans une décomposition « avec perte » (lossy join) de `R` en `R₁` et `R₂`, que signifie concrètement le mot « perte » ?",
       "codeSnippet": null,
       "options": [
-        "On perd de l'information car `R₁ ⋈ R₂` contient des nuplets parasites en trop (`R ⊂ R₁ ⋈ R₂`)",
+        "Perte d'information : `R₁ ⋈ R₂` ajoute des nuplets parasites (`R ⊂ R₁ ⋈ R₂`)",
         "On obtient strictement moins de lignes dans `R₁ ⋈ R₂` que dans la table `R` d'origine",
         "Certaines colonnes de `R` disparaissent lors du calcul de `R₁ ⋈ R₂`",
         "Les clés primaires deviennent `NULL` lors de la reconstruction"
@@ -737,7 +737,7 @@
       "question": "Une transaction reçoit la confirmation de son `COMMIT`, puis le serveur plante 100 ms plus tard. Quelle propriété ACID garantit que les modifications sont toujours présentes après redémarrage ?",
       "codeSnippet": null,
       "options": [
-        "La Durabilité (grâce au journal de transactions WAL écrit sur disque avant `COMMIT`)",
+        "La Durabilité (journal de transactions WAL écrit avant `COMMIT`)",
         "L'Atomicité (qui rejoue automatiquement les requêtes annulées)",
         "L'Isolation (qui verrouille le disque dur pendant le redémarrage)",
         "La Cohérence (qui empêche toute panne matérielle pendant un `COMMIT`)"
@@ -794,7 +794,7 @@
       "question": "Pourquoi le niveau d'isolation `READ COMMITTED` empêche-t-il les lectures sales mais autorise-t-il encore les lectures non répétables ?",
       "codeSnippet": null,
       "options": [
-        "Chaque requête ne lit que des versions déjà validées (`COMMIT`), mais une seconde requête peut voir un nouveau `COMMIT` survenu entre-temps",
+        "Chaque requête ne lit que du validé, mais un `COMMIT` concurrent peut changer la ligne ensuite",
         "`READ COMMITTED` verrouille toute la table en écriture mais pas en lecture",
         "`READ COMMITTED` lit directement les données non validées tant que `T2` n'a pas fait `ROLLBACK`",
         "`READ COMMITTED` bloque tous les `UPDATE` concurrents mais autorise les `DELETE`"
@@ -853,7 +853,7 @@
       "question": "Pourquoi le planificateur SQL ignore-t-il souvent un index B-Tree sur une colonne booléenne `actif` lorsque `85 %` des lignes valent `TRUE` et qu'on cherche `WHERE actif = TRUE` ?",
       "codeSnippet": "SELECT * FROM Utilisateur WHERE actif = TRUE;",
       "options": [
-        "La sélectivité est trop faible : lire 85 % de la table via des accès aléatoires d'index coûte plus cher qu'un balayage séquentiel",
+        "Sélectivité trop faible : un scan séquentiel coûte moins cher que 85 % d'accès d'index",
         "Les index B-Tree ne supportent pas les colonnes de type booléen en SQL",
         "Un index B-Tree n'est utilisable que si la requête contient `ORDER BY`",
         "L'index est automatiquement supprimé dès que plus de 50 % des lignes ont la même valeur"

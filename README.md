@@ -8,6 +8,10 @@
 [![Code License: MIT](https://img.shields.io/badge/Code-MIT-blue.svg)](./LICENSE)
 [![Decks License: CC BY 4.0](https://img.shields.io/badge/Starter%20Decks-CC%20BY%204.0-lightgrey.svg)](./public/community/LICENSE-DECKS.md)
 
+<p align="center">
+  <img src="./docs/demo.gif" alt="ELO Drill silent demo: starter packs, adaptive 3PL-IRT quiz with hypercorrection feedback, Course Map with FSRS-6 memory shields, and OpenRouter PKCE BYO-API" width="880" />
+</p>
+
 ---
 
 ## Why it's built this way
@@ -58,11 +62,14 @@ Solo assumptions have blind spots — real students and instructors often spot b
 - **Post-Answer Glossary Tooltips**: Strictly gated behind `submitted === true` so abbreviations never leak answers or pollute pre-answer hover telemetry.
 - **Permanent Mistake Notebook & Local Flagged Questions**: Mistakes live in a dedicated compact store (`elo_drill_mistakes_v1`) that survives the 500-entry `answerHistory` cap; broken items can be flagged/excluded locally with a 1-click AI fix prompt.
 - **Modular Prompt Builder (`src/prompts/`)**: Zero inline prompt strings in TS (`?raw` fragments only), adjustable question count, 7 modular toggles (including private **Exact past paper** mode), and live approximate token estimates.
+- **DeckPack v1, Privacy Guardrails & Open-Core Contract (`deckPack.ts`, `cloudPort.ts`, `calibrationBlock.ts`)**: Versioned `.deckpack.json` format with per-question provenance and `shareable: false` leak guards for private past papers; strict 2-step OFF-by-default aggregate calibration block preview (`CalibrationBlockV1`, verified offline via 500-rep recovery simulation); and a zero-network `NullCloudPort` default.
+- **Direct Browser BYO-API (`openRouterByo.ts`, `ByoGeneratePanel.tsx`)**: Optional OpenRouter PKCE tab (RAM-only key, prefilled 1-day expiry + `1.6×` spend cap, loud uncapped-key alert, verified-price ledger, Web Lock, zero tools, build-time `<meta>` CSP, and static/runtime deck XSS audit).
+- **Post-Submit Engagement (`redemption.ts`)**: Post-submit-only **Redemption** callout on non-rushed twin recoveries (never claims mastery, disabled in Mock `/20` & calibration) and optional rare post-answer `mnemonic` (`≤ 140` chars).
 - **Exports & Crash-Safe v2 Backups**: Anki TSV export (prioritizing weak/unresolved mistakes), printable HTML/PDF weak-concepts cheat sheet, shareable `/20` SVG/PNG ability card, JSON history export, and atomic v2 `.elo-backup.json` restore with rollback + interrupted-restore crash marker.
 - **Bounded Session Modes & Shortcuts**: **Adaptive**, **Sprint 10**, **Code Blitz** (SRT-scored), **Mock Exam (`/20`)**, inline Scratchpad (`B`), and keyboard-first controls (`1–4`, `Enter`, `S`, `M`, `A`, `H`, `B`, `Esc`).
 
-### Seeded Community Starter Packs (CC BY 4.0 — 286 Questions, 100% Twins)
-All 4 packs live in `public/community/`, are deep-linkable via `?pool=<id>`, and are verified by `validate-pool --strict` in CI:
+### Seeded Community Starter Packs (CC BY 4.0 — 286 Questions, 100% Twins, 0 Warnings)
+All 4 packs live in `public/community/`, are deep-linkable via `?pool=<id>`, and pass both `validate-pool --strict` and `--pipeline` (`≤ 35%` strictly-longest key gate, 0 warnings):
 - **Systèmes & Programmation C (`unistra-l2-c-systemes-fr`)** — 40 Qs / 20 concepts (FR, hints, option traps, 60s recaps).
 - **Software Engineering MCQ (`unistra-l2-se-2025`)** — 182 Qs / 88 concepts (EN: Git, GCC, Makefiles, GDB/Valgrind, Doxygen, Testing, GitLab CI).
 - **Algorithmes & Structures de Données (`unistra-l2-algo-structures-fr`)** — 32 Qs / 16 concepts (FR, post-answer glossary).
@@ -108,12 +115,13 @@ Open `http://localhost:3000` (or jump straight into a starter pack via `http://l
 
 ```bash
 npm run lint                                                      # TypeScript type-check
-npm test                                                          # 366+ unit & offline-gate tests
-npm run build                                                     # Static build into dist/ (lazy-split panels)
-npm run check-dist                                                # Dist hygiene gate: no neural leaks, stale terms, or source maps
+npm test                                                          # 396 unit, XSS-audit & offline-gate tests
+npm run build                                                     # Static build into dist/ (lazy-split panels + production CSP)
+npm run check-dist                                                # Dist hygiene gate: CSP, no neural leaks, stale terms, or source maps
+npm run test:e2e                                                  # Headless Chromium production smoke test against dist/ (Playwright)
 npm run benchmark                                                 # Offline 3PL-IRT / MMI / sigmaB benchmark
 npm run validate-pool -- public/community/index.json --strict     # Validate community index & all starter pools
-npm run validate-pool -- path/to/pool.json --pipeline             # Enforce strict + <=35% strictly-longest deck gate
+npm run validate-pool -- public/community/index.json --pipeline   # Enforce strict + <=35% strictly-longest deck gate (0 warnings)
 npm run validate-pool -- path/to/pool.json --fix                  # Repair broken escapes while preserving wrapper & glossary
 npm run generate-pool -- --dry-run --lang fr notes.md             # Preview chunks, token estimate & call cap (0 API calls)
 ```
@@ -122,10 +130,10 @@ npm run generate-pool -- --dry-run --lang fr notes.md             # Preview chun
 
 ## Roadmap
 
-- **`shareable: false` privacy guardrail** for client-side Exact Past Paper decks & versioned `DeckPack` / `CloudPort` open-core boundary.
-- **Privacy-preserving aggregate calibration blocks** (validated offline via 50/100/200-block recovery simulation before any real student data is collected).
-- **Direct browser BYO-API generation** (optional OpenRouter / Gemini client mode alongside Copy Prompt).
-- **Preregistered university exam validation study** & more open CC BY 4.0 starter packs from student contributors.
+- **Preregistered university exam validation study** (ethics-reviewed cohort comparing `/20` prediction intervals against real exam grades and prior-grade / self-prediction baselines).
+- **More open CC BY 4.0 starter packs** from student and instructor contributors across CS, math, physics, medicine, and law.
+- **Optional self-hostable aggregate calibration collector** implementing the versioned `CloudPort` contract (zero person rows, monthly waves `≥ 20` blocks, option suppression `< 5`).
+- **Empirical psychometric refinements once real student logs exist** (cross-topic `/20` correlation, Yen's `Q3` twin local-dependence checks, and FSRS-7 dual-stability tracking).
 
 ---
 

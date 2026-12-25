@@ -581,7 +581,7 @@
       "question": "Que se passe-t-il si l'on insère `n` clés déjà triées (`1, 2, 3, …, n`) dans un ABR non équilibré vs dans un arbre AVL ?",
       "codeSnippet": null,
       "options": [
-        "L'ABR atteint une hauteur `Θ(n)` (recherches en `O(n)`), tandis que l'AVL reste en hauteur `Θ(log n)`",
+        "L'ABR atteint une hauteur `Θ(n)` (`O(n)`), tandis que l'AVL reste en `Θ(log n)`",
         "Les deux arbres atteignent une hauteur `Θ(log n)` car l'ordre d'insertion n'affecte pas un ABR",
         "L'ABR reste équilibré en `Θ(log n)`, tandis que l'AVL dégénère à cause des rotations",
         "Les deux dégénèrent en liste chaînée de hauteur `Θ(n)`"
@@ -779,7 +779,7 @@
       "question": "Comment éviter en pratique la dégénérescence `Θ(n²)` de Quicksort sur des données presque triées ou comportant beaucoup de doublons ?",
       "codeSnippet": null,
       "options": [
-        "Choisir le pivot aléatoirement (ou médiane de 3) et utiliser un partitionnement en 3 voies (`<`, `=`, `>`)",
+        "Pivot aléatoire (ou médiane de 3) et partitionnement en 3 voies",
         "Remplacer la récursion par une pile explicite sans changer le choix du pivot",
         "Toujours prendre le dernier élément du tableau comme pivot au lieu du premier",
         "Trier d'abord le tableau en ordre décroissant avant d'appeler Quicksort"
@@ -806,7 +806,7 @@
       "question": "Pourquoi aucun algorithme de tri par comparaisons ne peut-il garantir mieux que `Ω(n log n)` comparaisons au pire cas ?",
       "codeSnippet": null,
       "options": [
-        "L'arbre de décision binaire doit posséder au moins `n!` feuilles, donc une hauteur d'au moins `log₂(n!) = Θ(n log n)`",
+        "L'arbre de décision a au moins `n!` feuilles, soit une hauteur `≥ log₂(n!) = Θ(n log n)`",
         "Parce que lire `n` éléments en mémoire vive prend déjà `Θ(n log n)` accès",
         "Parce qu'une boucle récursive ne peut pas s'arrêter en moins de `n log n` appels",
         "Parce que `Mergesort` et `Heapsort` utilisent tous deux un tableau auxiliaire de taille `n log n`"
@@ -836,7 +836,7 @@
       "question": "Comment le tri par dénombrement (Counting Sort) réussit-il à trier `n` entiers dans `0..k` en `Θ(n + k)` sans contredire la borne `Ω(n log n)` ?",
       "codeSnippet": null,
       "options": [
-        "Il ne compare pas les clés entre elles : il exploite directement leurs valeurs entières comme indices de compteurs",
+        "Il n'utilise pas de comparaisons : les clés servent directement d'indices de compteurs",
         "Il utilise des comparaisons ternaires au lieu de comparaisons binaires, ce qui supprime le `log n`",
         "Il ne trie pas réellement toutes les permutations mais seulement les tableaux presque triés",
         "La borne `Ω(n log n)` ne s'applique qu'aux algorithmes récursifs"

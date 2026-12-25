@@ -28,6 +28,7 @@
     "preview": "vite preview --port 3000",
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
+    "test:e2e": "node scripts/e2e-smoke.mjs",
     "validate-pool": "tsx scripts/validate-pool.ts",
     "generate-pool": "tsx scripts/generate-pool.ts",
     "benchmark": "tsx scripts/benchmark.ts",

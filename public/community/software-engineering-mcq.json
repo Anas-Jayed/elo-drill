@@ -739,7 +739,7 @@
     "codeSnippet": null,
     "options": [
       "Quotes search only the current directory, while angle brackets search only /usr/lib",
-      "Quotes search the current directory first before system and -I directories, while angle brackets search system and -I directories",
+      "Quotes check the current directory first; angle brackets check system and -I paths",
       "Quotes include compiled object code directly, while angle brackets include only function prototypes",
       "Quotes automatically add #ifndef include guards, while angle brackets require manual guards"
     ],
@@ -1201,7 +1201,7 @@
     "codeSnippet": null,
     "options": [
       "Running automated unit tests on every single commit",
-      "Developers working in isolation and merging large changes infrequently, causing intertwined conflicts and late bugs",
+      "Long isolated work followed by infrequent, massive merges",
       "Using Docker containers instead of bare-metal shell executors",
       "Storing .gitlab-ci.yml at the root of the Git repository"
     ],
@@ -1220,7 +1220,7 @@
     "codeSnippet": null,
     "options": [
       "Continuous Deployment skips automated testing to speed up releases",
-      "Continuous Deployment automates the final Deploy step to production, whereas Continuous Delivery stops at Release",
+      "Continuous Deployment automates production Deploy; Delivery stops at Release",
       "Continuous Deployment runs only unit tests, whereas Continuous Delivery runs only integration tests",
       "Continuous Deployment replaces Git version control with tar archives"
     ],
@@ -1317,7 +1317,7 @@
     "codeSnippet": null,
     "options": [
       "It inverts the match so the job runs only when 'deploy' is absent",
-      "It makes the regular expression case-insensitive, matching 'deploy', 'Deploy', or 'DEPLOY'",
+      "It makes the regex case-insensitive (deploy, Deploy, DEPLOY)",
       "It restricts the match to interactive manual pipelines only",
       "It checks whether a file named deploy exists in the root directory"
     ],
@@ -1566,7 +1566,7 @@
     "options": [
       "Mercurial",
       "RCS",
-      "Subversion",
+      "SVN",
       "Git"
     ],
     "correctIndices": [
@@ -2002,7 +2002,7 @@
     "codeSnippet": "prog: main.o geom.o\n\tgcc main.o geom.o -o prog\nmain.o: main.c geom.h\n\tgcc -c main.c\ngeom.o: geom.c geom.h\n\tgcc -c geom.c",
     "options": [
       "gcc -c main.c only",
-      "gcc -c main.c, then the link command",
+      "gcc -c main.c, then re-link prog",
       "All three commands",
       "Nothing, since prog already exists"
     ],
@@ -2059,9 +2059,9 @@
     "codeSnippet": null,
     "options": [
       "OBJECTS = *.o",
-      "OBJECTS = $(wildcard *.o)",
+      "OBJECTS = $(patsubst %.o, %.o, $(wildcard *.o))",
       "OBJECTS = $(patsubst %.c, %.o, $(wildcard *.c))",
-      "OBJECTS = $(wildcard %.o)"
+      "OBJECTS = $(filter %.o, $(wildcard *))"
     ],
     "correctIndices": [
       2
@@ -2236,7 +2236,7 @@
       "Memory leak",
       "Double free",
       "Uninitialized read",
-      "Use of a dangling pointer"
+      "Dangling pointer"
     ],
     "correctIndices": [
       3
@@ -2481,7 +2481,7 @@
     "question": "Which tests sit at the top of the testing pyramid, being the fewest, slowest and most expensive?",
     "codeSnippet": null,
     "options": [
-      "End-to-end / UI tests",
+      "End-to-end tests",
       "Unit tests",
       "Integration tests",
       "Regression tests"
@@ -2901,7 +2901,7 @@
     "codeSnippet": null,
     "options": [
       "test runs prog successfully",
-      "test fails because prog does not exist in its environment",
+      "test fails because prog is missing in its job",
       "GitLab automatically copies prog to the test job",
       "test waits until build uploads prog"
     ],

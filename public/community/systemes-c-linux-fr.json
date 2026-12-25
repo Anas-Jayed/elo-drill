@@ -46,7 +46,9 @@
         "L'opérateur `&` est interdit sur les variables de type `int` en C standard",
         "La mémoire de la pile est en lecture seule dès qu'on sort d'une fonction"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Les variables locales automatiques sont allouées dans la pile (stack frame) de la fonction. Dès le retour, ce cadre est libéré et l'adresse renvoyée devient un pointeur pendant (dangling pointer).",
       "hint": "Demande-toi dans quelle zone mémoire vit `x` et quelle est sa durée de vie exacte.",
       "optionExplanations": [
@@ -70,7 +72,9 @@
         "Déclarer `int tab[100];` dans la fonction et retourner `&tab[0]`",
         "Utiliser `alloca(n * sizeof(int))` et retourner le pointeur obtenu"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Seule une allocation dynamique sur le tas (`malloc`/`calloc`) persiste après le retour de la fonction jusqu'à un appel explicite à `free`.",
       "hint": "Compare la durée de vie des allocations sur la pile (VLA, `alloca`) face au tas.",
       "optionExplanations": [
@@ -94,7 +98,9 @@
         "`10`",
         "`4`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "En C, un paramètre déclaré `int a[10]` est strictement équivalent à `int *a`. `sizeof(a)` renvoie donc la taille d'un pointeur (8 octets en 64 bits), pas celle du tableau entier.",
       "hint": "Pense à la règle de dégénérescence des tableaux passés en paramètres de fonction.",
       "optionExplanations": [
@@ -118,7 +124,11 @@
         "`tab++` est une expression valide pour avancer au deuxième élément",
         "`sizeof(tab) / sizeof(tab[0])` donne `8` uniquement dans la portée où `tab` est un vrai tableau"
       ],
-      "correctIndices": [0, 1, 3],
+      "correctIndices": [
+        0,
+        1,
+        3
+      ],
       "explanation": "`sizeof(tab)` ne dégénère pas dans la portée de déclaration (`8 * 4 = 32`), mais un tableau n'est pas une lvalue modifiable (`tab++` est interdit) et il dégénère en pointeur dès qu'il est passé à une fonction.",
       "hint": "Un nom de tableau n'est pas une variable pointeur modifiable ; vérifie ce qui change lors d'un appel de fonction.",
       "optionExplanations": [
@@ -142,7 +152,9 @@
         "`0x1004`",
         "`0x1018`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "L'arithmétique de pointeurs multiplie toujours le décalage par `sizeof(*p)`. Ici `3 * 4 = 12 = 0xC`, donc `0x1000 + 0xC = 0x100C`.",
       "hint": "En C, ajouter `k` à un `T *` avance de `k` éléments de type `T`, pas de `k` octets.",
       "optionExplanations": [
@@ -166,7 +178,9 @@
         "`2 20`",
         "`8 20`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "La différence de deux pointeurs `q - p` renvoie le nombre d'éléments `int` entre eux (`3 - 1 = 2`), pas les octets. `p` pointe sur `20`, donc `*(p + 1)` vaut `30`.",
       "hint": "Rappelle-toi que `q - p` est l'opération inverse de `p + k` : elle s'exprime en éléments.",
       "optionExplanations": [
@@ -190,7 +204,9 @@
         "Stack buffer overflow sur la pile",
         "Aucun problème tant qu'aucun autre `malloc` n'a eu lieu"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Écrire dans `buf` après `free(buf)` est un accès après libération (use-after-free), un comportement indéfini détecté par Valgrind comme `Invalid write`.",
       "hint": "Regarde l'ordre exact entre `free(buf)` et l'accès `buf[0]`.",
       "optionExplanations": [
@@ -214,7 +230,9 @@
         "Cela libère automatiquement tous les autres pointeurs qui aliasaient le même bloc",
         "Le standard C interdit d'appeler `free` si le pointeur n'est pas remis à `NULL` juste après"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "En C, `free(NULL)` est garanti sans effet (no-op), ce qui neutralise les double-free accidentels sur ce pointeur, et un accès ultérieur provoque un crash immédiat plutôt qu'une corruption silencieuse.",
       "hint": "Que garantit le standard C lorsqu'on appelle `free(NULL)` ?",
       "optionExplanations": [
@@ -238,7 +256,9 @@
         "Le même PID positif dans les deux processus",
         "`1` dans le père et `0` dans le fils"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "`fork()` renvoie `0` au processus fils (qui peut obtenir le PID de son père via `getppid()`) et renvoie le PID strictement positif du fils au père.",
       "hint": "Le fils peut toujours appeler `getppid()`, mais comment le père connaît-il l'identifiant de son nouveau fils ?",
       "optionExplanations": [
@@ -262,7 +282,9 @@
         "`3`",
         "`1`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Le premier `fork()` crée 2 processus. Chacun appelle ensuite `fork()`, ce qui produit 2 nouveaux fils (qui reçoivent `0` et affichent `Hi`) et 2 pères (qui reçoivent un PID > 0 et n'affichent rien).",
       "hint": "Compte combien de processus existent avant le `if`, puis combien reçoivent exactement `0` du second `fork()`.",
       "optionExplanations": [
@@ -281,12 +303,14 @@
       "question": "Qu'est-ce qu'un processus zombie (`Z`) sous Linux ?",
       "codeSnippet": null,
       "options": [
-        "Un processus terminé dont l'entrée reste en table tant que le père n'appelle pas `wait`/`waitpid`",
+        "Un processus terminé qui attend encore `wait`/`waitpid` du père",
         "Un processus bloqué en boucle infinie qui consomme 100 % du CPU",
         "Un processus fils dont le père s'est terminé avant lui",
         "Un processus tué par `SIGKILL` dont la mémoire RAM n'est jamais rendue"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Un zombie n'exécute plus rien et a libéré sa mémoire, mais le noyau garde son PID et son code de retour dans la table des processus jusqu'à ce que son père le récolte avec `wait`/`waitpid`.",
       "hint": "Distingue le cas où le fils meurt avant le père (sans `wait`) du cas inverse (orphelin).",
       "optionExplanations": [
@@ -310,7 +334,9 @@
         "`kill(-1, SIGKILL);`",
         "`sleep(1);` après chaque `fork()`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "`waitpid(-1, &status, WNOHANG)` récolte immédiatement les fils déjà terminés sans bloquer, et la boucle est indispensable car plusieurs signaux `SIGCHLD` peuvent être fusionnés en un seul.",
       "hint": "Quel drapeau rend `waitpid` non bloquant, et pourquoi faut-il une boucle ?",
       "optionExplanations": [
@@ -334,7 +360,9 @@
         "Elle s'exécute en parallèle de `ls` dans un nouveau PID",
         "Elle s'exécute uniquement si `ls` renvoie `0`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Un appel `exec*` qui réussit ne retourne jamais : il écrase l'image du processus (code, pile, tas) tout en gardant le même PID. La suite ne s'exécute qu'en cas d'erreur (`-1`).",
       "hint": "Rappelle-toi si `execvp` crée un nouveau processus ou remplace le processus actuel.",
       "optionExplanations": [
@@ -358,7 +386,11 @@
         "Les variables locales sur la pile et les blocs alloués par `malloc`",
         "Le répertoire de travail courant (`cwd`)"
       ],
-      "correctIndices": [0, 1, 3],
+      "correctIndices": [
+        0,
+        1,
+        3
+      ],
       "explanation": "`execve` remplace tout l'espace d'adressage (code, pile, tas), mais préserve l'identité noyau du processus : PID/PPID, répertoire courant et descripteurs ouverts (hors `FD_CLOEXEC`), ce qui permet les redirections shell.",
       "hint": "Sépare ce qui vit dans la mémoire virtuelle du programme (pile/tas) des métadonnées gérées par le noyau.",
       "optionExplanations": [
@@ -377,12 +409,14 @@
       "question": "Que garantit le code ci-dessous concernant la valeur affichée par le père ?",
       "codeSnippet": "int x = 10;\nif (fork() == 0) {\n    x = 99;\n    _exit(0);\n}\nwait(NULL);\nprintf(\"%d\\n\", x);",
       "options": [
-        "Le père affiche toujours `10`, car père et fils disposent d'espaces d'adressage indépendants (Copy-on-Write)",
+        "Le père affiche toujours `10` (espaces d'adressage séparés)",
         "Le père affiche `99`, car il attend la fin du fils avec `wait(NULL)`",
         "Le résultat est non déterministe à cause d'une race condition sur `x`",
         "Le père affiche `0` car `_exit(0)` réinitialise la pile partagée"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Après `fork()`, le fils hérite d'une copie logique de la mémoire. Quand le fils écrit `x = 99`, le Copy-on-Write lui alloue une copie privée de la page : le `x` du père reste `10`.",
       "hint": "Deux processus issus de `fork()` partagent-ils leurs modifications de variables globales/locales ?",
       "optionExplanations": [
@@ -401,12 +435,14 @@
       "question": "Pourquoi un `fork()` d'un processus utilisant 2 Go de RAM reste-t-il presque instantané sous Linux tant que le fils appelle vite `exec()` ?",
       "codeSnippet": null,
       "options": [
-        "Le noyau ne duplique que les tables de pages en mode Copy-on-Write et ne copie une page physique qu'à la première écriture",
+        "Les tables de pages sont partagées en Copy-on-Write sans copier la RAM avant écriture",
         "Linux ne copie jamais la RAM lors d'un `fork()`, même après écriture",
         "Le compilateur supprime automatiquement l'appel `fork()` quand il voit un `exec()` après",
         "Le noyau déplace temporairement les 2 Go sur le disque swap avant `fork()`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Avec le Copy-on-Write (CoW), les pages physiques restent partagées en lecture seule après `fork()`. Seules les pages réellement modifiées sont copiées, ce qui rend le couple `fork() + exec()` très rapide.",
       "hint": "Que signifie littéralement « Copy-on-Write » ?",
       "optionExplanations": [
@@ -425,12 +461,14 @@
       "question": "Après un `pipe(fd)` suivi d'un `fork()`, le fils écrit dans `fd[1]` puis ferme `fd[1]` et se termine, mais la boucle `while (read(fd[0], buf, sizeof(buf)) > 0)` du père reste bloquée indéfiniment. Quelle est la cause la plus classique ?",
       "codeSnippet": null,
       "options": [
-        "Le père a oublié de fermer sa propre copie de `fd[1]`, donc le tube a encore un écrivain ouvert et `read` ne reçoit jamais EOF",
+        "Le père n'a pas fermé sa copie de `fd[1]`, donc `read` ne reçoit jamais EOF",
         "Le père aurait dû lire sur `fd[1]` et le fils écrire sur `fd[0]`",
         "Un tube POSIX ne renvoie jamais `0` ; il faut envoyer un signal pour arrêter `read`",
         "La taille du buffer `sizeof(buf)` doit être exactement égale à 4096 octets"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "`read()` sur un tube vide ne renvoie `0` (EOF) que lorsque tous les descripteurs pointant vers l'extrémité d'écriture (`fd[1]`) sont fermés, y compris celui du père !",
       "hint": "Combien de processus possèdent une copie ouverte de `fd[1]` juste après `fork()` ?",
       "optionExplanations": [
@@ -454,7 +492,9 @@
         "`write()` bloque indéfiniment jusqu'à ce qu'un lecteur rouvre le tube",
         "`write()` retourne `0` pour indiquer la fin normale du flux"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Écrire dans un tube sans lecteur (« broken pipe ») déclenche `SIGPIPE` (qui tue le processus par défaut). Si `SIGPIPE` est ignoré/bloqué, `write()` renvoie `-1` avec `EPIPE`.",
       "hint": "Pense au signal POSIX qui porte littéralement le nom de « pipe ».",
       "optionExplanations": [
@@ -478,7 +518,9 @@
         "`open(STDOUT_FILENO, out_fd);`",
         "`pipe(&out_fd);`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "La signature est `dup2(oldfd, newfd)` : `newfd` devient une copie de `oldfd`. Pour rediriger `STDOUT_FILENO` vers `out_fd`, il faut donc `dup2(out_fd, STDOUT_FILENO)`.",
       "hint": "Fais attention à l'ordre des paramètres de `dup2(source, cible)` : lequel est écrasé ?",
       "optionExplanations": [
@@ -497,12 +539,14 @@
       "question": "Après les appels suivants, où va s'écrire le texte de `printf(\"OK\\n\")` ?",
       "codeSnippet": "int f = open(\"out.txt\", O_WRONLY | O_CREAT | O_TRUNC, 0644);\ndup2(f, 1);\nclose(f);\nprintf(\"OK\\n\");",
       "options": [
-        "Dans `out.txt`, car le fd `1` référence toujours le fichier ouvert après `close(f)`",
+        "Dans `out.txt`, car le fd `1` reste ouvert sur ce fichier",
         "Nulle part : `close(f)` ferme aussi le descripteur `1`",
         "Sur le terminal, car `close(f)` restaure l'ancienne sortie standard",
         "Le programme plante immédiatement avec `EBADF`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "`dup2(f, 1)` incrémente le compteur de références de la description de fichier ouverte dans le noyau. Fermer `f` libère juste le numéro de descripteur temporaire : `1` reste valide et pointe vers `out.txt`.",
       "hint": "Un appel `close(f)` ferme-t-il le fichier tant qu'un autre descripteur (`1`) le référence encore ?",
       "optionExplanations": [
@@ -526,7 +570,9 @@
         "`0`",
         "`2`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "POSIX garantit que `open()` attribue toujours le plus petit entier non négatif disponible. Comme `1` vient d'être fermé, `open()` renvoie `1`.",
       "hint": "Quelle règle d'attribution POSIX suit `open()` pour choisir le numéro de descripteur ?",
       "optionExplanations": [
@@ -545,12 +591,14 @@
       "question": "Pourquoi le motif `close(1); dup(f);` est-il déconseillé face à `dup2(f, 1);` dans un programme multithread ?",
       "codeSnippet": null,
       "options": [
-        "Ce n'est pas atomique : un autre thread peut récupérer le fd `1` entre `close` et `dup`",
+        "Non atomique : un autre thread peut prendre le fd `1` entre-temps",
         "`dup(f)` ne renvoie jamais un numéro inférieur à `3`",
         "`dup(f)` ferme automatiquement `f` en cas de succès",
         "`dup2` est deux fois plus lent mais seul `dup2` fonctionne sur les tubes"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "`dup2(f, 1)` effectue la fermeture de `1` et la duplication de manière atomique côté noyau, évitant qu'un autre thread ne vole le descripteur `1` entre `close` et `dup`.",
       "hint": "Réfléchis à ce qui peut se passer entre deux appels système distincts dans un programme concurrent.",
       "optionExplanations": [
@@ -569,12 +617,14 @@
       "question": "Un processus ouvre un fichier (`open`) avant d'appeler `fork()`. Père et fils écrivent ensuite chacun 5 octets via `write(fd, ...)`. Que partage le couple père/fils ?",
       "codeSnippet": null,
       "options": [
-        "La même description de fichier ouverte et donc le même curseur (offset) : les écritures se suivent sans s'écraser mutuellement",
-        "Deux curseurs indépendants : le fils écrase toujours les 5 premiers octets écrits par le père",
+        "La même description de fichier ouverte et le même offset : les écritures se suivent sans s'écraser",
+        "Deux curseurs indépendants : le fils écrase systématiquement les 5 premiers octets écrits par le père",
         "Le descripteur est automatiquement fermé dans le fils dès `fork()`",
         "Le fils n'a le droit de lire le fichier qu'en lecture seule"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Après `fork()`, les tables de descripteurs du père et du fils pointent vers la même description de fichier ouverte dans le noyau : ils partagent le même offset courant et les mêmes drapeaux.",
       "hint": "Un `fork()` crée-t-il une nouvelle description de fichier ouverte (comme un deuxième `open()`) ou duplique-t-il seulement le lien vers l'existante ?",
       "optionExplanations": [
@@ -598,7 +648,9 @@
         "Lorsque le même processus duplique son descripteur avec `dup2(fd, 5)`",
         "Lorsque le fichier est ouvert avec `O_APPEND` avant `fork()`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Chaque appel à `open()` crée une nouvelle description de fichier ouverte avec son propre offset initialisé à 0. À l'inverse, `fork()` et `dup`/`dup2` partagent la description existante.",
       "hint": "Lequel des appels crée une toute nouvelle « open file description » dans le noyau ?",
       "optionExplanations": [
@@ -622,7 +674,10 @@
         "`SIGTERM`",
         "`SIGINT`"
       ],
-      "correctIndices": [0, 1],
+      "correctIndices": [
+        0,
+        1
+      ],
       "explanation": "Le noyau garantit que `SIGKILL` (arrêt forcé immédiat) et `SIGSTOP` (suspension forcée) ne peuvent jamais être capturés ou ignorés, afin que l'administrateur garde toujours le contrôle.",
       "hint": "L'un sert à tuer de force un processus bloqué, l'autre à le mettre en pause de force.",
       "optionExplanations": [
@@ -646,7 +701,9 @@
         "`SIGTERM` tue aussi automatiquement tous les processus enfants, contrairement à `SIGKILL`",
         "Seul `root` a le droit d'envoyer `SIGTERM`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "`SIGTERM` demande un arrêt gracieux (capture possible via `sigaction`), alors que `SIGKILL` met fin immédiatement au processus sans lui laisser aucune chance de sauvegarder son état.",
       "hint": "Compare la possibilité d'exécuter un code de nettoyage avant de mourir.",
       "optionExplanations": [
@@ -670,7 +727,9 @@
         "Un gestionnaire de signal n'a pas le droit de faire d'appel système comme `write()`",
         "`sigaction` refuse d'installer un gestionnaire contenant un appel de bibliothèque"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "`printf` et `malloc` ne sont pas *async-signal-safe* : ils verrouillent des tampons ou le tas. Un signal arrivant au milieu d'un appel peut provoquer un auto-deadlock ou une corruption mémoire. Il faut utiliser `write()` ou un drapeau `volatile sig_atomic_t`.",
       "hint": "Imagine que le signal survienne précisément pendant que `main()` est déjà au milieu d'un `malloc` ou `printf`.",
       "optionExplanations": [
@@ -689,12 +748,14 @@
       "question": "Quel motif est recommandé par POSIX pour réagir proprement à `SIGINT` dans une boucle principale en C ?",
       "codeSnippet": null,
       "options": [
-        "Déclarer `static volatile sig_atomic_t stop = 0;`, mettre `stop = 1;` dans le handler et tester `stop` dans la boucle principale",
+        "Modifier un drapeau `volatile sig_atomic_t` dans le handler et le tester dans la boucle",
         "Appeler `free()` sur toutes les structures globales directement dans le handler puis `exit(0)`",
         "Utiliser `pthread_mutex_lock()` dans le handler pour protéger `printf`",
         "Déclarer `int stop = 0;` sans `volatile` et lire sa valeur depuis `scanf`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Modifier un drapeau `volatile sig_atomic_t` est atomique, async-signal-safe, et `volatile` empêche le compilateur de mettre la variable en cache dans un registre.",
       "hint": "Quel type C est conçu spécialement pour un drapeau modifié dans un handler de signal ?",
       "optionExplanations": [
@@ -713,12 +774,14 @@
       "question": "Deux threads exécutent chacun `for (int i = 0; i < 100000; i++) counter++;` sur une variable globale `int counter = 0;` sans verrou. Pourquoi le résultat final est-il souvent inférieur à `200000` ?",
       "codeSnippet": null,
       "options": [
-        "`counter++` n'est pas atomique (lecture, ajout, écriture) : des mises à jour concurrentes se perdent",
+        "`counter++` n'est pas atomique : des incréments concurrents sont perdus",
         "La variable `counter` est stockée sur la pile de chaque thread séparément",
         "En C, un `int` déborde avant `200000`",
         "`pthread_create` annule automatiquement un thread sur deux en cas de conflit"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "`counter++` n'est pas atomique (Load -> Add -> Store). Si deux threads lisent `42` en même temps, les deux écrivent `43` au lieu de `44` : une incrémentation est perdue (data race).",
       "hint": "Décompose `counter++` en instructions machine élémentaires.",
       "optionExplanations": [
@@ -742,7 +805,11 @@
         "Ajouter simplement le mot-clé `volatile` devant `int counter`",
         "Faire calculer à chaque thread un sous-total local puis additionner après `pthread_join`"
       ],
-      "correctIndices": [0, 1, 3],
+      "correctIndices": [
+        0,
+        1,
+        3
+      ],
       "explanation": "Un mutex, un entier `_Atomic` C11 ou une réduction locale après `pthread_join` éliminent la data race. En revanche, `volatile` ne rend JAMAIS une incrémentation atomique !",
       "hint": "Attention au piège classique : `volatile` empêche des optimisations du compilateur, mais protège-t-il contre la concurrence entre cœurs ?",
       "optionExplanations": [
@@ -761,12 +828,14 @@
       "question": "Quel risque présente cet extrait exécuté simultanément par deux threads ?",
       "codeSnippet": "// Thread 1             // Thread 2\npthread_mutex_lock(&A); pthread_mutex_lock(&B);\npthread_mutex_lock(&B); pthread_mutex_lock(&A);",
       "options": [
-        "Un interblocage (deadlock) si Thread 1 tient `A` et attend `B` pendant que Thread 2 tient `B` et attend `A`",
+        "Un interblocage (deadlock) si chaque thread détient un mutex et attend l'autre",
         "Une fuite mémoire garantie à chaque exécution",
         "Une erreur de compilation car on ne peut pas prendre deux mutex à la fois",
-        "Aucun risque : POSIX libère automatiquement `A` si `B` est déjà pris"
+        "Aucun risque : POSIX libère automatiquement le mutex `A` si le verrou `B` est déjà pris"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "L'acquisition de deux verrous dans des ordres opposés crée un cycle d'attente (attente circulaire), l'une des conditions classiques d'interblocage (deadlock).",
       "hint": "Trace l'exécution si les deux threads exécutent chacun leur première ligne avant leur deuxième ligne.",
       "optionExplanations": [
@@ -790,7 +859,9 @@
         "Acquérir les mutex dans un ordre aléatoire à chaque appel",
         "N'appeler `pthread_mutex_unlock` que dans le thread principal"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Un ordre total d'acquisition des verrous casse mathématiquement la condition d'attente circulaire : aucun cycle ne peut jamais se former entre threads.",
       "hint": "Parmi les 4 conditions de Coffman d'un deadlock, laquelle casse-t-on en imposant un ordre global ?",
       "optionExplanations": [
@@ -814,7 +885,9 @@
         "`rm a.txt` supprime automatiquement `b.txt` en même temps",
         "Le fichier devient vide (0 octet) mais `b.txt` reste présent"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Un lien physique (hard link) ajoute une seconde entrée de répertoire vers le même inode. `rm a.txt` décrémente simplement le compteur de liens de 2 à 1 : les données restent accessibles via `b.txt`.",
       "hint": "Distingue un lien vers un *inode* (hard link) d'un lien vers un *chemin* (symlink).",
       "optionExplanations": [
@@ -838,7 +911,11 @@
         "Un lien physique reste cassé si on renomme le fichier original dans le même répertoire",
         "Si on supprime la cible d'un lien symbolique, celui-ci devient un lien cassé (dangling symlink)"
       ],
-      "correctIndices": [0, 1, 3],
+      "correctIndices": [
+        0,
+        1,
+        3
+      ],
       "explanation": "Un symlink a son propre inode contenant un chemin textuel : il peut traverser des partitions ou viser un répertoire, mais casse si la cible disparaît. Un hard link partage le même inode et reste valide même si l'autre nom est renommé.",
       "hint": "Rappelle-toi qu'un numéro d'inode n'est unique qu'au sein d'un même système de fichiers.",
       "optionExplanations": [
@@ -862,7 +939,9 @@
         "Exécuter tous les binaires contenus dans `secret/` même sans droit `x` sur ces binaires",
         "Rien du tout : `x` seul sur un répertoire n'a aucun effet sans `r`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Sur un répertoire POSIX, `r` autorise la lecture des noms (`ls`), tandis que `x` autorise la traversée (`cd`, résolution d'un chemin connu comme `cat secret/notes.txt`).",
       "hint": "Sépare les rôles de `r` (lister les noms) et `x` (traverser le répertoire) sur un dossier.",
       "optionExplanations": [
@@ -881,12 +960,14 @@
       "question": "Un utilisateur possède les droits `rw-` (sans `x`) sur un répertoire `proj/` et `rwx` sur `proj/app`. Que donne `cat proj/app` ?",
       "codeSnippet": null,
       "options": [
-        "`Permission denied`, car sans `x` sur `proj/` le noyau interdit la traversée du dossier",
+        "`Permission denied`, car `x` manque pour traverser `proj/`",
         "Le contenu de `proj/app` s'affiche, car `proj/app` a les droits `rwx`",
         "Le fichier s'exécute au lieu d'être affiché",
         "`cat` affiche uniquement la liste des fichiers de `proj/`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Pour accéder à `proj/app`, le noyau doit traverser `proj/`, ce qui exige le bit `x` sur chaque répertoire du chemin — peu importe les permissions du fichier cible.",
       "hint": "De quelle permission sur `proj/` le noyau a-t-il besoin pour accéder à l'inode d'un fichier situé à l'intérieur ?",
       "optionExplanations": [
@@ -910,7 +991,9 @@
         "`./prog 1>&2 > all.log`",
         "`./prog > all.log 1>&2`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Les redirections s'évaluent de gauche à droite : `> all.log` branche d'abord fd `1` sur `all.log`, puis `2>&1` duplique fd `1` vers fd `2` (`dup2(1, 2)`), donc les deux vont dans `all.log`.",
       "hint": "Évalue chaque redirection étape par étape de gauche à droite comme des appels `dup2`.",
       "optionExplanations": [
@@ -929,12 +1012,14 @@
       "question": "Lorsqu'on lance `./prog 2>&1 > out.txt` dans un terminal, où partent respectivement `stdout` et `stderr` ?",
       "codeSnippet": null,
       "options": [
-        "`stdout` part dans `out.txt`, et `stderr` reste affiché sur le terminal",
+        "`stdout` va dans `out.txt`, `stderr` reste sur le terminal",
         "Les deux partent dans `out.txt`",
         "`stderr` part dans `out.txt`, et `stdout` reste sur le terminal",
         "Les deux restent affichés sur le terminal"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "De gauche à droite : `2>&1` fait pointer `2` vers la destination *actuelle* de `1` (le terminal), puis `> out.txt` redirige uniquement `1` vers `out.txt`.",
       "hint": "Lors de l'exécution de `2>&1`, vers quoi pointe encore le descripteur `1` ?",
       "optionExplanations": [
@@ -958,7 +1043,9 @@
         "`A` puis `B`",
         "Rien du tout"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "En POSIX, un code de retour non nul (`1`) signifie échec. `&&` court-circuite donc `echo A`, puis `||` exécute `echo B` car le statut précédent est un échec.",
       "hint": "En shell POSIX, `0` = vrai (succès) et non-nul = faux (échec).",
       "optionExplanations": [
@@ -977,12 +1064,14 @@
       "question": "Dans un script shell avec `gcc main.c -o app`, comment tester proprement que la compilation a réussi avant de lancer `./app` ?",
       "codeSnippet": null,
       "options": [
-        "`gcc main.c -o app && ./app` (ou vérifier `[ $? -eq 0 ]`)",
+        "`gcc main.c -o app && ./app`",
         "`gcc main.c -o app || ./app`",
         "`gcc main.c -o app ; ./app`",
         "Vérifier `[ $? -eq 1 ]` car `1` signifie vrai en C"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "explanation": "Un processus POSIX renvoie `0` en cas de succès. `&&` n'exécute `./app` que si `gcc` retourne `0`, contrairement à `;` (exécute toujours) ou `||` (exécute en cas d'échec).",
       "hint": "Ne confonds pas les booléens en C (`1` = vrai) avec les codes de sortie POSIX (`0` = succès).",
       "optionExplanations": [

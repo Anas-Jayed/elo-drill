@@ -36,3 +36,28 @@ jobs:
 
       - name: Check dist for stale terms and source maps
         run: npm run check-dist
+
+  e2e-smoke:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Install Playwright Chromium for E2E smoke
+        run: npm install --no-save playwright && npx playwright install chromium --with-deps
+
+      - name: Run Playwright production E2E smoke test
+        run: npm run test:e2e
