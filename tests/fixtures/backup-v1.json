@@ -1,0 +1,152 @@
+{
+  "app": "elo-drill",
+  "version": 1,
+  "exportedAt": "2026-12-24T21:15:09.117Z",
+  "progress": {
+    "topicStats": {
+      "Systems & C": {
+        "elo": 1198.7,
+        "answered": 22,
+        "correct": 13,
+        "lastAskedAt": 27,
+        "rd": 71.4,
+        "stability": 3.6,
+        "recentAccuracy": 0.59,
+        "eapLogPost": [-15.4321, -14.2222, -13.0617, -11.9506, -10.8889, -9.8765, -8.9136, -8, -7.1358, -6.321, -5.5556, -4.8395, -4.1728, -3.5556, -2.9877, -2.4691, -2, -1.5802, -1.2099, -0.8889, -0.6173, -0.3951, -0.2222, -0.0988, -0.0247, 0, -0.0247, -0.0988, -0.2222, -0.3951, -0.6173, -0.8889, -1.2099, -1.5802, -2, -2.4691, -2.9877, -3.5556, -4.1728, -4.8395, -5.5556],
+        "eapModelVersion": 2,
+        "lastAnsweredTimestamp": 1798120000000,
+        "lastDiffusionAt": 1798120000000
+      }
+    },
+    "seenQuestionIds": ["q-fork-1", "q-make-1"],
+    "questionStats": {
+      "q-fork-1": { "attempts": 2, "correct": 1, "lastSeenAt": 26, "lastAttemptAtMs": 1798120000000 },
+      "q-make-1": { "attempts": 1, "correct": 1, "lastSeenAt": 24, "lastAttemptAtMs": 1798040000000 }
+    },
+    "retryQueue": [],
+    "questionNumber": 28,
+    "totalAnswered": 22,
+    "totalCorrect": 13,
+    "lastTopic": "Systems & C",
+    "consecutiveTopicCount": 3,
+    "lastConceptId": "proc-fork",
+    "lastQuestionId": "q-fork-1",
+    "skippedQuestionIds": ["q-skipped-1"],
+    "conceptStats": {
+      "proc-fork": {
+        "conceptId": "proc-fork",
+        "topic": "Systems & C",
+        "attempts": 4,
+        "correct": 2,
+        "streak": 0,
+        "stability": 2.4,
+        "lastSeenAt": 26,
+        "struggleCount": 1,
+        "avgTimeRatio": 1.6,
+        "fsrsDifficulty": 5.8,
+        "lastSeenTimestamp": 1798120000000,
+        "scoreSum": 0.2,
+        "informationSum": 2.1,
+        "independentAttempts": 3,
+        "independentCorrect": 2,
+        "consecutiveFailures": 0,
+        "separatedSuccessCount": 1,
+        "lastIndependentAtMs": 1798120000000,
+        "lastIndependentSuccessAtMs": 1798120000000,
+        "status": "needs_review"
+      },
+      "makefile-basics": {
+        "conceptId": "makefile-basics",
+        "topic": "Software Engineering",
+        "attempts": 1,
+        "correct": 1,
+        "streak": 1,
+        "stability": 5.9,
+        "lastSeenAt": 24,
+        "struggleCount": 0,
+        "avgTimeRatio": 0.8,
+        "fsrsDifficulty": 3.0,
+        "lastSeenTimestamp": 1798040000000,
+        "scoreSum": 1.4,
+        "informationSum": 0.6,
+        "independentAttempts": 1,
+        "independentCorrect": 1,
+        "consecutiveFailures": 0,
+        "separatedSuccessCount": 0,
+        "lastIndependentAtMs": 1798040000000,
+        "status": "promising"
+      }
+    },
+    "answerHistory": [
+      {
+        "id": "ans-v1-0001",
+        "timestamp": 1798120000000,
+        "questionNumber": 26,
+        "questionId": "q-fork-1",
+        "conceptId": "proc-fork",
+        "topic": "Systems & C",
+        "questionText": "What does fork() return in the child process?",
+        "codeSnippet": "pid_t pid = fork();\nif (pid == 0) {\n    /* child */\n}",
+        "options": ["0", "The child's PID", "The parent's PID", "-1"],
+        "selectedIndices": [0],
+        "correctIndices": [0],
+        "explanation": "fork() returns 0 to the child process and the child's PID to the parent.",
+        "questionElo": 1180,
+        "difficultyTier": "medium",
+        "isCorrect": true,
+        "predictedProb": 0.55,
+        "eloDelta": 11.8,
+        "behavior": {
+          "state": "slow_deliberate",
+          "confidence": 0.65,
+          "expectedTimeMs": 32500,
+          "timeRatio": 2.2,
+          "distractionScore": 0.05,
+          "struggleScore": 0.3,
+          "hesitationScore": 0.5,
+          "guessScore": 0.02,
+          "measurementWeight": 0.25,
+          "interrupted": false,
+          "learningWeight": 0.5,
+          "summaryKey": "slow_deliberate",
+          "rteFocusScore": 0.6,
+          "logTimeZ": 0.9
+        },
+        "telemetry": {
+          "activeTimeMs": 71500,
+          "totalWallTimeMs": 74000,
+          "timeToFirstInteractionMs": 6100,
+          "hoverCount": 11,
+          "hoverSwitches": 5,
+          "uniqueOptionsHovered": 4,
+          "optionHoverMs": [9000, 14000, 18000, 7000],
+          "selectionChanges": 1,
+          "tabBlurCount": 0,
+          "idleMs": 0
+        },
+        "deliveryMode": "adaptive",
+        "isValidAttempt": true
+      }
+    ],
+    "engineStateVersion": 2,
+    "personalSpeedTau": 0.2,
+    "timingScaleVersion": 2,
+    "difficultyMode": "adaptive",
+    "currentStreak": 1,
+    "bestStreak": 4
+  },
+  "mistakes": {
+    "version": 1,
+    "entries": [
+      {
+        "questionKey": "9f2c1a7b4e6d5c83",
+        "conceptId": "proc-fork",
+        "topic": "Systems & C",
+        "label": "What does fork() return in the child process?",
+        "lastWrongOptions": ["The child's PID"],
+        "missCount": 2,
+        "lastMissedAtMs": 1798100000000
+      }
+    ]
+  }
+}

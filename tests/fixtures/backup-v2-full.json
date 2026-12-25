@@ -1,0 +1,391 @@
+{
+  "app": "elo-drill",
+  "version": 2,
+  "exportedAt": "2026-12-25T02:40:11.482Z",
+  "pool": {
+    "questions": [
+      {
+        "id": "q-fork-1",
+        "conceptId": "proc-fork",
+        "topic": "Systems & C",
+        "elo": 1180,
+        "isMultiSelect": false,
+        "question": "What does fork() return in the child process?",
+        "codeSnippet": "pid_t pid = fork();\nif (pid == 0) {\n    /* child */\n}",
+        "options": ["0", "The child's PID", "The parent's PID", "-1"],
+        "correctIndices": [0],
+        "explanation": "fork() returns 0 to the child process and the child's PID to the parent.",
+        "hint": "Each process needs a way to tell which side of the call it is on.",
+        "optionExplanations": [
+          "Correct: the child always sees 0.",
+          "That is the parent's view of the return value.",
+          "The parent's PID is never returned inside the child.",
+          "-1 signals failure (process limit reached)."
+        ],
+        "estimatedTimeSec": 25
+      },
+      {
+        "id": "q-git-rebase-1",
+        "conceptId": "git-rebase",
+        "topic": "Software Engineering",
+        "elo": 1350,
+        "isMultiSelect": true,
+        "question": "Which of these are safe uses of git rebase?",
+        "codeSnippet": null,
+        "options": [
+          "Rewriting local, unpublished commits",
+          "Rewriting a shared branch after push",
+          "Squashing your own feature-branch commits",
+          "Fixing history on main after others pulled"
+        ],
+        "correctIndices": [0, 2],
+        "explanation": "Rebase only unpublished history; rewriting shared branches breaks everyone else's copy.",
+        "optionExplanations": [
+          "Safe: nobody else has the old commits.",
+          "Unsafe: others already based work on the pushed history.",
+          "Safe: local squash before review.",
+          "Unsafe: published history must not be rewritten."
+        ],
+        "estimatedTimeSec": 30
+      },
+      {
+        "id": "q-make-1",
+        "conceptId": "makefile-basics",
+        "topic": "Software Engineering",
+        "elo": 950,
+        "isMultiSelect": false,
+        "question": "What character must start every recipe line in a Makefile rule?",
+        "codeSnippet": "all:\n\techo building...\n\tgcc main.c -o main",
+        "options": ["A space", "A tab", "A semicolon", "A colon"],
+        "correctIndices": [1],
+        "explanation": "Recipe lines must begin with a literal TAB character.",
+        "estimatedTimeSec": 10
+      }
+    ],
+    "sources": [
+      {
+        "id": "src-sysc-l2",
+        "name": "Systèmes & C — cours L2",
+        "count": 3,
+        "importedAt": 1797500000000
+      }
+    ],
+    "chapterNotes": {
+      "Processes & threads": [
+        "fork() returns 0 in the child and the child PID in the parent.",
+        "Always check fork()'s return value: -1 means the call failed."
+      ]
+    }
+  },
+  "progress": {
+    "topicStats": {
+      "Systems & C": {
+        "elo": 1246.4,
+        "answered": 34,
+        "correct": 21,
+        "lastAskedAt": 41,
+        "rd": 58.2,
+        "stability": 4.5,
+        "recentAccuracy": 0.62,
+        "eapLogPost": [-15.4321, -14.2222, -13.0617, -11.9506, -10.8889, -9.8765, -8.9136, -8, -7.1358, -6.321, -5.5556, -4.8395, -4.1728, -3.5556, -2.9877, -2.4691, -2, -1.5802, -1.2099, -0.8889, -0.6173, -0.3951, -0.2222, -0.0988, -0.0247, 0, -0.0247, -0.0988, -0.2222, -0.3951, -0.6173, -0.8889, -1.2099, -1.5802, -2, -2.4691, -2.9877, -3.5556, -4.1728, -4.8395, -5.5556],
+        "eapModelVersion": 2,
+        "lastAnsweredTimestamp": 1798160000000,
+        "lastDiffusionAt": 1798160000000
+      },
+      "Software Engineering": {
+        "elo": 1310.9,
+        "answered": 18,
+        "correct": 12,
+        "lastAskedAt": 39,
+        "rd": 66.5,
+        "stability": 2.8,
+        "recentAccuracy": 0.6667,
+        "eapLogPost": [-21.7024, -20.1799, -18.7128, -17.301, -15.9446, -14.6436, -13.3979, -12.2076, -11.0727, -9.9931, -8.9689, -8, -7.0865, -6.2284, -5.4256, -4.6782, -3.9862, -3.3495, -2.7682, -2.2422, -1.7716, -1.3564, -0.9965, -0.692, -0.4429, -0.2491, -0.1107, -0.0277, 0, -0.0277, -0.1107, -0.2491, -0.4429, -0.692, -0.9965, -1.3564, -1.7716, -2.2422, -2.7682, -3.3495, -3.9862],
+        "eapModelVersion": 2,
+        "lastAnsweredTimestamp": 1798155000000,
+        "lastDiffusionAt": 1798155000000
+      }
+    },
+    "seenQuestionIds": ["q-fork-1", "q-make-1", "q-git-rebase-1"],
+    "questionStats": {
+      "q-fork-1": { "attempts": 3, "correct": 1, "lastSeenAt": 40, "lastAttemptAtMs": 1798160000000 },
+      "q-make-1": { "attempts": 2, "correct": 2, "lastSeenAt": 38, "lastAttemptAtMs": 1798100000000 },
+      "q-git-rebase-1": { "attempts": 1, "correct": 0, "lastSeenAt": 36, "lastAttemptAtMs": 1798060000000 }
+    },
+    "retryQueue": [
+      {
+        "id": "retry-1",
+        "conceptId": "git-rebase",
+        "topic": "Software Engineering",
+        "missedQuestionId": "q-git-rebase-1",
+        "dueAtQuestion": 45,
+        "missedCount": 1
+      }
+    ],
+    "questionNumber": 42,
+    "totalAnswered": 34,
+    "totalCorrect": 21,
+    "lastTopic": "Systems & C",
+    "consecutiveTopicCount": 1,
+    "lastConceptId": "proc-fork",
+    "lastQuestionId": "q-fork-1",
+    "skippedQuestionIds": [],
+    "conceptStats": {
+      "proc-fork": {
+        "conceptId": "proc-fork",
+        "topic": "Systems & C",
+        "attempts": 6,
+        "correct": 4,
+        "streak": 1,
+        "stability": 3.2,
+        "lastSeenAt": 40,
+        "struggleCount": 2,
+        "avgTimeRatio": 1.4,
+        "fsrsDifficulty": 5.5,
+        "lastSeenTimestamp": 1798160000000,
+        "scoreSum": 1.8,
+        "informationSum": 2.4,
+        "independentAttempts": 4,
+        "independentCorrect": 3,
+        "consecutiveFailures": 0,
+        "separatedSuccessCount": 1,
+        "lastIndependentAtMs": 1798160000000,
+        "lastIndependentSuccessAtMs": 1798160000000,
+        "lastFeedbackAtMs": 1798159000000,
+        "status": "needs_review"
+      },
+      "git-rebase": {
+        "conceptId": "git-rebase",
+        "topic": "Software Engineering",
+        "attempts": 4,
+        "correct": 2,
+        "streak": 0,
+        "stability": 2.1,
+        "lastSeenAt": 36,
+        "struggleCount": 1,
+        "avgTimeRatio": 1.1,
+        "fsrsDifficulty": 6.2,
+        "lastSeenTimestamp": 1798060000000,
+        "scoreSum": -0.4,
+        "informationSum": 1.9,
+        "independentAttempts": 3,
+        "independentCorrect": 1,
+        "consecutiveFailures": 1,
+        "separatedSuccessCount": 0,
+        "lastIndependentAtMs": 1798060000000,
+        "lastFailureAtMs": 1798060000000,
+        "status": "priority_review"
+      },
+      "makefile-basics": {
+        "conceptId": "makefile-basics",
+        "topic": "Software Engineering",
+        "attempts": 2,
+        "correct": 2,
+        "streak": 2,
+        "stability": 6.8,
+        "lastSeenAt": 38,
+        "struggleCount": 0,
+        "avgTimeRatio": 0.7,
+        "fsrsDifficulty": 3.1,
+        "lastSeenTimestamp": 1798100000000,
+        "scoreSum": 2.6,
+        "informationSum": 1.2,
+        "independentAttempts": 2,
+        "independentCorrect": 2,
+        "consecutiveFailures": 0,
+        "separatedSuccessCount": 1,
+        "lastIndependentAtMs": 1798100000000,
+        "lastIndependentSuccessAtMs": 1798100000000,
+        "status": "retained"
+      }
+    },
+    "answerHistory": [
+      {
+        "id": "ans-0001",
+        "timestamp": 1798100000000,
+        "questionNumber": 38,
+        "questionId": "q-fork-1",
+        "conceptId": "proc-fork",
+        "topic": "Systems & C",
+        "questionText": "What does fork() return in the child process?",
+        "codeSnippet": "pid_t pid = fork();\nif (pid == 0) {\n    /* child */\n}",
+        "options": ["0", "The child's PID", "The parent's PID", "-1"],
+        "selectedIndices": [1],
+        "correctIndices": [0],
+        "explanation": "fork() returns 0 to the child process and the child's PID to the parent.",
+        "questionElo": 1180,
+        "difficultyTier": "medium",
+        "isCorrect": false,
+        "predictedProb": 0.61,
+        "eloDelta": -14.2,
+        "behavior": {
+          "state": "struggling_engaged",
+          "confidence": 0.72,
+          "expectedTimeMs": 32500,
+          "timeRatio": 2.4,
+          "distractionScore": 0.1,
+          "struggleScore": 0.78,
+          "hesitationScore": 0.4,
+          "guessScore": 0.05,
+          "measurementWeight": 1,
+          "interrupted": false,
+          "learningWeight": 0.8,
+          "summaryKey": "struggling_engaged",
+          "rteFocusScore": 0.9,
+          "logTimeZ": 1.1,
+          "srtScore": 0.3
+        },
+        "telemetry": {
+          "activeTimeMs": 78000,
+          "totalWallTimeMs": 81000,
+          "timeToFirstInteractionMs": 4200,
+          "hoverCount": 9,
+          "hoverSwitches": 4,
+          "uniqueOptionsHovered": 3,
+          "optionHoverMs": [1200, 21000, 30000, 9000],
+          "selectionChanges": 2,
+          "tabBlurCount": 1,
+          "idleMs": 0
+        },
+        "deliveryMode": "adaptive",
+        "isValidAttempt": true
+      },
+      {
+        "id": "ans-0002",
+        "timestamp": 1798155000000,
+        "questionNumber": 41,
+        "questionId": "q-make-1",
+        "conceptId": "makefile-basics",
+        "topic": "Software Engineering",
+        "questionText": "What character must start every recipe line in a Makefile rule?",
+        "codeSnippet": "all:\n\techo building...\n\tgcc main.c -o main",
+        "options": ["A space", "A tab", "A semicolon", "A colon"],
+        "selectedIndices": [1],
+        "correctIndices": [1],
+        "explanation": "Recipe lines must begin with a literal TAB character.",
+        "questionElo": 950,
+        "difficultyTier": "easy",
+        "isCorrect": true,
+        "predictedProb": 0.83,
+        "eloDelta": 6.5,
+        "behavior": {
+          "state": "mastered_fluent",
+          "confidence": 0.88,
+          "expectedTimeMs": 12500,
+          "timeRatio": 0.9,
+          "distractionScore": 0.02,
+          "struggleScore": 0.05,
+          "hesitationScore": 0.1,
+          "guessScore": 0.08,
+          "measurementWeight": 1,
+          "interrupted": false,
+          "learningWeight": 1,
+          "summaryKey": "mastered_fluent",
+          "rteFocusScore": 0.82,
+          "logTimeZ": -0.2,
+          "srtScore": -0.1
+        },
+        "telemetry": {
+          "activeTimeMs": 11000,
+          "totalWallTimeMs": 11500,
+          "timeToFirstInteractionMs": 900,
+          "hoverCount": 3,
+          "hoverSwitches": 1,
+          "uniqueOptionsHovered": 2,
+          "optionHoverMs": [800, 3200, 1500, 600],
+          "selectionChanges": 0,
+          "tabBlurCount": 0,
+          "idleMs": 0
+        },
+        "deliveryMode": "adaptive",
+        "isValidAttempt": true
+      }
+    ],
+    "engineStateVersion": 2,
+    "personalSpeedTau": 0.35,
+    "timingScaleVersion": 2,
+    "difficultyMode": "adaptive",
+    "currentStreak": 2,
+    "bestStreak": 5
+  },
+  "savedDecks": [
+    {
+      "id": "deck-exam-prep",
+      "name": "Exam prep — partiel S3",
+      "savedAt": 1797900000000,
+      "questions": [
+        {
+          "id": "q-make-1",
+          "conceptId": "makefile-basics",
+          "topic": "Software Engineering",
+          "elo": 950,
+          "isMultiSelect": false,
+          "question": "What character must start every recipe line in a Makefile rule?",
+          "codeSnippet": "all:\n\techo building...\n\tgcc main.c -o main",
+          "options": ["A space", "A tab", "A semicolon", "A colon"],
+          "correctIndices": [1],
+          "explanation": "Recipe lines must begin with a literal TAB character.",
+          "estimatedTimeSec": 10
+        }
+      ],
+      "category": "Software Engineering"
+    }
+  ],
+  "deckProgress": {
+    "deck-exam-prep": {
+      "topicStats": {
+        "Software Engineering": {
+          "elo": 1012.5,
+          "answered": 4,
+          "correct": 3,
+          "lastAskedAt": 5
+        }
+      },
+      "seenQuestionIds": ["q-make-1"],
+      "questionStats": {
+        "q-make-1": { "attempts": 4, "correct": 3, "lastSeenAt": 5 }
+      },
+      "retryQueue": [],
+      "questionNumber": 6,
+      "totalAnswered": 4,
+      "totalCorrect": 3,
+      "lastTopic": "Software Engineering",
+      "consecutiveTopicCount": 2,
+      "lastConceptId": "makefile-basics",
+      "lastQuestionId": "q-make-1",
+      "skippedQuestionIds": [],
+      "conceptStats": {},
+      "answerHistory": [],
+      "engineStateVersion": 2,
+      "timingScaleVersion": 2,
+      "difficultyMode": "adaptive",
+      "currentStreak": 1,
+      "bestStreak": 3
+    }
+  },
+  "activeDeckId": "deck-exam-prep",
+  "subjectCategories": ["Systems & C", "Software Engineering"],
+  "mistakes": {
+    "version": 1,
+    "entries": [
+      {
+        "questionKey": "9f2c1a7b4e6d5c83",
+        "conceptId": "proc-fork",
+        "topic": "Systems & C",
+        "label": "What does fork() return in the child process?",
+        "lastWrongOptions": ["The child's PID"],
+        "missCount": 2,
+        "lastMissedAtMs": 1798100000000
+      },
+      {
+        "questionKey": "3d81be02c7f94a56",
+        "conceptId": "git-rebase",
+        "topic": "Software Engineering",
+        "label": "Which of these are safe uses of git rebase?",
+        "lastWrongOptions": ["Rewriting a shared branch after push"],
+        "missCount": 1,
+        "lastMissedAtMs": 1798060000000
+      }
+    ]
+  }
+}
