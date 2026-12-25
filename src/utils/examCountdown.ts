@@ -177,10 +177,16 @@ export function setDeckExamDate(
   const next: ExamDateMap = { ...map, [key]: cleanDate };
   const keys = Object.keys(next);
   if (keys.length > MAX_EXAM_DATE_ENTRIES) {
-    // Always preserve the newly updated `key` (even if numeric, since JS enumerates
-    // integer-index keys first before insertion-ordered string keys) and keep the
-    // most recent MAX_EXAM_DATE_ENTRIES - 1 other entries.
+    // Always preserve the newly updated `key`, and evict the oldest/earliest
+    // exam dates first (ISO YYYY-MM-DD sorts chronologically) so numeric deck
+    // IDs are never unfairly evicted ahead of older string keys (NB-15).
     const otherKeys = keys.filter((k) => k !== key);
+    otherKeys.sort((a, b) => {
+      const da = next[a];
+      const db = next[b];
+      if (da !== db) return da < db ? -1 : 1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
     const keptOthers = otherKeys.slice(
       Math.max(0, otherKeys.length - (MAX_EXAM_DATE_ENTRIES - 1))
     );

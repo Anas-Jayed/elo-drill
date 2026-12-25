@@ -1,1 +1,17 @@
-tests/fixtures/*.json text eol=lf
+# Enforce consistent LF line endings across platforms (NB-04).
+* text=auto eol=lf
+
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Preserve exact bytes of SHA-256-pinned frozen backup compatibility fixtures.
+tests/fixtures/*.json -text

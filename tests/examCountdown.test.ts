@@ -160,6 +160,18 @@ test('setDeckExamDate preserves numeric deck IDs at capacity and resists prototy
   assert.equal(Object.keys(afterNumeric).length, MAX_EXAM_DATE_ENTRIES);
   assert.equal(getDeckExamDate(afterNumeric, '42'), '2026-07-01');
 
+  // NB-15: An existing numeric deck with a LATER exam date is never evicted ahead
+  // of a string deck with an OLDER/past exam date when another entry is added.
+  const mixed: Record<string, string> = { '42': '2027-06-20', 'deck-oldest': '2025-01-10' };
+  for (let i = 0; i < MAX_EXAM_DATE_ENTRIES - 2; i++) {
+    mixed[`deck-${i}`] = '2026-06-15';
+  }
+  const afterExtra = setDeckExamDate(mixed, 'deck-new', '2027-01-15');
+  assert.equal(Object.keys(afterExtra).length, MAX_EXAM_DATE_ENTRIES);
+  assert.equal(getDeckExamDate(afterExtra, '42'), '2027-06-20');
+  assert.equal(getDeckExamDate(afterExtra, 'deck-new'), '2027-01-15');
+  assert.equal(getDeckExamDate(afterExtra, 'deck-oldest'), null);
+
   // Reserved prototype keys map to fallback or are dropped during validation
   assert.equal(resolveExamDeckKey('__proto__'), FALLBACK_DECK_KEY);
   assert.equal(resolveExamDeckKey('constructor'), FALLBACK_DECK_KEY);

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildGenerationPrompt,
   buildRepairPrompt,
+  callOpenAiCompatible,
   chunkNotes,
   findOrphanConcepts,
 } from '../scripts/generate-pool';
@@ -69,4 +70,53 @@ test('buildRepairPrompt embeds validation errors and bad output snippet', () => 
   const prompt = buildRepairPrompt('[{"id":"x"}]', ['Item #1 (x): "options" must be an array of exactly 4 strings.']);
   assert.match(prompt, /failed ELO Drill schema validation/);
   assert.match(prompt, /exactly 4 strings/);
+});
+
+test('NB-05: callOpenAiCompatible supports custom systemPrompt/maxTokens and bounded 429 retries', async () => {
+  const seenRequests: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+  let callCount = 0;
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    callCount += 1;
+    seenRequests.push({
+      url: String(input),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+    });
+    if (callCount === 1) {
+      return new Response('rate limited', { status: 429 });
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: '[{"id":"ok"}]' } }],
+        usage: { prompt_tokens: 120, completion_tokens: 45 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const result = await callOpenAiCompatible({
+    baseUrl: 'https://example.invalid/v1///',
+    apiKey: 'test-key-not-real',
+    model: 'demo-model',
+    prompt: 'Generate 2 questions.',
+    systemPrompt: 'Custom law professor prompt.',
+    temperature: 0.1,
+    maxTokens: 2048,
+    maxRetries: 2,
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(result.content, '[{"id":"ok"}]');
+  assert.equal(result.promptTokens, 120);
+  assert.equal(result.completionTokens, 45);
+  assert.equal(result.attempts, 2);
+  assert.equal(seenRequests[0].url, 'https://example.invalid/v1/chat/completions');
+  assert.equal(seenRequests[0].headers.Authorization, 'Bearer test-key-not-real');
+  assert.equal(seenRequests[0].body.max_tokens, 2048);
+  assert.equal(seenRequests[0].body.temperature, 0.1);
+  assert.equal(
+    ((seenRequests[0].body.messages as Array<{ content: string }>)[0]).content,
+    'Custom law professor prompt.'
+  );
 });

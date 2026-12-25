@@ -2,7 +2,14 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { mergeQuestionPools, parseQuestionsJson } from '../src/engine/poolParser';
+import {
+  callOpenAiCompatible,
+  type OpenAiCompatibleParams,
+  type OpenAiCompatibleResult,
+} from './lib/openaiClient';
 import type { PoolQuestion } from '../src/types/quiz';
+
+export { callOpenAiCompatible, type OpenAiCompatibleParams, type OpenAiCompatibleResult };
 import { analyzePoolText } from './validate-pool';
 
 export interface PromptOptions {
@@ -215,56 +222,6 @@ export function buildRepairPrompt(badOutput: string, errors: string[]): string {
     'Previous output:',
     badOutput.slice(0, 12000),
   ].join('\n');
-}
-
-interface ChatCompletionResponse {
-  choices?: Array<{ message?: { content?: string } }>;
-  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-}
-
-async function callOpenAiCompatible(params: {
-  baseUrl: string;
-  apiKey?: string;
-  model: string;
-  prompt: string;
-}): Promise<{ content: string; promptTokens: number; completionTokens: number }> {
-  const endpoint = `${params.baseUrl.replace(/\/+$/, '')}/chat/completions`;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (params.apiKey) {
-    headers.Authorization = `Bearer ${params.apiKey}`;
-  }
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    signal: AbortSignal.timeout(60_000),
-    body: JSON.stringify({
-      model: params.model,
-      temperature: 0.3,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You are a careful computer-science exam author. Output strictly valid JSON matching the requested schema and never fabricate facts outside the supplied notes.',
-        },
-        { role: 'user', content: params.prompt },
-      ],
-    }),
-  });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`API ${res.status} from ${endpoint}: ${body.slice(0, 300)}`);
-  }
-
-  const data = (await res.json()) as ChatCompletionResponse;
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) throw new Error('Empty completion content returned by API.');
-  return {
-    content,
-    promptTokens: data.usage?.prompt_tokens ?? 0,
-    completionTokens: data.usage?.completion_tokens ?? 0,
-  };
 }
 
 function isDirectRun(): boolean {

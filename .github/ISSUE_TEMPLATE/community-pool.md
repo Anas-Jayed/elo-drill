@@ -12,6 +12,7 @@ labels: community-pool
 - **Number of questions & topics:**
 
 ## Validation Checklist
-- [ ] All questions are original or openly licensed (no copyrighted slides/exams)
+- [ ] All questions are original or openly licensed under **CC BY 4.0** (no copyrighted slides/past exams)
 - [ ] Passed `npm run validate-pool -- <file.json> --strict`
 - [ ] Concept twins (`conceptId`) included where possible
+- [ ] Checked strictly-longest key rate (`npm run validate-pool -- <file.json> --pipeline`)
