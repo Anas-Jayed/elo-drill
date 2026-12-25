@@ -1220,6 +1220,10 @@ export default function App() {
   ]);
 
   const effectiveView: AppView = pool.length === 0 ? 'pools' : view;
+  const activePoolTitle = useMemo(() => {
+    const activeDeck = savedDecks.find((d) => d.id === activeDeckId);
+    return activeDeck?.name ?? sources[0]?.name ?? 'ELO Drill';
+  }, [savedDecks, activeDeckId, sources]);
   const parSeconds =
     currentQuestion?.expectedTimeMs && session.mode === 'code_blitz'
       ? Math.max(
@@ -1265,7 +1269,9 @@ export default function App() {
           <CourseMapPanel
             pool={pool}
             progress={progress}
+            mistakeStore={mistakeStore}
             chapterNotes={chapterNotes}
+            poolTitle={activePoolTitle}
             lang={lang}
             onBack={() => setView('quiz')}
             onDrillTopic={handleDrillTopic}

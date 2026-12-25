@@ -2,7 +2,10 @@ import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  Check,
   ChevronDown,
+  Download,
+  FileText,
   Play,
   ShieldAlert,
   ShieldCheck,
@@ -10,16 +13,24 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { computeChapterOverviews } from '../engine/eloEngine';
+import type { MistakeStore } from '../engine/mistakeNotebook';
 import { computeExamReadinessPrediction } from '../engine/psychometrics';
 import type { ChapterOverview, PoolQuestion, UserProgress } from '../types/quiz';
 import { FormatCodeText } from '../utils/formatCodeText';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import {
+  buildAnkiTsv,
+  buildPrintableCheatSheetHtml,
+  selectWeakQuestionsForExport,
+} from '../utils/studyExports';
 import { tierLabel } from '../utils/tierLabel';
 
 interface CourseMapPanelProps {
   pool: PoolQuestion[];
   progress: UserProgress;
+  mistakeStore?: MistakeStore;
   chapterNotes?: Record<string, string[]>;
+  poolTitle?: string;
   lang: Lang;
   onBack: () => void;
   onDrillTopic: (topic: string) => void;
@@ -57,7 +68,9 @@ function tierBadge(
 export function CourseMapPanel({
   pool,
   progress,
+  mistakeStore,
   chapterNotes,
+  poolTitle,
   lang,
   onBack,
   onDrillTopic,
@@ -74,6 +87,62 @@ export function CourseMapPanel({
     [pool, progress]
   );
   const [openRecapTopic, setOpenRecapTopic] = useState<string | null>(null);
+  const [ankiNotice, setAnkiNotice] = useState<string | null>(null);
+
+  const handleExportAnki = () => {
+    if (pool.length === 0) return;
+    try {
+      const selection = selectWeakQuestionsForExport(pool, progress, mistakeStore);
+      const tsv = buildAnkiTsv(selection.questions, {
+        lang,
+        includeHeaders: true,
+        includeHint: true,
+        mistakeKeys: selection.mistakeKeys,
+      });
+      const blob = new Blob([tsv], { type: 'text/tab-separated-values;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `elo-drill-anki-${new Date().toISOString().slice(0, 10)}.tsv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setAnkiNotice(t.ankiExportedNotice(selection.questions.length, selection.mode === 'weak'));
+      setTimeout(() => setAnkiNotice(null), 2600);
+    } catch {
+      // Export unavailable in this browser context
+    }
+  };
+
+  const handleOpenCheatSheet = () => {
+    if (pool.length === 0) return;
+    try {
+      const html = buildPrintableCheatSheetHtml({
+        pool,
+        progress,
+        mistakeStore,
+        chapterNotes,
+        examPrediction: examNow,
+        lang,
+        title: poolTitle || 'ELO Drill',
+      });
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const win = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!win) {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `elo-drill-cheatsheet-${new Date().toISOString().slice(0, 10)}.html`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      // Export unavailable in this browser context
+    }
+  };
 
   return (
     <motion.div
@@ -90,17 +159,41 @@ export function CourseMapPanel({
           </h2>
           <p className="mt-0.5 text-xs text-[#94A3B8]">{t.courseMapSubtitle}</p>
         </div>
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#334155] hover:bg-[#172033] hover:text-[#F8FAFC]"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          <span>{t.backToPractice}</span>
-          <kbd className="rounded border border-[#1E293B] bg-[#0F1522] px-1 font-mono text-[10px] text-[#64748B]">
-            Esc
-          </kbd>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportAnki}
+            disabled={pool.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:bg-[#172033] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {ankiNotice ? (
+              <Check className="h-3.5 w-3.5 text-[#34D399]" />
+            ) : (
+              <Download className="h-3.5 w-3.5 text-[#7DD3FC]" />
+            )}
+            <span>{ankiNotice ?? t.exportAnkiBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenCheatSheet}
+            disabled={pool.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:bg-[#172033] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <FileText className="h-3.5 w-3.5 text-[#7DD3FC]" />
+            <span>{t.exportCheatSheetBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#334155] hover:bg-[#172033] hover:text-[#F8FAFC]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{t.backToPractice}</span>
+            <kbd className="rounded border border-[#1E293B] bg-[#0F1522] px-1 font-mono text-[10px] text-[#64748B]">
+              Esc
+            </kbd>
+          </button>
+        </div>
       </div>
 
       {/* Blueprint-stratified Bayesian exam predictive distribution (Today vs +7 days, no study) */}

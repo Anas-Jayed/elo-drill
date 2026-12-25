@@ -8,9 +8,14 @@ import {
   X,
 } from 'lucide-react';
 import type { AnswerHistoryEntry, BehavioralState, PoolQuestion } from '../types/quiz';
-import { computePoolQuestionKeys, type MistakeStore } from '../engine/mistakeNotebook';
+import {
+  computePoolQuestionKeys,
+  questionKey,
+  type MistakeStore,
+} from '../engine/mistakeNotebook';
 import { FormatCodeText } from '../utils/formatCodeText';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import { buildAnkiTsv } from '../utils/studyExports';
 
 interface HistoryPanelProps {
   answerHistory: AnswerHistoryEntry[];
@@ -140,6 +145,41 @@ export function HistoryPanel({
   const tierLabel = (tier: AnswerHistoryEntry['difficultyTier']): string =>
     tier === 'easy' ? t.diffEasy : tier === 'medium' ? t.diffMedium : t.diffHard;
 
+  const unresolvedMistakeQuestions = useMemo(() => {
+    const unresolvedKeys = new Set(
+      mistakeStore.entries
+        .filter((e) => e.resolvedAtMs === undefined)
+        .map((e) => e.questionKey)
+    );
+    const matching = pool.filter((q) =>
+      unresolvedKeys.has(questionKey(q.question, q.options, q.codeSnippet ?? undefined))
+    );
+    return { matching, unresolvedKeys };
+  }, [mistakeStore, pool]);
+
+  const handleExportAnkiMistakes = () => {
+    if (unresolvedMistakeQuestions.matching.length === 0) return;
+    try {
+      const tsv = buildAnkiTsv(unresolvedMistakeQuestions.matching, {
+        lang,
+        includeHeaders: true,
+        includeHint: true,
+        mistakeKeys: unresolvedMistakeQuestions.unresolvedKeys,
+      });
+      const blob = new Blob([tsv], { type: 'text/tab-separated-values;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `elo-drill-mistakes-anki-${new Date().toISOString().slice(0, 10)}.tsv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Export unavailable in this browser context
+    }
+  };
+
   const handleExport = () => {
     try {
       const blob = new Blob([JSON.stringify(answerHistory, null, 2)], {
@@ -168,7 +208,16 @@ export function HistoryPanel({
             {answerHistory.length}
           </span>
         </h2>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportAnkiMistakes}
+            disabled={unresolvedMistakeQuestions.matching.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:bg-[#172033] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5 text-[#7DD3FC]" />
+            <span>{t.exportAnkiMistakesBtn}</span>
+          </button>
           <button
             type="button"
             onClick={handleExport}

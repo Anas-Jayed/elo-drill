@@ -371,6 +371,11 @@ export const UI_TEXT = {
     scratchpadPlaceholder: 'Write rough work, trace variables, or switch to Pen to draw...',
     copyPoolLink: 'Copy link',
     poolLinkCopied: 'Link copied',
+    exportAnkiBtn: 'Anki TSV',
+    exportAnkiMistakesBtn: 'Anki TSV (Mistakes)',
+    exportCheatSheetBtn: 'Cheat Sheet',
+    ankiExportedNotice: (n: number, weakOnly: boolean) =>
+      weakOnly ? `Exported ${n} weak cards` : `Exported ${n} cards`,
   },
   fr: {
     answeredZero: '0 répondu',
@@ -717,5 +722,10 @@ export const UI_TEXT = {
     scratchpadPlaceholder: 'Écris tes calculs, trace des variables ou passe au Stylo pour dessiner...',
     copyPoolLink: 'Copier le lien',
     poolLinkCopied: 'Lien copié',
+    exportAnkiBtn: 'Anki TSV',
+    exportAnkiMistakesBtn: 'Anki TSV (Erreurs)',
+    exportCheatSheetBtn: 'Fiche PDF',
+    ankiExportedNotice: (n: number, weakOnly: boolean) =>
+      weakOnly ? `${n} cartes fragiles exportées` : `${n} cartes exportées`,
   },
 } as const;
