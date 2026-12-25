@@ -141,3 +141,114 @@ test('buildPrintableCheatSheetHtml strictly escapes all dynamic content and rend
   assert.match(html, /&lt;not = NULL&gt;/);
   assert.equal(escapeHtml(`"a" & 'b'`), '&quot;a&quot; &amp; &#39;b&#39;');
 });
+
+test('XSS escaping: buildPrintableCheatSheetHtml neutralizes hostile payloads across every dynamic field', () => {
+  const xssPool: PoolQuestion[] = [
+    {
+      id: 'xss-1',
+      conceptId: 'c-xss',
+      topic: `<img src=x onerror="alert('topic')">`,
+      elo: 1300,
+      question: `<svg onload=alert(1)> & "double" 'single'`,
+      codeSnippet: `</code></pre><script>alert('snippet')</script>`,
+      options: [
+        `<iframe src="javascript:alert(1)"></iframe>`,
+        `benign-b`,
+        `benign-c`,
+        `benign-d`,
+      ],
+      correctIndices: [0],
+      isMultiSelect: false,
+      explanation: `"><b onmouseover="alert('expl')">hover</b>`,
+      hint: `<script>alert('hint')</script>`,
+    },
+  ];
+  const progress = createInitialProgress([xssPool[0].topic]);
+  const html = buildPrintableCheatSheetHtml({
+    pool: xssPool,
+    progress,
+    lang: 'fr',
+    title: `</title><script>alert("title")</script>`,
+    chapterNotes: {
+      [`Topic <script>alert('note-topic')</script>`]: [
+        `<a href="javascript:alert(1)">click</a> & "quoted"`,
+      ],
+    },
+    generatedAt: new Date('2026-12-25T10:00:00Z'),
+  });
+
+  // Zero raw injectable HTML tags or closing-tag breakouts anywhere in output
+  for (const forbidden of [
+    '<script>',
+    '</title><script>',
+    '</code></pre><script>',
+    '<img src=x',
+    '<svg onload=',
+    '<iframe src=',
+    '<a href="javascript:',
+    '<b onmouseover=',
+  ]) {
+    assert.equal(
+      html.includes(forbidden),
+      false,
+      `unescaped XSS fragment leaked into cheat sheet HTML: ${forbidden}`
+    );
+  }
+
+  // Escaped forms are faithfully preserved for display
+  assert.ok(html.includes('&lt;/title&gt;&lt;script&gt;alert(&quot;title&quot;)&lt;/script&gt;'));
+  assert.ok(html.includes('&lt;img src=x onerror=&quot;alert(&#39;topic&#39;)&quot;&gt;'));
+  assert.ok(html.includes('&lt;svg onload=alert(1)&gt; &amp; &quot;double&quot; &#39;single&#39;'));
+  assert.ok(html.includes('&lt;/code&gt;&lt;/pre&gt;&lt;script&gt;alert(&#39;snippet&#39;)&lt;/script&gt;'));
+  assert.ok(html.includes('&lt;iframe src=&quot;javascript:alert(1)&quot;&gt;&lt;/iframe&gt;'));
+  assert.ok(html.includes('&quot;&gt;&lt;b onmouseover=&quot;alert(&#39;expl&#39;)&quot;&gt;hover&lt;/b&gt;'));
+  assert.ok(html.includes('Topic &lt;script&gt;alert(&#39;note-topic&#39;)&lt;/script&gt;'));
+  assert.ok(html.includes('&lt;a href=&quot;javascript:alert(1)&quot;&gt;click&lt;/a&gt; &amp; &quot;quoted&quot;'));
+});
+
+test('XSS escaping: buildAnkiTsv escapes hostile payloads across all fields and preserves 3-column TSV framing', () => {
+  const xssPool: PoolQuestion[] = [
+    {
+      id: 'tsv-xss-1',
+      conceptId: 'c-tsv-1',
+      topic: `<script>t()</script>\twith-tab`,
+      elo: 1150,
+      question: `<img src=x onerror=alert(1)>\nline2`,
+      codeSnippet: `</pre><svg onload=alert(2)>\tcol`,
+      options: [
+        `<script>opt0()</script>`,
+        `<iframe src="javascript:alert(3)">`,
+        `safe-c`,
+        `safe-d`,
+      ],
+      correctIndices: [0, 1],
+      isMultiSelect: true,
+      explanation: `<b>raw</b> & "q" 's'\twith-tab`,
+      hint: `<a href="javascript:alert(4)">hint</a>`,
+    },
+  ];
+  const tsv = buildAnkiTsv(xssPool, {
+    lang: 'en',
+    includeHint: true,
+    extraTags: [`<script>tag</script>`, `tab\tinjected`],
+  });
+
+  const lines = tsv.trimEnd().split('\n');
+  assert.equal(lines.length, 4); // 3 headers + 1 note
+  const cols = lines[3].split('\t');
+  assert.equal(cols.length, 3, 'hostile tabs/newlines must never corrupt TSV column count');
+  const [front, back, tags] = cols;
+
+  for (const forbidden of ['<script>', '<img src=x', '<svg onload=', '<iframe', '<a href=', '<b>raw</b>']) {
+    assert.equal(front.includes(forbidden), false, `front leaked ${forbidden}`);
+    assert.equal(back.includes(forbidden), false, `back leaked ${forbidden}`);
+    assert.equal(tags.includes(forbidden), false, `tags leaked ${forbidden}`);
+  }
+  assert.ok(front.includes('&lt;script&gt;t()&lt;/script&gt;'));
+  assert.ok(front.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(front.includes('&lt;/pre&gt;&lt;svg onload=alert(2)&gt;'));
+  assert.ok(front.includes('&lt;a href=&quot;javascript:alert(4)&quot;&gt;hint&lt;/a&gt;'));
+  assert.ok(back.includes('&lt;script&gt;opt0()&lt;/script&gt;'));
+  assert.ok(back.includes('&lt;iframe src=&quot;javascript:alert(3)&quot;&gt;'));
+  assert.ok(back.includes('&lt;b&gt;raw&lt;/b&gt; &amp; &quot;q&quot; &#39;s&#39;'));
+});

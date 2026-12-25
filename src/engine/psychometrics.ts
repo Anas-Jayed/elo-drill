@@ -42,7 +42,32 @@ export const PSYCHOMETRICS = {
   /** Neutral starting topic ability prior: N(0, 1.25^2) -> Elo N(1200, 250^2). */
   PRIOR_MEAN: 0,
   PRIOR_SD: 1.25,
+
+  /**
+   * Default item-difficulty uncertainty prior SD (logit units) for uncalibrated
+   * LLM-authored items (`0.50` logit ≈ `100` Elo SD).
+   * Tempered 3-point Gauss-Hermite quadrature prevents overconfident EAP
+   * updates when LLM-assigned `elo` tags underestimate or noisily rank true
+   * human difficulty (Brant et al. 2026 arXiv:2602.06631; Wang et al. 2026
+   * arXiv:2607.28634; Hoyl 2026 arXiv:2602.00034). Empirically calibrated
+   * items use `sigmaB = 0`.
+   */
+  LLM_DIFFICULTY_SIGMA_B: 0.5,
+
+  /**
+   * Default shared deck-wide practice-to-exam difficulty shift SD (logit units)
+   * for uncalibrated LLM-authored decks (`0.50` logit ≈ `100` Elo SD).
+   * Marginalized via an outermost 3-point Gauss-Hermite quadrature loop in
+   * `computeExamReadinessPrediction` so correlated deck-wide bias widens the
+   * `/20` prediction interval rather than cancelling across items.
+   */
+  LLM_DIFFICULTY_SIGMA_SHIFT: 0.5,
+
+  /** Safety upper bound on `sigmaB` / `sigmaShift` (logit units) for 3-point Gauss-Hermite quadrature stability. */
+  MAX_DIFFICULTY_SIGMA_B: 2.0,
 } as const;
+
+export type ItemCalibrationStatus = 'calibrated' | 'llm_uncalibrated';
 
 /**
  * ELO Drill v2 Step 3 — Regularized Concept Evidence & Separation Constants.
@@ -393,6 +418,34 @@ function stableSigmoid(z: number): number {
 }
 
 /**
+ * Convert an item-difficulty standard deviation on the Elo scale (e.g. 100 Elo)
+ * to latent logit units `sigmaB = eloSd / ELO_SCALE`, clamped to
+ * `[0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B]`. Non-finite or non-positive values map to `0`.
+ */
+export function eloSdToSigmaB(eloSd: number): number {
+  if (!Number.isFinite(eloSd) || eloSd <= 0) return 0;
+  return clamp(eloSd / ELO_SCALE, 0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B);
+}
+
+/**
+ * Resolve the difficulty-uncertainty parameter `sigmaB` (logit units) for an item:
+ * - When a finite `explicitSigmaB` is provided (including `0`), it takes precedence
+ *   and is clamped to `[0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B]`.
+ * - Otherwise `'llm_uncalibrated'` maps to `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B`
+ *   (`0.50` logit ≈ `100` Elo SD).
+ * - `'calibrated'` (the canonical pointwise 3PL baseline) maps to `0`.
+ */
+export function resolveItemSigmaB(
+  calibration: ItemCalibrationStatus = 'calibrated',
+  explicitSigmaB?: number
+): number {
+  if (typeof explicitSigmaB === 'number' && Number.isFinite(explicitSigmaB)) {
+    return clamp(explicitSigmaB, 0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B);
+  }
+  return calibration === 'llm_uncalibrated' ? PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B : 0;
+}
+
+/**
  * 3-Parameter Logistic (3PL-IRT) pointwise probability of a correct response:
  *   P(X = 1 | theta) = c + (1 - c) / (1 + exp(-a * (theta - b)))
  * With default a = Math.LN10 / 2, equals c + (1 - c) / (1 + 10^((qElo - Elo) / 400)).
@@ -409,6 +462,80 @@ export function irt3plProb(
   const b = Number.isFinite(difficultyTheta) ? difficultyTheta : 0;
   const p = c + (1 - c) * stableSigmoid(a * (th - b));
   return clamp(p, 1e-12, 1 - 1e-12);
+}
+
+/**
+ * 3PL-IRT probability marginalized over Gaussian item-difficulty uncertainty
+ * `b ~ N(b0, sigmaB^2)` via 3-point probabilists' Gauss-Hermite quadrature
+ * (nodes `b0 ± sqrt(3) * sigmaB`, weights `1/6, 2/3, 1/6`).
+ * Reduces identically to `irt3plProb` when `sigmaB <= 0`.
+ */
+export function marginalized3plProb(
+  theta: number,
+  difficultyTheta: number,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION,
+  guessing: number = PSYCHOMETRICS.GUESS_SINGLE,
+  sigmaB = 0
+): number {
+  const sb =
+    Number.isFinite(sigmaB) && sigmaB > 0
+      ? clamp(sigmaB, 0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B)
+      : 0;
+  if (sb <= 0) {
+    return irt3plProb(theta, difficultyTheta, discrimination, guessing);
+  }
+  const c = clamp(guessing, 0, 0.5);
+  const a = clamp(discrimination, 0.2, 3.0);
+  const th = Number.isFinite(theta) ? theta : 0;
+  const b0 = Number.isFinite(difficultyTheta) ? difficultyTheta : 0;
+  const offset = SQRT3 * sb;
+  const pk =
+    (irt3plProb(th, b0 - offset, a, c) +
+      4 * irt3plProb(th, b0, a, c) +
+      irt3plProb(th, b0 + offset, a, c)) /
+    6;
+  return clamp(pk, 1e-12, 1 - 1e-12);
+}
+
+/**
+ * Exact Bernoulli Fisher Information `I(theta) = (dP/dtheta)^2 / (P * (1 - P))`
+ * for the 3-point Gauss-Hermite marginalized 3PL curve (`sigmaB >= 0`).
+ * Reduces algebraically to `fisher3plInfo` when `sigmaB <= 0`.
+ */
+export function marginalized3plFisherInfo(
+  theta: number,
+  difficultyTheta: number,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION,
+  guessing: number = PSYCHOMETRICS.GUESS_SINGLE,
+  sigmaB = 0
+): number {
+  const c = clamp(guessing, 0, 0.5);
+  const a = clamp(discrimination, 0.2, 3.0);
+  const th = Number.isFinite(theta) ? theta : 0;
+  const b0 = Number.isFinite(difficultyTheta) ? difficultyTheta : 0;
+  const sb =
+    Number.isFinite(sigmaB) && sigmaB > 0
+      ? clamp(sigmaB, 0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B)
+      : 0;
+
+  if (sb <= 0) {
+    return fisher3plInfo(irt3plProb(th, b0, a, c), c, a);
+  }
+
+  const inv1mC = 1 / (1 - c);
+  const offset = SQRT3 * sb;
+  const pMinus = irt3plProb(th, b0 - offset, a, c);
+  const p0 = irt3plProb(th, b0, a, c);
+  const pPlus = irt3plProb(th, b0 + offset, a, c);
+
+  const dMinus = a * Math.max(0, pMinus - c) * (1 - pMinus) * inv1mC;
+  const d0 = a * Math.max(0, p0 - c) * (1 - p0) * inv1mC;
+  const dPlus = a * Math.max(0, pPlus - c) * (1 - pPlus) * inv1mC;
+
+  const pMarg = clamp((pMinus + 4 * p0 + pPlus) / 6, 1e-12, 1 - 1e-12);
+  const dMarg = (dMinus + 4 * d0 + dPlus) / 6;
+  const info = (dMarg * dMarg) / (pMarg * (1 - pMarg));
+  return Number.isFinite(info) && info > 0 ? info : 0;
 }
 
 /** Precomputed 41-node response curve for a static item configuration. */
@@ -443,7 +570,10 @@ export function getItemCurveByParams(
   const safeElo = Number.isFinite(itemElo) ? itemElo : ELO_CENTER;
   const c = clamp(guessing, 0, 0.5);
   const a = clamp(discrimination, 0.2, 3.0);
-  const sb = Math.max(0, Number.isFinite(sigmaB) ? sigmaB : 0);
+  const sb =
+    Number.isFinite(sigmaB) && sigmaB > 0
+      ? clamp(sigmaB, 0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B)
+      : 0;
   const key = `${safeElo}:${c}:${a}:${sb}`;
 
   const cached = itemCurveCache.get(key);
@@ -763,13 +893,18 @@ export function computeKlInformation(
   logPost: number[] | undefined,
   itemElo: number,
   guessing: number = PSYCHOMETRICS.GUESS_SINGLE,
-  discrimination: number = PSYCHOMETRICS.DISCRIMINATION
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION,
+  sigmaB = 0
 ): number {
   const probs = logPostToProbs(logPost);
   const { theta: thetaHat } = summarizeEapPosterior(logPost);
   const b = eloToTheta(itemElo);
-  const pHat = irt3plProb(thetaHat, b, discrimination, guessing);
-  const curve = getItemCurveByParams(itemElo, guessing, discrimination, 0);
+  const sb =
+    Number.isFinite(sigmaB) && sigmaB > 0
+      ? clamp(sigmaB, 0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B)
+      : 0;
+  const pHat = marginalized3plProb(thetaHat, b, discrimination, guessing, sb);
+  const curve = getItemCurveByParams(itemElo, guessing, discrimination, sb);
 
   let kl = 0;
   for (let k = 0; k < EAP_GRID_SIZE; k++) {
@@ -781,6 +916,82 @@ export function computeKlInformation(
       (pHat * Math.log(pHat / pk) + (1 - pHat) * Math.log((1 - pHat) / (1 - pk)));
   }
   return Number.isFinite(kl) ? Math.max(0, kl) : 0;
+}
+
+/**
+ * Discrete `(1 - alpha)` equal-tailed credible interval node bounds `[lowIdx, highIdx]`
+ * on the 41-node EAP quadrature grid (`alpha = 0.05` -> 95% credible interval,
+ * 2.5th to 97.5th CDF percentiles).
+ */
+export function posteriorCredibleIntervalIndices(
+  probs: Float64Array,
+  alpha = 0.05
+): { lowIdx: number; highIdx: number } {
+  const safeAlpha = Number.isFinite(alpha) ? clamp(alpha, 1e-6, 0.99) : 0.05;
+  const lowerTarget = safeAlpha / 2;
+  const upperTarget = 1 - safeAlpha / 2;
+
+  let cdf = 0;
+  let lowIdx = -1;
+  let highIdx = EAP_GRID_SIZE - 1;
+  for (let k = 0; k < EAP_GRID_SIZE; k++) {
+    cdf += probs[k];
+    if (lowIdx === -1 && cdf >= lowerTarget - 1e-12) {
+      lowIdx = k;
+    }
+    if (cdf >= upperTarget - 1e-12) {
+      highIdx = k;
+      break;
+    }
+  }
+  if (lowIdx === -1) lowIdx = 0;
+  if (highIdx < lowIdx) highIdx = lowIdx;
+  return { lowIdx, highIdx };
+}
+
+/**
+ * Chen (2025, Behavior Research Methods, 57:13428) MaxiMin Information (MMI)
+ * CAT item-selection criterion over the student's `(1 - alpha)` credible interval:
+ *   MMI_i = min_{theta in CI_{1-alpha}} I_i(theta)
+ *
+ * When posterior uncertainty is wide (early in a session), MMI favors items
+ * that retain solid Fisher information across the entire credible interval; as
+ * the posterior narrows, MMI smoothly converges to Maximum Fisher Information
+ * (MFI) at `theta_hat`. Supports both pointwise (`sigmaB = 0`) and marginalized
+ * (`sigmaB > 0`) 3PL item curves.
+ */
+export function computeMaxiMinInformation(
+  logPost: number[] | undefined,
+  itemElo: number,
+  isMultiSelect = false,
+  sigmaB = 0,
+  discrimination: number = PSYCHOMETRICS.DISCRIMINATION,
+  alpha = 0.05
+): number {
+  const probs = logPostToProbs(logPost);
+  const { lowIdx, highIdx } = posteriorCredibleIntervalIndices(probs, alpha);
+  const c = guessingFloor(isMultiSelect);
+  const a = clamp(discrimination, 0.2, 3.0);
+  const b0 = eloToTheta(itemElo);
+  const sb =
+    Number.isFinite(sigmaB) && sigmaB > 0
+      ? clamp(sigmaB, 0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B)
+      : 0;
+
+  let minInfo = Infinity;
+  if (sb <= 0) {
+    const curve = getItemCurveByParams(itemElo, c, a, 0);
+    for (let k = lowIdx; k <= highIdx; k++) {
+      const info = fisher3plInfo(curve.p[k], c, a);
+      if (info < minInfo) minInfo = info;
+    }
+  } else {
+    for (let k = lowIdx; k <= highIdx; k++) {
+      const info = marginalized3plFisherInfo(EAP_THETA_GRID[k], b0, a, c, sb);
+      if (info < minInfo) minInfo = info;
+    }
+  }
+  return Number.isFinite(minInfo) && minInfo > 0 ? minInfo : 0;
 }
 
 /**
@@ -1090,8 +1301,16 @@ export interface ExamReadinessOptions {
   topicWeights?: Record<string, number>;
   /** Optional pre-allocated integer topic quotas (overrides automatic apportionment). */
   quotas?: Record<string, number>;
-  /** Optional item difficulty uncertainty sigmaB (default 0 baseline). */
+  /** Optional item difficulty uncertainty sigmaB (overrides `calibration`; default 0 baseline). */
   sigmaB?: number;
+  /**
+   * Optional shared deck-wide practice-to-exam difficulty shift SD in logit units
+   * (e.g. `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_SHIFT = 0.5`; default `0` baseline).
+   * Integrated in an outermost 3-point Gauss-Hermite loop across the entire exam PMF.
+   */
+  sigmaShift?: number;
+  /** Optional pool calibration provenance (`'llm_uncalibrated'` applies `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B`). */
+  calibration?: ItemCalibrationStatus;
   /** Optional wall-clock timestamp (ms) for deterministic time alignment and testing. */
   nowMs?: number;
   /** Optional deterministic tie-break offset for quota apportionment. */
@@ -1205,9 +1424,12 @@ export function computeExamReadinessPrediction(
     typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) && options.nowMs > 0
       ? options.nowMs
       : Date.now();
-  const sigmaB =
-    typeof options?.sigmaB === 'number' && Number.isFinite(options.sigmaB) && options.sigmaB > 0
-      ? options.sigmaB
+  const sigmaB = resolveItemSigmaB(options?.calibration, options?.sigmaB);
+  const sigmaShift =
+    typeof options?.sigmaShift === 'number' &&
+    Number.isFinite(options.sigmaShift) &&
+    options.sigmaShift > 0
+      ? clamp(options.sigmaShift, 0, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B)
       : 0;
   const topicStats = progress.topicStats ?? {};
   const conceptStats = progress.conceptStats ?? {};
@@ -1357,8 +1579,18 @@ export function computeExamReadinessPrediction(
       : 1;
   const kappaD = EXAM_PREDICTION.RETENTION_PRIOR_STRENGTH;
 
-  let totalPmf: Float64Array = new Float64Array([1]);
-  let weightedKnowledgeSum = 0;
+  // Precompute per-topic blueprint & posterior structures once (independent of outer shift node)
+  interface PreparedTopic {
+    nT: number;
+    conceptMap: Map<string, PoolQuestion[]>;
+    cCount: number;
+    topicUnseenDecay: number;
+    probs: Float64Array;
+    twinsInBand: Record<DifficultyTier, Map<string, number>>;
+    bandWeights: Record<DifficultyTier, number>;
+  }
+
+  const preparedTopics: PreparedTopic[] = [];
   let allocatedTopicsCount = 0;
   let answeredAllocatedTopics = 0;
 
@@ -1390,15 +1622,7 @@ export function computeExamReadinessPrediction(
     // Time-adjusted 41-node EAP posterior probabilities for topic t (non-mutating)
     const probs = logPostToProbs(getTopicPosteriorAt(topicStats[t], now));
 
-    // Per-node blueprint-weighted response probability q_tk(d) and chance-adjusted
-    // latent u_tk(d). q_tk follows the 25/50/25 exam difficulty blueprint over
-    // DISTINCT concepts per tier (scarce tiers capped & redistributed), so the
-    // forecast ignores the pool's natural tier mix; u_tk stays concept-uniform
-    // because it measures pool knowledge, not the frozen exam form.
-    const qTopic = new Float64Array(EAP_GRID_SIZE);
-    const uTopic = new Float64Array(EAP_GRID_SIZE);
-
-    // Distinct concepts & twins per difficulty band within this topic
+    // Distinct concepts & twins per difficulty band within this topic (anchored on authored Elo)
     const twinsInBand: Record<DifficultyTier, Map<string, number>> = {
       easy: new Map(),
       medium: new Map(),
@@ -1419,53 +1643,101 @@ export function computeExamReadinessPrediction(
       Math.max(1, nT)
     );
 
-    for (const [cid, twins] of conceptMap.entries()) {
-      const decayMult = extraDays > 0 ? (seenConceptDecay.get(cid) ?? topicUnseenDecay) : 1;
-      const itemWeight = 1 / (cCount * twins.length);
+    preparedTopics.push({
+      nT,
+      conceptMap,
+      cCount,
+      topicUnseenDecay,
+      probs,
+      twinsInBand,
+      bandWeights,
+    });
+  }
 
-      for (const q of twins) {
-        const c = guessingFloor(q.isMultiSelect);
-        const inv1mC = 1 / (1 - c);
-        const curve = getItemCurve(q.elo, q.isMultiSelect, sigmaB);
-        const band = getDifficultyTier(q.elo);
-        // Blueprint exam weight: band share split equally over the tier's distinct
-        // concepts, then over that concept's twins within the tier.
-        const examWeight =
-          bandWeights[band] / (twinsInBand[band].size * (twinsInBand[band].get(cid) ?? 1));
+  // Outermost 3-point probabilists' Gauss-Hermite quadrature over shared deck-wide shift
+  // Z ~ N(0, sigmaShift^2): preserves cross-topic correlation when an entire uncalibrated
+  // deck systematically under- or over-estimates real exam difficulty.
+  const shiftElo = SQRT3 * sigmaShift * ELO_SCALE;
+  const shiftNodes: readonly { deltaElo: number; weight: number }[] =
+    sigmaShift > 0
+      ? [
+          { deltaElo: -shiftElo, weight: 1 / 6 },
+          { deltaElo: 0, weight: 2 / 3 },
+          { deltaElo: shiftElo, weight: 1 / 6 },
+        ]
+      : [{ deltaElo: 0, weight: 1 }];
 
-        if (extraDays > 0) {
-          for (let k = 0; k < EAP_GRID_SIZE; k++) {
-            const u0 = clamp((curve.p[k] - c) * inv1mC, 0, 1);
-            const uD = u0 * decayMult;
-            const pD = c + (1 - c) * uD;
-            qTopic[k] += examWeight * pD;
-            uTopic[k] += itemWeight * uD;
-          }
-        } else {
-          for (let k = 0; k < EAP_GRID_SIZE; k++) {
-            const pk = curve.p[k];
-            qTopic[k] += examWeight * pk;
-            uTopic[k] += itemWeight * clamp((pk - c) * inv1mC, 0, 1);
+  const totalPmf = new Float64Array(examLength + 1);
+  let weightedKnowledgeSum = 0;
+
+  for (const shiftNode of shiftNodes) {
+    let shiftPmf: Float64Array = new Float64Array([1]);
+    let shiftKnowledgeSum = 0;
+
+    for (const pt of preparedTopics) {
+      const { nT, conceptMap, cCount, topicUnseenDecay, probs, twinsInBand, bandWeights } = pt;
+
+      // Per-node blueprint-weighted response probability q_tk(d) and chance-adjusted
+      // latent u_tk(d). q_tk follows the 25/50/25 exam difficulty blueprint over
+      // DISTINCT concepts per tier (scarce tiers capped & redistributed), so the
+      // forecast ignores the pool's natural tier mix; u_tk stays concept-uniform
+      // because it measures pool knowledge, not the frozen exam form.
+      const qTopic = new Float64Array(EAP_GRID_SIZE);
+      const uTopic = new Float64Array(EAP_GRID_SIZE);
+
+      for (const [cid, twins] of conceptMap.entries()) {
+        const decayMult = extraDays > 0 ? (seenConceptDecay.get(cid) ?? topicUnseenDecay) : 1;
+        const itemWeight = 1 / (cCount * twins.length);
+
+        for (const q of twins) {
+          const c = guessingFloor(q.isMultiSelect);
+          const inv1mC = 1 / (1 - c);
+          const curve = getItemCurve(q.elo + shiftNode.deltaElo, q.isMultiSelect, sigmaB);
+          const band = getDifficultyTier(q.elo);
+          // Blueprint exam weight: band share split equally over the tier's distinct
+          // concepts, then over that concept's twins within the tier.
+          const examWeight =
+            bandWeights[band] / (twinsInBand[band].size * (twinsInBand[band].get(cid) ?? 1));
+
+          if (extraDays > 0) {
+            for (let k = 0; k < EAP_GRID_SIZE; k++) {
+              const u0 = clamp((curve.p[k] - c) * inv1mC, 0, 1);
+              const uD = u0 * decayMult;
+              const pD = c + (1 - c) * uD;
+              qTopic[k] += examWeight * pD;
+              uTopic[k] += itemWeight * uD;
+            }
+          } else {
+            for (let k = 0; k < EAP_GRID_SIZE; k++) {
+              const pk = curve.p[k];
+              qTopic[k] += examWeight * pk;
+              uTopic[k] += itemWeight * clamp((pk - c) * inv1mC, 0, 1);
+            }
           }
         }
       }
-    }
 
-    // Exact posterior-integrated topic score PMF: Pr(X_t = x) = sum_k pi_tk * Bin(x; n_t, q_tk)
-    const topicPmf = new Float64Array(nT + 1);
-    let topicLatentMean = 0;
-    for (let k = 0; k < EAP_GRID_SIZE; k++) {
-      const w = probs[k];
-      if (w <= 0) continue;
-      topicLatentMean += w * uTopic[k];
-      const bin = binomialPmf(nT, clamp(qTopic[k], 0, 1));
-      for (let x = 0; x <= nT; x++) {
-        topicPmf[x] += w * bin[x];
+      // Exact posterior-integrated topic score PMF: Pr(X_t = x) = sum_k pi_tk * Bin(x; n_t, q_tk)
+      const topicPmf = new Float64Array(nT + 1);
+      let topicLatentMean = 0;
+      for (let k = 0; k < EAP_GRID_SIZE; k++) {
+        const w = probs[k];
+        if (w <= 0) continue;
+        topicLatentMean += w * uTopic[k];
+        const bin = binomialPmf(nT, clamp(qTopic[k], 0, 1));
+        for (let x = 0; x <= nT; x++) {
+          topicPmf[x] += w * bin[x];
+        }
       }
+
+      shiftKnowledgeSum += (nT / examLength) * topicLatentMean;
+      shiftPmf = convolvePmfs(shiftPmf, topicPmf);
     }
 
-    weightedKnowledgeSum += (nT / examLength) * topicLatentMean;
-    totalPmf = convolvePmfs(totalPmf, topicPmf);
+    for (let x = 0; x < shiftPmf.length && x < totalPmf.length; x++) {
+      totalPmf[x] += shiftNode.weight * shiftPmf[x];
+    }
+    weightedKnowledgeSum += shiftNode.weight * shiftKnowledgeSum;
   }
 
   // Normalize final PMF for exact unit mass

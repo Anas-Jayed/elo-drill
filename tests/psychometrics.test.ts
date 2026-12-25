@@ -29,12 +29,14 @@ import {
   computeExamBandWeights,
   computeExamReadinessPrediction,
   computeKlInformation,
+  computeMaxiMinInformation,
   computeMutualInformation,
   CONCEPT_EVIDENCE,
   convolvePmfs,
   createEapPriorLogPost,
   diffuseEapPosterior,
   EAP_THETA_GRID,
+  eloSdToSigmaB,
   eloToTheta,
   evaluateItemCurve,
   EXAM_PREDICTION,
@@ -45,9 +47,13 @@ import {
   irt3plProb,
   isValidLogPosterior,
   logPostToProbs,
+  marginalized3plFisherInfo,
+  marginalized3plProb,
   optimalLearningTargetProb,
+  posteriorCredibleIntervalIndices,
   posteriorPredictiveProb,
   PSYCHOMETRICS,
+  resolveItemSigmaB,
   summarizeEapPosterior,
   thetaToElo,
   updateConceptEvidence,
@@ -1181,6 +1187,341 @@ test('Step 4: insufficient evidence gating, sparse retention flag & honest readi
   const empty = computeExamReadinessPrediction([], fresh, 0);
   assert.equal(empty.examLength, 0);
   assert.deepEqual(empty.pmf, [1]);
+});
+
+// ============================================================================
+// 11. LLM Difficulty Uncertainty Quadrature (sigmaB) & Chen (2025) MMI CAT
+// ============================================================================
+
+test('sigmaB constants, eloSdToSigmaB conversion, and resolveItemSigmaB precedence & clamping', () => {
+  assert.equal(PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B, 0.5);
+  assert.equal(PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B, 2.0);
+
+  // Elo SD -> logit sigmaB conversion and edge cases
+  assert.equal(eloSdToSigmaB(100), 0.5);
+  assert.equal(eloSdToSigmaB(0), 0);
+  assert.equal(eloSdToSigmaB(-50), 0);
+  assert.equal(eloSdToSigmaB(Number.NaN), 0);
+  assert.equal(eloSdToSigmaB(Number.POSITIVE_INFINITY), 0);
+  assert.equal(eloSdToSigmaB(1000), PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B);
+
+  // Calibration-status resolution & explicit override precedence
+  assert.equal(resolveItemSigmaB(), 0);
+  assert.equal(resolveItemSigmaB('calibrated'), 0);
+  assert.equal(resolveItemSigmaB('llm_uncalibrated'), PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B);
+  // Explicit 0 overrides 'llm_uncalibrated' (per-item empirical calibration)
+  assert.equal(resolveItemSigmaB('llm_uncalibrated', 0), 0);
+  assert.equal(resolveItemSigmaB('calibrated', 0.6), 0.6);
+  // Negative explicit sigmaB clamps to 0; non-finite falls back to calibration default
+  assert.equal(resolveItemSigmaB('llm_uncalibrated', -0.5), 0);
+  assert.equal(resolveItemSigmaB('llm_uncalibrated', Number.NaN), PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B);
+  assert.equal(resolveItemSigmaB('calibrated', 10), PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B);
+});
+
+test('sigmaB 3-point Gauss-Hermite quadrature: accuracy vs exact Gaussian integral, symmetry, monotonicity & clamping', () => {
+  const a = PSYCHOMETRICS.DISCRIMINATION;
+
+  // Exact numerical reference integral over b ~ N(b0, sigmaB^2) via 400-step trapezoid over [-8, +8] SDs
+  const exactGaussianMarg = (th: number, b0: number, c: number, sb: number): number => {
+    const N = 400;
+    const L = 8;
+    const h = (2 * L) / N;
+    let sum = 0;
+    for (let i = 0; i <= N; i++) {
+      const z = -L + i * h;
+      const w = i === 0 || i === N ? 0.5 : 1;
+      const phi = Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+      sum += w * phi * irt3plProb(th, b0 + z * sb, a, c) * h;
+    }
+    return sum;
+  };
+
+  for (const isMulti of [false, true]) {
+    const c = guessingFloor(isMulti);
+    const sb = PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B; // 0.50 logit (100 Elo SD)
+
+    // 1) Reduces identically to pointwise irt3plProb for sigmaB <= 0 or NaN
+    for (const badSb of [0, -0.5, Number.NaN]) {
+      assert.equal(
+        marginalized3plProb(0.8, -0.2, a, c, badSb),
+        irt3plProb(0.8, -0.2, a, c)
+      );
+    }
+
+    // 2) Matches 400-point exact Gaussian integral within 1e-4 across the full [-4, +4] grid
+    let maxErr = 0;
+    let prevP = 0;
+    const curve = getItemCurve(1200, isMulti, sb);
+    for (let k = 0; k < EAP_THETA_GRID.length; k++) {
+      const th = EAP_THETA_GRID[k];
+      const pMarg = marginalized3plProb(th, 0, a, c, sb);
+      assert.ok(Math.abs(pMarg - curve.p[k]) < 1e-12, 'getItemCurve must match marginalized3plProb');
+      assert.ok(pMarg > c && pMarg < 1, `probability must stay strictly in (${c}, 1)`);
+      assert.ok(pMarg >= prevP, 'marginalized curve must be monotonically non-decreasing in theta');
+      prevP = pMarg;
+      const ref = exactGaussianMarg(th, 0, c, sb);
+      maxErr = Math.max(maxErr, Math.abs(pMarg - ref));
+    }
+    assert.ok(maxErr < 1e-4, `3-pt GH max error at sigmaB=0.50 (multi=${isMulti}): ${maxErr}`);
+
+    // 3) Exact center symmetry: at theta = b0, P_marg = c + (1 - c) * 0.5 for ALL sigmaB
+    const midExpected = c + 0.5 * (1 - c);
+    for (const testSb of [0, 0.25, 0.5, 1.0, 2.0]) {
+      assert.ok(Math.abs(marginalized3plProb(0.4, 0.4, a, c, testSb) - midExpected) < 1e-12);
+    }
+
+    // 4) Increasing sigmaB strictly flattens off-center response curves
+    const sbs = [0, 0.25, 0.5, 1.0];
+    const pAbove = sbs.map((s) => marginalized3plProb(1.5, 0, a, c, s));
+    const pBelow = sbs.map((s) => marginalized3plProb(-1.5, 0, a, c, s));
+    for (let i = 1; i < sbs.length; i++) {
+      assert.ok(pAbove[i] < pAbove[i - 1], 'above b0: larger sigmaB must lower probability');
+      assert.ok(pBelow[i] > pBelow[i - 1], 'below b0: larger sigmaB must raise probability');
+    }
+  }
+
+  // 5) Extreme sigmaB values clamp to MAX_DIFFICULTY_SIGMA_B and share cache entry
+  clearItemCurveCache();
+  const cMax = getItemCurve(1200, false, PSYCHOMETRICS.MAX_DIFFICULTY_SIGMA_B);
+  const cHuge = getItemCurve(1200, false, 999);
+  assert.strictEqual(cHuge, cMax, 'clamped sigmaB should reuse MAX_DIFFICULTY_SIGMA_B cache entry');
+});
+
+test('sigmaB tempers EAP overconfidence on miscalibrated LLM items and reduces MI/KL monotonically', () => {
+  const prior = createEapPriorLogPost(eloToTheta(1200), 0.75);
+
+  // Suppose a true 1200-Elo student misses an item mislabeled by an LLM as Easy (900 Elo)
+  const postExact = updateEapPosterior(prior, 900, false, 1.0, 0.25, PSYCHOMETRICS.DISCRIMINATION, 0);
+  const postUncert = updateEapPosterior(
+    prior,
+    900,
+    false,
+    1.0,
+    0.25,
+    PSYCHOMETRICS.DISCRIMINATION,
+    PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B
+  );
+  const sExact = summarizeEapPosterior(postExact);
+  const sUncert = summarizeEapPosterior(postUncert);
+
+  assert.ok(
+    sUncert.elo > sExact.elo,
+    `sigmaB=0.50 should pull ability down less on mislabeled miss (${sUncert.elo} vs ${sExact.elo})`
+  );
+  assert.ok(
+    sUncert.se > sExact.se,
+    `sigmaB=0.50 should retain larger posterior SE (${sUncert.se} vs ${sExact.se})`
+  );
+
+  // Over 6 consecutive correct answers, sigmaB > 0 avoids shrinking SE as aggressively
+  let p0 = createEapPriorLogPost();
+  let p50 = createEapPriorLogPost();
+  for (let i = 0; i < 6; i++) {
+    p0 = updateEapPosterior(p0, 1200, true, 1.0, 0.25, PSYCHOMETRICS.DISCRIMINATION, 0);
+    p50 = updateEapPosterior(
+      p50,
+      1200,
+      true,
+      1.0,
+      0.25,
+      PSYCHOMETRICS.DISCRIMINATION,
+      PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B
+    );
+  }
+  assert.ok(summarizeEapPosterior(p50).se > summarizeEapPosterior(p0).se);
+
+  // Zero-weight update remains an exact no-op under sigmaB > 0
+  assert.deepEqual(
+    updateEapPosterior(prior, 900, false, 0, 0.25, PSYCHOMETRICS.DISCRIMINATION, 0.5),
+    prior
+  );
+
+  // MI and KL information decrease monotonically as difficulty uncertainty sigmaB rises
+  const mi0 = computeMutualInformation(prior, 1200, false, 0);
+  const mi25 = computeMutualInformation(prior, 1200, false, 0.25);
+  const mi50 = computeMutualInformation(prior, 1200, false, 0.5);
+  const mi100 = computeMutualInformation(prior, 1200, false, 1.0);
+  assert.ok(mi0 > mi25 && mi25 > mi50 && mi50 > mi100 && mi100 > 0);
+
+  const kl0 = computeKlInformation(prior, 1200, 0.25, PSYCHOMETRICS.DISCRIMINATION, 0);
+  const kl50 = computeKlInformation(prior, 1200, 0.25, PSYCHOMETRICS.DISCRIMINATION, 0.5);
+  assert.ok(kl50 > 0 && kl50 < kl0, `Expected 0 < kl50 (${kl50}) < kl0 (${kl0})`);
+
+  // Spike posterior gives zero KL even when sigmaB > 0
+  const spike = Array.from({ length: 41 }, (_, k) => (k === 20 ? 0 : -60));
+  assert.ok(computeKlInformation(spike, 1200, 0.25, PSYCHOMETRICS.DISCRIMINATION, 0.5) < 1e-12);
+});
+
+test('computeExamReadinessPrediction supports calibration: llm_uncalibrated and explicit sigmaB override', () => {
+  const pool = buildBandPool(10, 10, 10);
+  const prog = withTopicPosterior(
+    createInitialProgress(['Topic 00']),
+    'Topic 00',
+    createEapPriorLogPost(1.2, 0.4),
+    15
+  );
+
+  const calibrated = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+  const llmByFlag = computeExamReadinessPrediction(pool, prog, 0, {
+    nowMs: STEP4_NOW,
+    calibration: 'llm_uncalibrated',
+  });
+  const llmByExplicit = computeExamReadinessPrediction(pool, prog, 0, {
+    nowMs: STEP4_NOW,
+    sigmaB: PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B,
+  });
+  const explicitZeroOverride = computeExamReadinessPrediction(pool, prog, 0, {
+    nowMs: STEP4_NOW,
+    calibration: 'llm_uncalibrated',
+    sigmaB: 0,
+  });
+
+  // calibration: 'llm_uncalibrated' === explicit sigmaB = 0.50 bit-for-bit
+  assert.deepEqual(llmByFlag.pmf, llmByExplicit.pmf);
+  assert.equal(llmByFlag.expectedGrade20, llmByExplicit.expectedGrade20);
+  // Explicit sigmaB: 0 overrides calibration flag back to canonical calibrated baseline
+  assert.deepEqual(explicitZeroOverride.pmf, calibrated.pmf);
+  // For a strong student (theta = +1.2 > pool difficulties), difficulty uncertainty tempers expected score slightly
+  assert.ok(llmByFlag.meanProb < calibrated.meanProb);
+  assert.ok(Math.abs(pmfMoments(llmByFlag.pmf).sum - 1) < 1e-12);
+});
+
+test('Chen (2025) MaxiMin Information (MMI) & marginalized Fisher info match analytic derivatives and MFI convergence', () => {
+  const a = PSYCHOMETRICS.DISCRIMINATION;
+  const eps = 1e-6;
+
+  // 1) Marginalized Fisher information matches finite-difference (dP/dtheta)^2 / (P*(1-P))
+  for (const sb of [0, 0.5, 1.0]) {
+    for (const isMulti of [false, true]) {
+      const c = guessingFloor(isMulti);
+      for (const th of [-1.2, 0, 1.4]) {
+        const analytic = marginalized3plFisherInfo(th, 0.2, a, c, sb);
+        const pMid = marginalized3plProb(th, 0.2, a, c, sb);
+        const dpNum =
+          (marginalized3plProb(th + eps, 0.2, a, c, sb) -
+            marginalized3plProb(th - eps, 0.2, a, c, sb)) /
+          (2 * eps);
+        const numeric = (dpNum * dpNum) / (pMid * (1 - pMid));
+        assert.ok(
+          Math.abs(analytic - numeric) < 1e-6,
+          `Fisher info mismatch at sb=${sb}, multi=${isMulti}, th=${th}: ${analytic} vs ${numeric}`
+        );
+      }
+    }
+  }
+
+  // 2) Spike posterior collapses 95% CI to a single node: MMI === exact Fisher Information (MFI)
+  const spikeIdx = 25; // theta = +1.0
+  const spikeLogPost = Array.from({ length: 41 }, (_, k) => (k === spikeIdx ? 0 : -60));
+  const ciSpike = posteriorCredibleIntervalIndices(logPostToProbs(spikeLogPost), 0.05);
+  assert.deepEqual(ciSpike, { lowIdx: spikeIdx, highIdx: spikeIdx });
+
+  const mmiSpike0 = computeMaxiMinInformation(spikeLogPost, 1300, false, 0);
+  const mfiSpike0 = fisher3plInfo(
+    irt3plProb(EAP_THETA_GRID[spikeIdx], eloToTheta(1300), a, 0.25),
+    0.25,
+    a
+  );
+  assert.ok(Math.abs(mmiSpike0 - mfiSpike0) < 1e-12);
+
+  const mmiSpike50 = computeMaxiMinInformation(spikeLogPost, 1300, false, 0.5);
+  const mfiSpike50 = marginalized3plFisherInfo(EAP_THETA_GRID[spikeIdx], eloToTheta(1300), a, 0.25, 0.5);
+  assert.ok(Math.abs(mmiSpike50 - mfiSpike50) < 1e-12);
+  assert.ok(mmiSpike50 < mmiSpike0, 'difficulty uncertainty reduces Fisher information');
+
+  // 3) Wide neutral prior N(0, 1.25^2): 95% CI spans roughly [-2.4, +2.4], MMI penalizes extreme items
+  const prior = createEapPriorLogPost();
+  const ciPrior = posteriorCredibleIntervalIndices(logPostToProbs(prior), 0.05);
+  assert.ok(ciPrior.lowIdx <= 10 && ciPrior.highIdx >= 30);
+  assert.equal(ciPrior.lowIdx + ciPrior.highIdx, 40, 'symmetric prior must produce symmetric CI indices');
+
+  const mmiMid = computeMaxiMinInformation(prior, 1150, false);
+  const mmiTooEasy = computeMaxiMinInformation(prior, 500, false);
+  const mmiTooHard = computeMaxiMinInformation(prior, 1900, false);
+  assert.ok(mmiMid > mmiTooEasy && mmiMid > mmiTooHard && mmiMid > 0);
+
+  // 4) Corrupted posterior falls back cleanly to neutral prior without NaN
+  const corrupt = createEapPriorLogPost();
+  corrupt[3] = Number.NaN;
+  assert.equal(
+    computeMaxiMinInformation(corrupt, 1200, false),
+    computeMaxiMinInformation(prior, 1200, false)
+  );
+});
+
+test('computeExamReadinessPrediction outermost sigmaShift quadrature widens /20 interval for shared deck-wide bias', () => {
+  assert.equal(PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_SHIFT, 0.5);
+
+  // Two balanced topics, 10 items each (20-question exam), spike posteriors at theta = 0 (Elo 1200)
+  const pool: PoolQuestion[] = [
+    ...Array.from({ length: 10 }, (_, i): PoolQuestion => ({
+      id: `t1-${i}`,
+      conceptId: `c1-${i}`,
+      topic: 'Topic A',
+      elo: 1200,
+      isMultiSelect: false,
+      question: `Q1-${i}`,
+      codeSnippet: null,
+      options: ['a', 'b', 'c', 'd'],
+      correctIndices: [0],
+      explanation: 'e',
+    })),
+    ...Array.from({ length: 10 }, (_, i): PoolQuestion => ({
+      id: `t2-${i}`,
+      conceptId: `c2-${i}`,
+      topic: 'Topic B',
+      elo: 1200,
+      isMultiSelect: false,
+      question: `Q2-${i}`,
+      codeSnippet: null,
+      options: ['a', 'b', 'c', 'd'],
+      correctIndices: [0],
+      explanation: 'e',
+    })),
+  ];
+
+  const spike0 = Array.from({ length: 41 }, (_, k) => (k === 20 ? 0 : -60));
+  let prog = createInitialProgress(['Topic A', 'Topic B']);
+  prog = withTopicPosterior(prog, 'Topic A', spike0, 15);
+  prog = withTopicPosterior(prog, 'Topic B', spike0, 15);
+
+  const baseline = computeExamReadinessPrediction(pool, prog, 0, { nowMs: STEP4_NOW });
+  const explicitZero = computeExamReadinessPrediction(pool, prog, 0, {
+    nowMs: STEP4_NOW,
+    sigmaShift: 0,
+  });
+  const badShift = computeExamReadinessPrediction(pool, prog, 0, {
+    nowMs: STEP4_NOW,
+    sigmaShift: Number.NaN,
+  });
+  const indepOnly = computeExamReadinessPrediction(pool, prog, 0, {
+    nowMs: STEP4_NOW,
+    sigmaB: 0.6,
+  });
+  const withShift = computeExamReadinessPrediction(pool, prog, 0, {
+    nowMs: STEP4_NOW,
+    sigmaB: 0.6,
+    sigmaShift: PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_SHIFT,
+  });
+
+  // Zero / NaN sigmaShift reduces bit-for-bit to baseline
+  assert.deepEqual(explicitZero.pmf, baseline.pmf);
+  assert.deepEqual(badShift.pmf, baseline.pmf);
+
+  // Unit mass & valid evidence classification (allocatedTopicsCount must not be triple-counted)
+  assert.ok(Math.abs(pmfMoments(withShift.pmf).sum - 1) < 1e-12);
+  assert.equal(withShift.evidenceQuality, baseline.evidenceQuality);
+
+  // Independent sigmaB alone at symmetric theta = b does NOT widen std20, whereas
+  // correlated outermost sigmaShift strictly widens std20 and the /20 prediction range.
+  assert.ok(
+    withShift.std20 > indepOnly.std20 + 0.3,
+    `Expected sigmaShift std20 (${withShift.std20}) > indepOnly std20 (${indepOnly.std20})`
+  );
+  assert.ok(
+    withShift.rangeHigh20 - withShift.rangeLow20 > indepOnly.rangeHigh20 - indepOnly.rangeLow20,
+    `Expected sigmaShift range [${withShift.rangeLow20}, ${withShift.rangeHigh20}] wider than [${indepOnly.rangeLow20}, ${indepOnly.rangeHigh20}]`
+  );
 });
 
 function extractTopicsLocal(pool: PoolQuestion[]): string[] {

@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  Calendar,
   Check,
   ChevronDown,
   Crosshair,
@@ -14,12 +15,18 @@ import {
   ShieldCheck,
   Sparkles,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { computeChapterOverviews } from '../engine/eloEngine';
 import type { MistakeStore } from '../engine/mistakeNotebook';
 import { computeExamReadinessPrediction } from '../engine/psychometrics';
 import type { ChapterOverview, PoolQuestion, UserProgress } from '../types/quiz';
+import {
+  computeExamCountdown,
+  getTodayIsoDate,
+  isValidExamDate,
+} from '../utils/examCountdown';
 import { FormatCodeText } from '../utils/formatCodeText';
 import { UI_TEXT, type Lang } from '../utils/i18n';
 import {
@@ -41,6 +48,8 @@ interface CourseMapPanelProps {
   mistakeStore?: MistakeStore;
   chapterNotes?: Record<string, string[]>;
   poolTitle?: string;
+  examDate?: string | null;
+  onSetExamDate?: (examDate: string | null) => void;
   lang: Lang;
   onBack: () => void;
   onDrillTopic: (topic: string) => void;
@@ -81,6 +90,8 @@ export function CourseMapPanel({
   mistakeStore,
   chapterNotes,
   poolTitle,
+  examDate = null,
+  onSetExamDate,
   lang,
   onBack,
   onDrillTopic,
@@ -100,6 +111,73 @@ export function CourseMapPanel({
     () => computeExamReadinessPrediction(pool, progress, 7),
     [pool, progress]
   );
+  const [todayKey, setTodayKey] = useState<string>(() => getTodayIsoDate());
+  const [dateDraft, setDateDraft] = useState<string>(() => examDate ?? '');
+
+  useEffect(() => {
+    setDateDraft(examDate ?? '');
+  }, [examDate]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = getTodayIsoDate();
+      setTodayKey((prev) => (prev === next ? prev : next));
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const handleExamDateChange = (rawValue: string) => {
+    setDateDraft(rawValue);
+    if (!onSetExamDate) return;
+    if (rawValue === '') {
+      onSetExamDate(null);
+      return;
+    }
+    if (isValidExamDate(rawValue)) {
+      onSetExamDate(rawValue);
+    }
+  };
+
+  const handleExamDateBlur = () => {
+    const committed = examDate ?? '';
+    if (dateDraft !== committed) {
+      setDateDraft(committed);
+    }
+  };
+
+  const handleClearExamDate = () => {
+    setDateDraft('');
+    onSetExamDate?.(null);
+  };
+
+  const countdown = useMemo(
+    () => computeExamCountdown(examDate),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [examDate, todayKey]
+  );
+  const examOnDate = useMemo(
+    () =>
+      countdown && countdown.status !== 'passed'
+        ? computeExamReadinessPrediction(pool, progress, countdown.predictionDays)
+        : null,
+    [countdown, pool, progress]
+  );
+  const countdownPillClasses = !countdown
+    ? ''
+    : countdown.status === 'passed'
+      ? 'border-[#334155] bg-[#111827] text-[#94A3B8]'
+      : countdown.daysUntilExam <= 3
+        ? 'border-[#EF4444]/45 bg-[#281118] text-[#FCA5A5]'
+        : countdown.daysUntilExam <= 14
+          ? 'border-[#F59E0B]/45 bg-[#261B0A] text-[#FDE68A]'
+          : 'border-[#38BDF8]/45 bg-[#0E1E30] text-[#7DD3FC]';
+  const countdownPillText = !countdown
+    ? null
+    : countdown.status === 'today'
+      ? t.examCountdownToday
+      : countdown.status === 'upcoming'
+        ? t.examCountdownUpcoming(countdown.daysUntilExam)
+        : t.examCountdownPassed(Math.abs(countdown.daysUntilExam));
   const [openRecapTopic, setOpenRecapTopic] = useState<string | null>(null);
   const [ankiNotice, setAnkiNotice] = useState<string | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
@@ -253,9 +331,101 @@ export function CourseMapPanel({
         </div>
       </div>
 
-      {/* Blueprint-stratified Bayesian exam predictive distribution (Today vs +7 days, no study) */}
+      {/* Optional per-deck Exam Countdown (J-X) picker before first answer */}
+      {progress.totalAnswered === 0 && pool.length > 0 && onSetExamDate && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A]/90 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Calendar className="h-3.5 w-3.5 text-[#7DD3FC]" />
+            <label
+              htmlFor="course-map-exam-date"
+              className="font-medium text-[#E2E8F0]"
+            >
+              {t.examDateLabel}
+            </label>
+            {countdown && countdownPillText ? (
+              <span
+                className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${countdownPillClasses}`}
+              >
+                {countdownPillText}
+              </span>
+            ) : (
+              <span className="text-[11px] text-[#64748B]">{t.examCountdownEmptyHint}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              id="course-map-exam-date"
+              type="date"
+              min="1970-01-01"
+              max="2100-12-31"
+              value={dateDraft}
+              onChange={(e) => handleExamDateChange(e.target.value)}
+              onBlur={handleExamDateBlur}
+              className="rounded-md border border-[#243247] bg-[#0B1220] px-2 py-1 font-mono text-xs text-[#E2E8F0] focus:border-[#38BDF8]/60 focus:outline-none [color-scheme:dark]"
+            />
+            {examDate && (
+              <button
+                type="button"
+                onClick={handleClearExamDate}
+                className="inline-flex items-center gap-1 rounded-md border border-[#243247] bg-[#0B1220] px-2 py-1 text-[11px] text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+                title={t.examDateClearBtn}
+              >
+                <X className="h-3 w-3" />
+                <span>{t.examDateClearBtn}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Blueprint-stratified Bayesian exam predictive distribution (Today vs +7 days vs Exam Day J-X) */}
       {progress.totalAnswered > 0 && (
         <div className="mb-4 rounded-xl border border-[#1E293B] bg-[#0F172A]/90 px-4 py-3">
+          {/* Exam Countdown (J-X) bar */}
+          {onSetExamDate && (
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B]/70 pb-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Calendar className="h-3.5 w-3.5 text-[#7DD3FC]" />
+                <label
+                  htmlFor="course-map-exam-date"
+                  className="font-medium text-[#CBD5E1]"
+                >
+                  {t.examDateLabel}
+                </label>
+                {countdown && countdownPillText && (
+                  <span
+                    className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${countdownPillClasses}`}
+                  >
+                    {countdownPillText}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="course-map-exam-date"
+                  type="date"
+                  min="1970-01-01"
+                  max="2100-12-31"
+                  value={dateDraft}
+                  onChange={(e) => handleExamDateChange(e.target.value)}
+                  onBlur={handleExamDateBlur}
+                  className="rounded-md border border-[#243247] bg-[#0B1220] px-2 py-1 font-mono text-xs text-[#E2E8F0] focus:border-[#38BDF8]/60 focus:outline-none [color-scheme:dark]"
+                />
+                {examDate && (
+                  <button
+                    type="button"
+                    onClick={handleClearExamDate}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#243247] bg-[#0B1220] px-2 py-1 text-[11px] text-[#94A3B8] transition-colors hover:border-[#334155] hover:text-[#F8FAFC]"
+                    title={t.examDateClearBtn}
+                  >
+                    <X className="h-3 w-3" />
+                    <span>{t.examDateClearBtn}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
@@ -266,12 +436,12 @@ export function CourseMapPanel({
               </div>
             </div>
             {examNow.evidenceQuality === 'insufficient' ? (
-              <div className="max-w-xs text-right text-[11px] text-[#94A3B8]">
+              <div className="max-w-xs text-left text-[11px] text-[#94A3B8] sm:text-right">
                 {t.examInsufficientEvidence}
               </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
-                <div className="text-right">
+              <div className="grid w-full grid-cols-1 gap-2.5 font-mono tabular-nums sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-4">
+                <div className="text-left sm:text-right">
                   <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
                     {t.examProjectionNow}
                   </div>
@@ -286,8 +456,8 @@ export function CourseMapPanel({
                     {t.examPassChanceLabel(Math.round(examNow.passProb * 100))}
                   </div>
                 </div>
-                <div className="h-7 w-px bg-[#1E293B]" />
-                <div className="text-right">
+                <div className="hidden h-7 w-px bg-[#1E293B] sm:block" />
+                <div className="border-t border-[#1E293B]/60 pt-2.5 text-left sm:border-t-0 sm:pt-0 sm:text-right">
                   <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
                     {t.examProjectionIn7d}
                   </div>
@@ -302,6 +472,26 @@ export function CourseMapPanel({
                     {t.examPassChanceLabel(Math.round(examIn7d.passProb * 100))}
                   </div>
                 </div>
+                {countdown && countdown.status !== 'passed' && examOnDate && (
+                  <>
+                    <div className="hidden h-7 w-px bg-[#1E293B] sm:block" />
+                    <div className="border-t border-[#1E293B]/60 pt-2.5 text-left sm:border-t-0 sm:pt-0 sm:text-right">
+                      <div className="text-[10px] uppercase tracking-wider text-[#7DD3FC]">
+                        {t.examProjectionOnExamDay(countdown.daysUntilExam)}
+                      </div>
+                      <div className="text-base font-bold text-[#E0F2FE]">
+                        {examOnDate.expectedGrade20.toFixed(1)}
+                        <span className="text-xs font-normal text-[#7DD3FC]"> / 20</span>{' '}
+                        <span className="text-xs font-normal text-[#64748B]">
+                          [{examOnDate.rangeLow20.toFixed(1)}–{examOnDate.rangeHigh20.toFixed(1)}]
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[#7DD3FC]">
+                        {t.examPassChanceLabel(Math.round(examOnDate.passProb * 100))}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -317,6 +507,11 @@ export function CourseMapPanel({
               {examIn7d.insufficientRetentionData && (
                 <span className="text-[#FBBF24]">{t.examRetentionUnavailable}</span>
               )}
+              {examOnDate &&
+                examOnDate.insufficientRetentionData &&
+                !examIn7d.insufficientRetentionData && (
+                  <span className="text-[#7DD3FC]">{t.examDateRetentionHint}</span>
+                )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button

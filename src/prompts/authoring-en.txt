@@ -19,6 +19,7 @@ TWINS
 - conceptId: "b01-${poolSeed}-" + a 2–4 word slug (a–z, 0–9, hyphens only). id = conceptId + "-a" or "-b". Never reuse a conceptId or put it under two topics.
 
 DIFFICULTY (elo is an integer; rate the reasoning required, not the presence of code)
+- Structural rubric: Easy = 1-step recall; Medium = 2-step edge case/application; Hard = multi-step code trace or combined trap.
 - Easy 900–1050: recall or recognise one fact or definition.
 - Medium 1100–1240: apply a rule to a new case, compare or classify.
 - Hard 1280–1500: trace, compute or chain several steps; diagnose a subtle error.

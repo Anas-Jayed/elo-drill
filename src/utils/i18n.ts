@@ -418,6 +418,45 @@ export const UI_TEXT = {
     hideFormatBtn: 'Hide format',
     showPromptBtn: 'Show prompt',
     hidePromptBtn: 'Hide prompt',
+    panelLoading: 'Loading view...',
+    panelLoadError: 'Could not load this view (a new version may have been deployed).',
+    panelReloadBtn: 'Reload app',
+    // --- Exam Countdown (J-X) Mode ---
+    examDateLabel: 'Exam date',
+    examDateClearBtn: 'Clear',
+    examCountdownToday: 'J-0 · Exam today',
+    examCountdownUpcoming: (days: number) =>
+      `J-${days} · ${days} day${days === 1 ? '' : 's'} left`,
+    examCountdownPassed: (daysAgo: number) =>
+      `J+${daysAgo} · Exam date passed`,
+    examProjectionOnExamDay: (days: number) =>
+      days === 0 ? 'Exam day (J-0)' : `Exam day (J-${days})`,
+    examDateRetentionHint:
+      'Exam-day forecast is provisional — review more concepts first.',
+    examCountdownEmptyHint:
+      'Set your exam date to track J-X and forecast your exam-day /20 score.',
+    // --- Optional Certainty-Based Marking (CBM) / Hypercorrection ---
+    confidenceOptionalLabel: 'Confidence (optional)',
+    confidenceLow: 'Low',
+    confidenceMedium: 'Medium',
+    confidenceHigh: 'High',
+    cbmConfidentlyWrongBadge: 'Confidently Wrong (Hypercorrection)',
+    cbmConfidentlyWrongNote:
+      'High-confidence mistakes create the strongest memory fixes — read the explanation closely to lock in the correction.',
+    cbmCalibratedBadge: 'Calibrated Confidence',
+    cbmCalibratedHighNote:
+      'High confidence matched your answer — solid metacognitive calibration.',
+    cbmCalibratedMediumNote:
+      'Correct with moderate certainty — one more recall will cement fluency.',
+    cbmLowConfidenceHitBadge: 'Low-Confidence Hit',
+    cbmLowConfidenceHitNote:
+      'Right answer despite low certainty — review the reasoning so it does not rely on a guess.',
+    cbmModerateMissBadge: 'Moderate Confidence · Missed',
+    cbmModerateMissNote:
+      'You felt some uncertainty — check the explanation to pinpoint the missing link.',
+    cbmCalibratedDoubtBadge: 'Calibrated Doubt',
+    cbmCalibratedDoubtNote:
+      'Good self-awareness — you knew you were unsure. Use the explanation to build this concept.',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -812,5 +851,44 @@ export const UI_TEXT = {
     hideFormatBtn: 'Masquer le format',
     showPromptBtn: 'Voir l’invite',
     hidePromptBtn: 'Masquer l’invite',
+    panelLoading: 'Chargement de la vue...',
+    panelLoadError: 'Impossible de charger cette vue (une nouvelle version a peut-être été déployée).',
+    panelReloadBtn: 'Recharger l’application',
+    // --- Compte à rebours d'examen (J-X) ---
+    examDateLabel: 'Date d’examen',
+    examDateClearBtn: 'Effacer',
+    examCountdownToday: 'J-0 · Examen aujourd’hui',
+    examCountdownUpcoming: (days: number) =>
+      `J-${days} · ${days} jour${days === 1 ? '' : 's'} restant${days === 1 ? '' : 's'}`,
+    examCountdownPassed: (daysAgo: number) =>
+      `J+${daysAgo} · Date d’examen passée`,
+    examProjectionOnExamDay: (days: number) =>
+      days === 0 ? 'Jour de l’examen (J-0)' : `Jour J (J-${days})`,
+    examDateRetentionHint:
+      'Prévision du jour J provisoire — révisez d’abord plus de notions.',
+    examCountdownEmptyHint:
+      'Indiquez votre date d’examen pour suivre J-X et estimer votre note /20 le jour J.',
+    // --- Certitude optionnelle (CBM) / Hypercorrection ---
+    confidenceOptionalLabel: 'Certitude (optionnel)',
+    confidenceLow: 'Faible',
+    confidenceMedium: 'Moyenne',
+    confidenceHigh: 'Forte',
+    cbmConfidentlyWrongBadge: 'Sûr mais faux (Hypercorrection)',
+    cbmConfidentlyWrongNote:
+      'Les erreurs à forte certitude produisent les corrections les plus durables — relisez bien l’explication pour ancrer la bonne notion.',
+    cbmCalibratedBadge: 'Confiance calibrée',
+    cbmCalibratedHighNote:
+      'Haute certitude confirmée — excellente calibration métacognitive.',
+    cbmCalibratedMediumNote:
+      'Bonne réponse avec certitude modérée — un rappel supplémentaire consolidera la maîtrise.',
+    cbmLowConfidenceHitBadge: 'Réussite incertaine',
+    cbmLowConfidenceHitNote:
+      'Bonne réponse malgré un doute — vérifiez le raisonnement pour ne pas compter sur le hasard.',
+    cbmModerateMissBadge: 'Certitude modérée · Manquée',
+    cbmModerateMissNote:
+      'Vous sentiez une hésitation — repérez l’étape manquante dans l’explication.',
+    cbmCalibratedDoubtBadge: 'Doute lucide',
+    cbmCalibratedDoubtNote:
+      'Bonne lucidité — vous saviez ne pas être sûr. Appuyez-vous sur l’explication pour ancrer la notion.',
   },
 } as const;

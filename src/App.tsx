@@ -1,12 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Download, X } from 'lucide-react';
-import { AnalyticsPanel } from './components/AnalyticsPanel';
-import { CourseMapPanel } from './components/CourseMapPanel';
-import { HistoryPanel } from './components/HistoryPanel';
 import {
-  PoolManagerModal,
-  type BackupConfirmState,
-  type ImportBackupUiResult,
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { AlertTriangle, Download, X } from 'lucide-react';
+import type {
+  BackupConfirmState,
+  ImportBackupUiResult,
 } from './components/PoolManagerModal';
 import { QuestionCard } from './components/QuestionCard';
 import { ScratchpadDrawer } from './components/ScratchpadDrawer';
@@ -16,6 +22,20 @@ import {
 } from './components/SessionDebriefCard';
 import { SessionModeBar } from './components/SessionModeBar';
 import { TopEloBar } from './components/TopEloBar';
+
+// Code-split heavy secondary views to keep the initial quiz bundle lean.
+const AnalyticsPanel = lazy(() =>
+  import('./components/AnalyticsPanel').then((m) => ({ default: m.AnalyticsPanel }))
+);
+const CourseMapPanel = lazy(() =>
+  import('./components/CourseMapPanel').then((m) => ({ default: m.CourseMapPanel }))
+);
+const HistoryPanel = lazy(() =>
+  import('./components/HistoryPanel').then((m) => ({ default: m.HistoryPanel }))
+);
+const PoolManagerModal = lazy(() =>
+  import('./components/PoolManagerModal').then((m) => ({ default: m.PoolManagerModal }))
+);
 import {
   applyAnswerToProgress,
   applySkipToProgress,
@@ -102,6 +122,15 @@ import {
   isValidCommunityPoolId,
   resolveSameOriginPoolUrl,
 } from './utils/communityUrl';
+import {
+  FALLBACK_DECK_KEY,
+  getDeckExamDate,
+  loadExamDates,
+  removeDeckExamDate,
+  saveExamDates,
+  setDeckExamDate,
+  type ExamDateMap,
+} from './utils/examCountdown';
 import type {
   CommunityPoolMeta,
   DifficultyMode,
@@ -319,6 +348,47 @@ function loadInitialState(): {
   };
 }
 
+class LazyPanelErrorBoundary extends Component<
+  {
+    resetKey: string;
+    message: string;
+    reloadLabel: string;
+    children: ReactNode;
+  },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="mx-auto my-auto flex w-full max-w-md flex-col items-center gap-3 rounded-xl border border-[#F59E0B]/40 bg-[#1B1508]/90 px-5 py-6 text-center text-xs text-[#FDE68A]">
+          <AlertTriangle className="h-5 w-5 text-[#FBBF24]" />
+          <p className="leading-relaxed">{this.props.message}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-md border border-[#38BDF8]/50 bg-[#0E1E30] px-3 py-1.5 text-xs font-medium text-[#7DD3FC] transition-colors hover:bg-[#132942]"
+          >
+            {this.props.reloadLabel}
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const initial = useMemo(() => loadInitialState(), []);
 
@@ -342,6 +412,7 @@ export default function App() {
   const [progress, setProgress] = useState<UserProgress>(initial.progress);
   const [mistakeStore, setMistakeStore] = useState<MistakeStore>(initial.mistakes);
   const [flaggedStore, setFlaggedStore] = useState<FlaggedQuestionStore>(initial.flagged);
+  const [examDates, setExamDates] = useState<ExamDateMap>(() => loadExamDates());
   const [focusTopic, setFocusTopic] = useState<string | null>(null);
 
   const selectablePool = useMemo(
@@ -741,6 +812,11 @@ export default function App() {
   const handleDeleteSavedDeck = useCallback(
     (deckId: string) => {
       deleteDeckProgress(deckId);
+      const nextExamDates = removeDeckExamDate(examDates, deckId);
+      if (nextExamDates !== examDates) {
+        saveExamDates(nextExamDates);
+        setExamDates(nextExamDates);
+      }
       setSavedDecks((prev) => {
         const next = prev.filter((d) => d.id !== deckId);
         const saveRes = saveSavedDecks(next);
@@ -752,7 +828,17 @@ export default function App() {
         saveActiveDeckId(null);
       }
     },
-    [activeDeckId]
+    [activeDeckId, examDates]
+  );
+
+  const handleSetExamDate = useCallback(
+    (examDate: string | null) => {
+      const next = setDeckExamDate(examDates, activeDeckId, examDate);
+      if (next === examDates) return;
+      saveExamDates(next);
+      setExamDates(next);
+    },
+    [activeDeckId, examDates]
   );
 
   const handleClearProgress = useCallback(() => {
@@ -797,7 +883,15 @@ export default function App() {
   const handleClearPool = useCallback(() => {
     clearPersistedPool();
     clearPersistedProgress();
-    if (activeDeckId) deleteDeckProgress(activeDeckId);
+    if (activeDeckId) {
+      deleteDeckProgress(activeDeckId);
+    } else {
+      const nextExamDates = removeDeckExamDate(examDates, FALLBACK_DECK_KEY);
+      if (nextExamDates !== examDates) {
+        saveExamDates(nextExamDates);
+        setExamDates(nextExamDates);
+      }
+    }
     setPool([]);
     setSources([]);
     setChapterNotes(undefined);
@@ -812,7 +906,7 @@ export default function App() {
     setLastTelemetry(null);
     setSession(createFreeSession());
     setView('pools');
-  }, [activeDeckId]);
+  }, [activeDeckId, examDates]);
 
   const handleExportBackup = useCallback((): { warnings: string[] } | undefined => {
     try {
@@ -1338,6 +1432,15 @@ export default function App() {
         )
       : null;
 
+  const panelFallback = (
+    <div className="mx-auto my-auto flex w-full max-w-3xl items-center justify-center py-16">
+      <div className="inline-flex items-center gap-2.5 rounded-lg border border-[#1E293B] bg-[#0F172A]/80 px-4 py-2.5 text-xs text-[#94A3B8]">
+        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[#38BDF8]/30 border-t-[#38BDF8]" />
+        <span>{t.panelLoading}</span>
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex min-h-screen flex-col text-[#E6ECF5]">
       <TopEloBar
@@ -1367,68 +1470,102 @@ export default function App() {
 
       <main className="relative z-0 flex flex-1 flex-col px-4 py-6 sm:py-8">
         {effectiveView === 'map' ? (
-          <CourseMapPanel
-            pool={pool}
-            progress={progress}
-            mistakeStore={mistakeStore}
-            chapterNotes={chapterNotes}
-            poolTitle={activePoolTitle}
-            lang={lang}
-            onBack={() => setView('quiz')}
-            onDrillTopic={handleDrillTopic}
-            onStabilizeTopic={handleStabilizeTopic}
-          />
+          <LazyPanelErrorBoundary
+            resetKey="map"
+            message={t.panelLoadError}
+            reloadLabel={t.panelReloadBtn}
+          >
+            <Suspense fallback={panelFallback}>
+              <CourseMapPanel
+                pool={pool}
+                progress={progress}
+                mistakeStore={mistakeStore}
+                chapterNotes={chapterNotes}
+                poolTitle={activePoolTitle}
+                examDate={getDeckExamDate(examDates, activeDeckId)}
+                onSetExamDate={handleSetExamDate}
+                lang={lang}
+                onBack={() => setView('quiz')}
+                onDrillTopic={handleDrillTopic}
+                onStabilizeTopic={handleStabilizeTopic}
+              />
+            </Suspense>
+          </LazyPanelErrorBoundary>
         ) : effectiveView === 'analytics' ? (
-          <AnalyticsPanel
-            pool={pool}
-            progress={progress}
-            mistakeStore={mistakeStore}
-            lang={lang}
-            onBack={() => setView('quiz')}
-            onDrillTopic={handleDrillTopic}
-          />
+          <LazyPanelErrorBoundary
+            resetKey="analytics"
+            message={t.panelLoadError}
+            reloadLabel={t.panelReloadBtn}
+          >
+            <Suspense fallback={panelFallback}>
+              <AnalyticsPanel
+                pool={pool}
+                progress={progress}
+                mistakeStore={mistakeStore}
+                lang={lang}
+                onBack={() => setView('quiz')}
+                onDrillTopic={handleDrillTopic}
+              />
+            </Suspense>
+          </LazyPanelErrorBoundary>
         ) : effectiveView === 'history' ? (
-          <HistoryPanel
-            answerHistory={progress.answerHistory}
-            pool={pool}
-            mistakeStore={mistakeStore}
-            flaggedStore={flaggedStore}
-            lang={lang}
-            onBack={() => setView('quiz')}
-            onClearNotebook={handleClearNotebook}
-            onUnflagQuestion={handleUnflagQuestion}
-            onClearFlagged={handleClearFlagged}
-            onDrillTopic={handleDrillTopic}
-          />
+          <LazyPanelErrorBoundary
+            resetKey="history"
+            message={t.panelLoadError}
+            reloadLabel={t.panelReloadBtn}
+          >
+            <Suspense fallback={panelFallback}>
+              <HistoryPanel
+                answerHistory={progress.answerHistory}
+                pool={pool}
+                mistakeStore={mistakeStore}
+                flaggedStore={flaggedStore}
+                lang={lang}
+                onBack={() => setView('quiz')}
+                onClearNotebook={handleClearNotebook}
+                onUnflagQuestion={handleUnflagQuestion}
+                onClearFlagged={handleClearFlagged}
+                onDrillTopic={handleDrillTopic}
+              />
+            </Suspense>
+          </LazyPanelErrorBoundary>
         ) : effectiveView === 'pools' || !currentQuestion ? (
           <div className="my-auto w-full">
-            <PoolManagerModal
-              mode="inline"
-              isOpen={true}
-              onClose={() => setView('quiz')}
-              pool={pool}
-              sources={sources}
-              savedDecks={savedDecks}
-              activeDeckId={activeDeckId}
-              topicStats={progress.topicStats}
-              seenQuestionIds={progress.seenQuestionIds}
-              onImportQuestions={handleImportQuestions}
-              onLoadDeck={handleLoadDeck}
-              onDeleteSavedDeck={handleDeleteSavedDeck}
-              onClearProgress={handleClearProgress}
-              onClearPool={handleClearPool}
-              onExportBackup={handleExportBackup}
-              onImportBackup={handleImportBackup}
-              backupConfirm={backupConfirm}
-              onBackupConfirm={handleBackupConfirm}
-              categories={categories}
-              deckProgressSummaries={deckProgressSummaries}
-              onAddCategory={handleAddCategory}
-              onDeleteCategory={handleDeleteCategory}
-              onAssignDeckCategory={handleAssignDeckCategory}
-              lang={lang}
-              storageWarning={storageWarning}
-            />
+            <LazyPanelErrorBoundary
+              resetKey="pools"
+              message={t.panelLoadError}
+              reloadLabel={t.panelReloadBtn}
+            >
+              <Suspense fallback={panelFallback}>
+                <PoolManagerModal
+                  mode="inline"
+                  isOpen={true}
+                  onClose={() => setView('quiz')}
+                  pool={pool}
+                  sources={sources}
+                  savedDecks={savedDecks}
+                  activeDeckId={activeDeckId}
+                  topicStats={progress.topicStats}
+                  seenQuestionIds={progress.seenQuestionIds}
+                  onImportQuestions={handleImportQuestions}
+                  onLoadDeck={handleLoadDeck}
+                  onDeleteSavedDeck={handleDeleteSavedDeck}
+                  onClearProgress={handleClearProgress}
+                  onClearPool={handleClearPool}
+                  onExportBackup={handleExportBackup}
+                  onImportBackup={handleImportBackup}
+                  backupConfirm={backupConfirm}
+                  onBackupConfirm={handleBackupConfirm}
+                  categories={categories}
+                  deckProgressSummaries={deckProgressSummaries}
+                  onAddCategory={handleAddCategory}
+                  onDeleteCategory={handleDeleteCategory}
+                  onAssignDeckCategory={handleAssignDeckCategory}
+                  lang={lang}
+                  storageWarning={storageWarning}
+                />
+              </Suspense>
+            </LazyPanelErrorBoundary>
           </div>
         ) : session.completedSummary ? (
           <div className="my-auto w-full">

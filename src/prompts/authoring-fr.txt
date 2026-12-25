@@ -19,6 +19,7 @@ JUMELLES
 - conceptId : « b01-${poolSeed}- » suivi de 2 à 4 mots-clés (a–z, 0–9 et traits d’union uniquement, sans accents). id = conceptId + « -a » ou « -b ». Ne réutilise jamais un conceptId et ne le place jamais sous deux thèmes.
 
 DIFFICULTÉ (elo est un entier ; il dépend du raisonnement exigé, pas de la présence de code)
+- Grille structurelle : Facile = rappel en 1 étape ; Moyen = cas limite/application en 2 étapes ; Difficile = trace de code multi-étapes ou piège combiné.
 - Facile 900–1050 : restituer ou reconnaître un fait, une définition.
 - Moyen 1100–1240 : appliquer une règle à un cas nouveau, comparer, classer.
 - Difficile 1280–1500 : dérouler une exécution, calculer ou enchaîner plusieurs étapes ; diagnostiquer une erreur subtile.

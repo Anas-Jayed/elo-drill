@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Brain,
   Check,
@@ -8,6 +9,7 @@ import {
   Clock,
   EyeOff,
   Flag,
+  Gauge,
   HelpCircle,
   Lightbulb,
   RotateCcw,
@@ -27,6 +29,13 @@ import type {
   RenderedQuestion,
   SubmissionFeedback,
 } from '../types/quiz';
+import {
+  CONFIDENCE_LEVELS,
+  evaluateConfidenceOutcome,
+  toggleConfidenceSelection,
+  type ConfidenceLevel,
+  type ConfidenceOutcome,
+} from '../utils/confidenceMarking';
 import { FormatCodeText } from '../utils/formatCodeText';
 import { normalizeGlossary } from '../utils/glossary';
 import { UI_TEXT, type Lang } from '../utils/i18n';
@@ -123,11 +132,19 @@ export function QuestionCard({
       ? source.hint.trim()
       : null;
   const [hintRevealed, setHintRevealed] = useState(false);
+  const [confidenceState, setConfidenceState] = useState<{
+    key: string;
+    level: ConfidenceLevel | null;
+  }>({ key: rendered.instanceKey, level: null });
+  const confidence =
+    confidenceState.key === rendered.instanceKey ? confidenceState.level : null;
   const [flagOpen, setFlagOpen] = useState(false);
   const [flagReason, setFlagReason] = useState<FlagReason>('wrong_answer');
   const [flagNote, setFlagNote] = useState('');
 
   // A fresh question instance always starts with a collapsed hint and closed flag panel.
+  // Confidence is keyed directly to `rendered.instanceKey` above so it resets synchronously
+  // on the very first frame without any stale highlight flash.
   useEffect(() => {
     setHintRevealed(false);
     setFlagOpen(false);
@@ -192,6 +209,60 @@ export function QuestionCard({
       note: t.behaviorNoteRushed,
       icon: <Zap className="h-3.5 w-3.5 text-[#FBBF24]" />,
       classes: 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FBBF24]',
+    },
+  };
+
+  const confidenceEval =
+    submitted && feedback
+      ? evaluateConfidenceOutcome(confidence, feedback.isCorrect)
+      : null;
+
+  const confidenceLabels: Record<ConfidenceLevel, string> = {
+    low: t.confidenceLow,
+    medium: t.confidenceMedium,
+    high: t.confidenceHigh,
+  };
+
+  const confidenceOutcomeMeta: Record<
+    ConfidenceOutcome,
+    { label: string; note: string; classes: string; icon: ReactNode }
+  > = {
+    confidently_wrong: {
+      label: t.cbmConfidentlyWrongBadge,
+      note: t.cbmConfidentlyWrongNote,
+      classes:
+        'border-[#F59E0B]/60 bg-[#2E1410] text-[#FDE68A] shadow-[0_0_12px_rgba(245,158,11,0.18)]',
+      icon: <AlertTriangle className="h-3.5 w-3.5 text-[#FBBF24]" />,
+    },
+    calibrated_high: {
+      label: t.cbmCalibratedBadge,
+      note: t.cbmCalibratedHighNote,
+      classes: 'border-[#10B981]/45 bg-[#0B2620] text-[#6EE7B7]',
+      icon: <CheckCircle2 className="h-3.5 w-3.5 text-[#34D399]" />,
+    },
+    calibrated_medium: {
+      label: t.cbmCalibratedBadge,
+      note: t.cbmCalibratedMediumNote,
+      classes: 'border-[#10B981]/35 bg-[#0B2620]/80 text-[#6EE7B7]',
+      icon: <CheckCircle2 className="h-3.5 w-3.5 text-[#34D399]" />,
+    },
+    low_confidence_hit: {
+      label: t.cbmLowConfidenceHitBadge,
+      note: t.cbmLowConfidenceHitNote,
+      classes: 'border-[#F59E0B]/40 bg-[#261B0A] text-[#FDE68A]',
+      icon: <HelpCircle className="h-3.5 w-3.5 text-[#FBBF24]" />,
+    },
+    moderate_miss: {
+      label: t.cbmModerateMissBadge,
+      note: t.cbmModerateMissNote,
+      classes: 'border-[#334155] bg-[#111827] text-[#CBD5E1]',
+      icon: <Gauge className="h-3.5 w-3.5 text-[#94A3B8]" />,
+    },
+    calibrated_doubt: {
+      label: t.cbmCalibratedDoubtBadge,
+      note: t.cbmCalibratedDoubtNote,
+      classes: 'border-[#38BDF8]/35 bg-[#0E1E30] text-[#7DD3FC]',
+      icon: <Gauge className="h-3.5 w-3.5 text-[#7DD3FC]" />,
     },
   };
 
@@ -489,6 +560,54 @@ export function QuestionCard({
         })}
       </div>
 
+      {/* Optional pre-submit Confidence toggle (CBM / Hypercorrection — neutral by default, 0 extra clicks) */}
+      {!submitted && (
+        <div
+          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#182130] bg-[#0C121E]/70 px-3 py-2"
+          role="group"
+          aria-label={t.confidenceOptionalLabel}
+        >
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#64748B]">
+            <Gauge className="h-3.5 w-3.5 text-[#64748B]" />
+            <span>{t.confidenceOptionalLabel}</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            {CONFIDENCE_LEVELS.map((level) => {
+              const active = confidence === level;
+              const activeClasses =
+                level === 'high'
+                  ? 'border-[#38BDF8]/60 bg-[#0E2438] text-[#7DD3FC]'
+                  : level === 'medium'
+                    ? 'border-[#F59E0B]/55 bg-[#261B0A] text-[#FDE68A]'
+                    : 'border-[#94A3B8]/55 bg-[#172033] text-[#E2E8F0]';
+              return (
+                <button
+                  key={level}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    setConfidenceState((prev) => ({
+                      key: rendered.instanceKey,
+                      level: toggleConfidenceSelection(
+                        prev.key === rendered.instanceKey ? prev.level : null,
+                        level
+                      ),
+                    }))
+                  }
+                  className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                    active
+                      ? activeClasses
+                      : 'border-[#1E293B] bg-[#0B101A] text-[#64748B] hover:border-[#334155] hover:text-[#CBD5E1]'
+                  }`}
+                >
+                  {confidenceLabels[level]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Post-Answer Feedback Panel */}
       {submitted && feedback && (
         <motion.div
@@ -524,6 +643,17 @@ export function QuestionCard({
                 >
                   {behaviorMeta[feedback.behavior.state].icon}
                   <span>{behaviorMeta[feedback.behavior.state].label}</span>
+                </span>
+              )}
+
+              {/* Optional CBM / Hypercorrection badge (only when student selected a confidence level) */}
+              {confidenceEval && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${confidenceOutcomeMeta[confidenceEval.outcome].classes}`}
+                  title={confidenceOutcomeMeta[confidenceEval.outcome].note}
+                >
+                  {confidenceOutcomeMeta[confidenceEval.outcome].icon}
+                  <span>{confidenceOutcomeMeta[confidenceEval.outcome].label}</span>
                 </span>
               )}
 
@@ -590,6 +720,24 @@ export function QuestionCard({
                   </span>
                 </span>
               )}
+            </div>
+          )}
+
+          {/* Optional CBM / Hypercorrection metacognitive callout */}
+          {confidenceEval && (
+            <div
+              className={`mt-2.5 rounded-md border px-3 py-2 text-xs leading-relaxed ${
+                confidenceEval.isHypercorrection
+                  ? 'border-[#F59E0B]/45 bg-[#26140D] text-[#FDE68A]'
+                  : confidenceEval.isCalibratedCorrect
+                    ? 'border-[#10B981]/30 bg-[#0A221C] text-[#A7F3D0]'
+                    : 'border-[#1E293B] bg-[#0B1220]/80 text-[#CBD5E1]'
+              }`}
+            >
+              <span className="font-semibold">
+                {confidenceOutcomeMeta[confidenceEval.outcome].label}:
+              </span>{' '}
+              <span>{confidenceOutcomeMeta[confidenceEval.outcome].note}</span>
             </div>
           )}
 
