@@ -225,6 +225,7 @@ function loadInitialState(): {
   progress: UserProgress;
   firstQuestion: RenderedQuestion | null;
   mistakes: MistakeStore;
+  flagged: FlaggedQuestionStore;
 } {
   // Idea #7: capture corrupt raw strings BEFORE any loader can overwrite
   // them — corrupt decks trigger the auto-seed below, corrupt mistakes the
@@ -263,9 +264,11 @@ function loadInitialState(): {
     ? syncProgressWithPool(persistedProgress, persistedPool.questions)
     : createInitialProgress(topics);
 
+  const flagged = loadFlaggedQuestions();
+  const initialSelectable = filterUnflaggedPool(persistedPool.questions, flagged).activePool;
   const firstQuestion =
-    persistedPool.questions.length > 0
-      ? selectNextQuestion(persistedPool.questions, progress, null)
+    initialSelectable.length > 0
+      ? selectNextQuestion(initialSelectable, progress, null)
       : null;
 
   // Mistake notebook (idea #4): seed ONCE from EVERY stored progress record
@@ -299,6 +302,7 @@ function loadInitialState(): {
     progress,
     firstQuestion,
     mistakes,
+    flagged,
   };
 }
 
@@ -324,9 +328,7 @@ export default function App() {
   const [activeDeckId, setActiveDeckId] = useState<string | null>(initial.activeDeckId);
   const [progress, setProgress] = useState<UserProgress>(initial.progress);
   const [mistakeStore, setMistakeStore] = useState<MistakeStore>(initial.mistakes);
-  const [flaggedStore, setFlaggedStore] = useState<FlaggedQuestionStore>(() =>
-    loadFlaggedQuestions()
-  );
+  const [flaggedStore, setFlaggedStore] = useState<FlaggedQuestionStore>(initial.flagged);
   const [focusTopic, setFocusTopic] = useState<string | null>(null);
 
   const selectablePool = useMemo(

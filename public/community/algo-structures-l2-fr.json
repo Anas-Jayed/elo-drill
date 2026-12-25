@@ -42,7 +42,9 @@
         "`f(n)` est uniquement bornée supérieurement par `n log n`, sans garantie de borne inférieure",
         "`f(n)` ne dépend jamais des facteurs constants ni des termes dominants pour grand `n`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Rappelle-toi le lien entre les trois notations `O`, `Ω` et `Θ`.",
       "explanation": "`f(n) = Θ(g(n))` équivaut à `f(n) = O(g(n))` et `f(n) = Ω(g(n))` : `g(n)` encadre `f(n)` à deux constantes positives près pour `n` assez grand.",
       "optionExplanations": [
@@ -67,7 +69,9 @@
         "`f(n) = O(n³)`",
         "`f(n) = Θ(n²)`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compare le terme dominant de `f(n)` avec chaque borne inférieure ou supérieure proposée.",
       "explanation": "Le terme dominant est `n²`, donc `f(n) = Θ(n²)`, ce qui implique `O(n²)` et `O(n³)` (borne plus lâche), mais `f(n)` ne croît pas au moins aussi vite que `n³`.",
       "optionExplanations": [
@@ -92,7 +96,9 @@
         "`Θ(n²)`",
         "`Θ(log n)`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Calcule `log_b(a)` puis compare-le à l'exposant `d` du terme hors récursion.",
       "explanation": "Ici `a = 2`, `b = 2` donc `log_2(2) = 1 = d`. Par le cas d'égalité du théorème général (et l'arbre de récursion à `log n` niveaux de coût `Θ(n)`), `T(n) = Θ(n log n)`.",
       "optionExplanations": [
@@ -117,7 +123,9 @@
         "`Θ(n² log n)`",
         "`Θ(n^4)`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compare le coût aux feuilles `n^(log_b a)` avec le coût de fusion `n^d`.",
       "explanation": "Avec `a = 4`, `b = 2`, on a `log_2(4) = 2 > d = 1`. Le travail est dominé par les feuilles, donc `T(n) = Θ(n^(log_2 4)) = Θ(n²)`.",
       "optionExplanations": [
@@ -142,7 +150,9 @@
         "`O(n)` amorti car recopier le tableau prend `O(n)`",
         "`O(1)` au pire cas sur chaque appel individuel"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Additionne les coûts des recopies `1 + 2 + 4 + … + n` puis divise par `n`.",
       "explanation": "La somme géométrique des copies `1 + 2 + 4 + … + n < 2n` donne un coût total `Θ(n)` pour `n` insertions, soit `O(1)` amorti malgré des pics ponctuels en `O(n)`.",
       "optionExplanations": [
@@ -167,7 +177,9 @@
         "`Θ(n)`, soit `Θ(1)` amorti par insertion",
         "`Θ(10n)`, car on ne recopie que `10` éléments à chaque fois"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle somme obtient-on en recopiant `10 + 20 + 30 + … + n` éléments ?",
       "explanation": "Une croissance additive déclenche `n/10` recopies de tailles `10, 20, …, n`, dont la somme arithmétique vaut `Θ(n²)`, soit `Θ(n)` amorti par insertion.",
       "optionExplanations": [
@@ -192,7 +204,9 @@
         "`Θ(n)`",
         "`Θ(log² n)`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compte combien de valeurs prend `i` avant de dépasser `n`, puis combien d'itérations fait `j` pour chaque `i`.",
       "explanation": "La boucle externe double `i` (`1, 2, 4, …, ≤ n`), soit `Θ(log n)` tours ; à chacun d'eux, la boucle interne effectue `n` itérations, d'où `Θ(n log n)`.",
       "optionExplanations": [
@@ -217,7 +231,9 @@
         "`Θ(n²)`",
         "`Θ(log n)`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Écris le nombre total d'incréments comme une somme `1 + 2 + 4 + … + 2^k`.",
       "explanation": "Le nombre total d'opérations est `1 + 2 + 4 + … + 2^⌊log₂ n⌋ < 2n`, une somme géométrique dominée par son dernier terme, donc `Θ(n)`.",
       "optionExplanations": [
@@ -242,7 +258,9 @@
         "`30` puis `20`",
         "`40` puis `30`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Une pile retire toujours l'élément ajouté le plus récemment (LIFO).",
       "explanation": "Selon LIFO, le premier `pop()` retire le sommet `30` (laissant `[10, 20]`). Après `push(40)`, le nouveau sommet est `40`, qui sort au second `pop()`.",
       "optionExplanations": [
@@ -267,7 +285,10 @@
         "Une file permet d'accéder directement au milieu en `O(1)` par indice",
         "Dans une pile, le premier élément inséré est toujours le premier extrait"
       ],
-      "correctIndices": [0, 1],
+      "correctIndices": [
+        0,
+        1
+      ],
       "hint": "Relie BFS/récursion à l'ordre de sortie (premier entré vs dernier entré).",
       "explanation": "BFS explore niveau par niveau grâce à une file (FIFO), tandis que les appels récursifs s'empilent et reviennent en ordre inverse (LIFO).",
       "optionExplanations": [
@@ -292,7 +313,9 @@
         "Supprimer le premier nœud de la liste",
         "Insérer un nœud juste après un pointeur `p` déjà connu"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Pour détacher le dernier nœud, de quel pointeur as-tu besoin ?",
       "explanation": "Pour supprimer le dernier nœud d'une liste simplement chaînée sans pointeur vers l'avant-dernier, il faut parcourir toute la liste depuis `head` en `O(n)`.",
       "optionExplanations": [
@@ -317,7 +340,9 @@
         "Parce que `tail` doit être copié dans un nouveau tableau contigu en mémoire",
         "Parce que `tail->next` ne peut jamais valoir `NULL` en C standard"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Après avoir libéré `tail`, à quoi doit pointer `tail` et quel champ `next` doit passer à `NULL` ?",
       "explanation": "Mettre à jour `tail` vers l'avant-dernier nœud et annuler son `next` exige de le retrouver ; sans lien arrière (`prev`), il faut repartir de `head` en `O(n)`.",
       "optionExplanations": [
@@ -342,7 +367,9 @@
         "Indice `1`",
         "Indice `3`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Calcule `(head + size) % CAP` en vérifiant le reste de la division euclidienne par `8`.",
       "explanation": "Les `4` éléments occupent les indices `6, 7, 0, 1`. L'indice suivant est `(6 + 4) % 8 = 10 % 8 = 2`.",
       "optionExplanations": [
@@ -367,7 +394,9 @@
         "Les éléments sont maintenus triés automatiquement à chaque `enqueue`",
         "La file circulaire divise par deux la mémoire occupée par chaque élément"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compare le coût d'un décalage complet du tableau face à une simple incrémentation modulo `CAP`.",
       "explanation": "En faisant avancer `head = (head + 1) % CAP`, la file circulaire évite le décalage en `O(n)` et garde `enqueue` et `dequeue` en `O(1)`.",
       "optionExplanations": [
@@ -392,7 +421,9 @@
         "Temps `O(n²)`, espace auxiliaire `O(1)`",
         "Temps `O(log n)`, espace auxiliaire `O(1)`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Observe combien de pointeurs sont alloués et à quelle vitesse `fast` rattrape `slow` dans un cycle.",
       "explanation": "L'algorithme de Floyd n'utilise que deux pointeurs (`O(1)` espace). Dans un cycle de longueur `C`, l'écart diminue de `1` à chaque pas, donc ils se rencontrent en au plus `n` itérations (`O(n)` temps).",
       "optionExplanations": [
@@ -417,7 +448,9 @@
         "En C, comparer deux pointeurs `slow == fast` échoue si `fast->next` n'a pas été lu avant",
         "Tester `fast->next` est indispensable uniquement lorsque la liste contient un cycle"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Trace le cas d'une liste sans cycle de longueur impaire (ex. 1 ou 3 nœuds).",
       "explanation": "Lorsque la liste se termine sans cycle et que `fast` atteint le dernier nœud (`fast != NULL`, `fast->next == NULL`), évaluer `fast->next->next` provoque un déréférencement de pointeur nul (segfault).",
       "optionExplanations": [
@@ -442,7 +475,9 @@
         "Parcours suffixe (gauche, droite, racine)",
         "Parcours en largeur niveau par niveau"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Dans un ABR, où se trouvent les clés plus petites et plus grandes que la racine ?",
       "explanation": "Dans un ABR, tout le sous-arbre gauche est `< racine` et tout le sous-arbre droit est `> racine`. Visiter gauche, puis racine, puis droite (infixe) donne `1, 3, 6, 8, 10, 14`.",
       "optionExplanations": [
@@ -450,7 +485,10 @@
         "Piège : le parcours préfixe affiche la racine `8` en premier (`8, 3, 1, 6, 10, 14`).",
         "Piège : le parcours suffixe affiche la racine `8` en dernier (`1, 6, 3, 14, 10, 8`).",
         "Piège : le parcours en largeur affiche `8, 3, 10, 1, 6, 14`, qui n'est pas trié."
-      ]
+      ],
+      "glossary": {
+        "ABR": "Arbre Binaire de Recherche : sous-arbre gauche < nœud < sous-arbre droit."
+      }
     },
     {
       "id": "algo-tree-1b",
@@ -467,7 +505,9 @@
         "`8, 3, 1, 6, 10, 14`",
         "`8, 10, 14, 3, 6, 1`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Une racine n'est affichée qu'après la fin complète de ses deux sous-arbres.",
       "explanation": "Sous-arbre gauche de `8` : `1, 6, 3`. Sous-arbre droit de `8` : `14, 10`. Enfin la racine `8`. Total : `1, 6, 3, 14, 10, 8`.",
       "optionExplanations": [
@@ -492,7 +532,9 @@
         "La racine de l'arbre entier, puis on descend `u` à la racine",
         "N'importe quelle feuille arbitraire du sous-arbre droit de `u`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle valeur reste strictement supérieure à tout le sous-arbre gauche et strictement inférieure au reste du sous-arbre droit ?",
       "explanation": "Le successeur infixe (minimum du sous-arbre droit) est plus grand que tout le sous-arbre gauche et plus petit que tous les autres nœuds du sous-arbre droit ; de plus, il n'a jamais d'enfant gauche, ce qui rend sa propre suppression triviale.",
       "optionExplanations": [
@@ -517,7 +559,9 @@
         "`18` (enfant droit direct de `10`)",
         "`7` (mais `7` est le prédécesseur, pas le successeur)"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Pars dans le sous-arbre droit de `10` et descends le plus à gauche possible.",
       "explanation": "Dans le sous-arbre droit (`18`), le nœud le plus à gauche est `12`. En remontant `12` à la racine, son seul enfant droit `15` reprend sa place comme enfant gauche de `18`.",
       "optionExplanations": [
@@ -542,7 +586,9 @@
         "L'ABR reste équilibré en `Θ(log n)`, tandis que l'AVL dégénère à cause des rotations",
         "Les deux dégénèrent en liste chaînée de hauteur `Θ(n)`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Où chaque clé `k + 1` s'insère-t-elle dans un ABR naïf quand les entrées arrivent en ordre croissant ?",
       "explanation": "Sans rééquilibrage, chaque clé s'ajoute toujours à droite, formant un peigne de hauteur `n - 1`. L'AVL applique des rotations en `O(1)` pour maintenir la hauteur en `Θ(log n)`.",
       "optionExplanations": [
@@ -550,7 +596,10 @@
         "Piège : la forme d'un ABR simple dépend fortement de l'ordre des insertions.",
         "Piège : c'est exactement l'inverse : les rotations servent justement à empêcher la dégénérescence.",
         "Piège : un arbre AVL impose `|h(G) - h(D)| ≤ 1` sur chaque nœud, rendant la dégénérescence linéaire impossible."
-      ]
+      ],
+      "glossary": {
+        "AVL": "Arbre binaire de recherche auto-équilibré (facteur d’équilibre dans {-1, 0, +1})."
+      }
     },
     {
       "id": "algo-tree-3b",
@@ -567,7 +616,9 @@
         "Une double rotation gauche-droite sur `10` ; `30` devient la racine",
         "Aucune rotation n'est nécessaire car la hauteur vaut `2`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Il s'agit d'un déséquilibre Droite-Droite (RR) au nœud `10`.",
       "explanation": "Le facteur d'équilibre de `10` vaut `-2` (cas RR). Une simple rotation gauche autour de `10` fait monter `20` à la racine avec `10` à gauche et `30` à droite.",
       "optionExplanations": [
@@ -592,7 +643,11 @@
         "L'extraction du maximum (`extractMax`) maintient la propriété de tas en `O(log n)`",
         "Le minimum du tas se trouve toujours à l'indice `n - 1`"
       ],
-      "correctIndices": [0, 1, 2],
+      "correctIndices": [
+        0,
+        1,
+        2
+      ],
       "hint": "Vérifie les formules d'indices, le coût de `buildHeap` (Floyd), et où peut se cacher le minimum dans un tas max.",
       "explanation": "En indexation 0, les enfants de `i` sont `2i + 1` et `2i + 2`, `extractMax` tamise sur la hauteur `O(log n)` et `buildHeap` de Floyd tourne en `O(n)`. Le minimum peut être sur n'importe quelle feuille, pas forcément la dernière case.",
       "optionExplanations": [
@@ -617,7 +672,9 @@
         "Indice `3` (enfant gauche de `30`)",
         "Indice `7` (il ne remonte pas)"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Suis le chemin des parents en partant de l'indice `7` : `7 → 3 → 1 → 0`.",
       "explanation": "`45` arrive à l'indice `7`. Son parent est `3` (`10 < 45` → échange). Son nouveau parent est `1` (`30 < 45` → échange). Son parent suivant est `0` (`50 > 45` → arrêt). Il s'arrête à l'indice `1`.",
       "optionExplanations": [
@@ -642,7 +699,10 @@
         "Tri par tas (Heapsort)",
         "Tri rapide en place (Quicksort classique)"
       ],
-      "correctIndices": [0, 1],
+      "correctIndices": [
+        0,
+        1
+      ],
       "hint": "Demande-toi quels tris effectuent des échanges à longue distance pouvant inverser deux éléments de même clé.",
       "explanation": "Le tri fusion (en prenant l'élément de gauche en cas d'égalité `≤`) et le tri par insertion (décalage strict `>`) sont stables. Quicksort en place et Heapsort échangent des éléments éloignés et cassent la stabilité.",
       "optionExplanations": [
@@ -650,7 +710,10 @@
         "Correct : n'insérer avant que si l'élément est strictement plus grand préserve l'ordre initial.",
         "Piège : les permutations entre racine et fin de tableau dans Heapsort ne sont pas stables.",
         "Piège : le partitionnement en place de Quicksort (Lomuto/Hoare) échange des éléments éloignés."
-      ]
+      ],
+      "glossary": {
+        "Quicksort": "Tri rapide par partition autour d’un pivot : O(n log n) en moyenne, O(n²) dans le pire cas."
+      }
     },
     {
       "id": "algo-sort-1b",
@@ -667,7 +730,9 @@
         "Leur ordre devient imprévisible et dépend de la taille de la liste",
         "Le premier tri par nom est écrasé même pour les ex æquo"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Applique directement la définition d'un tri stable aux éléments ex æquo sur la seconde clé.",
       "explanation": "C'est l'usage classique de la stabilité (tri lexicographique / Radix sort) : à note égale, un tri stable conserve l'ordre issu du premier tri par nom.",
       "optionExplanations": [
@@ -692,7 +757,9 @@
         "Un tableau dont la taille `n` est une puissance de 2",
         "Un tableau où le pivot choisi correspond toujours à la médiane"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle partition obtient-on si le pivot est toujours le minimum ou le maximum du sous-tableau ?",
       "explanation": "Sur un tableau déjà trié, prendre le premier élément comme pivot produit des partitions de tailles `0` et `n - 1` à chaque étape : `T(n) = T(n - 1) + Θ(n) = Θ(n²)`.",
       "optionExplanations": [
@@ -717,7 +784,9 @@
         "Toujours prendre le dernier élément du tableau comme pivot au lieu du premier",
         "Trier d'abord le tableau en ordre décroissant avant d'appeler Quicksort"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Pense à la fois au cas déjà trié et au cas où tous les éléments sont égaux.",
       "explanation": "Un pivot aléatoire ou médiane-de-3 évite le pire cas sur tableau trié, et le partitionnement 3-voies (Dutch National Flag) regroupe les clés égales en `O(n)` au lieu de `O(n²)`.",
       "optionExplanations": [
@@ -742,7 +811,9 @@
         "Parce qu'une boucle récursive ne peut pas s'arrêter en moins de `n log n` appels",
         "Parce que `Mergesort` et `Heapsort` utilisent tous deux un tableau auxiliaire de taille `n log n`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Combien de permutations distinctes un tri par comparaisons doit-il pouvoir distinguer avec des tests binaires ?",
       "explanation": "Chaque comparaison binaire sépare l'arbre de décision en deux branches. Pour distinguer les `n!` permutations possibles, la hauteur vaut au moins `⌈log₂(n!)⌉ = Ω(n log n)` (formule de Stirling).",
       "optionExplanations": [
@@ -750,7 +821,10 @@
         "Piège : lire `n` éléments en mémoire coûte `Θ(n)`, pas `Θ(n log n)`.",
         "Piège : une fonction récursive comme la recherche dichotomique fait seulement `O(log n)` appels.",
         "Piège : Heapsort est en place (`O(1)` espace) et Mergesort n'utilise que `O(n)` espace auxiliaire."
-      ]
+      ],
+      "glossary": {
+        "facteur de charge": "Rapport α = n / m entre le nombre d’éléments stockés et la capacité de la table de hachage."
+      }
     },
     {
       "id": "algo-sort-3b",
@@ -767,7 +841,9 @@
         "Il ne trie pas réellement toutes les permutations mais seulement les tableaux presque triés",
         "La borne `Ω(n log n)` ne s'applique qu'aux algorithmes récursifs"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle hypothèse de la preuve par arbre de décision Counting Sort ne respecte-t-il pas ?",
       "explanation": "La borne `Ω(n log n)` vaut uniquement pour le modèle des tris par comparaisons. Counting Sort et Radix Sort exploitent la représentation numérique des clés (accès direct par indice).",
       "optionExplanations": [
@@ -792,7 +868,9 @@
         "L'adressage ouvert interdit de réutiliser l'emplacement d'une clé supprimée même avec une pierre tombale",
         "Vider une case doublerait automatiquement le facteur de charge `α`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Comment la fonction `search(k)` sait-elle qu'une clé `k` n'est pas dans la table en sondage linéaire ?",
       "explanation": "En sondage linéaire, `search` s'arrête dès qu'elle rencontre une case vraiment vide. Marquer la case supprimée par une sentinelle (tombstone / `DELETED`) laisse continuer la recherche tout en autorisant une future insertion.",
       "optionExplanations": [
@@ -817,7 +895,9 @@
         "`Θ(log n)` garanti, car chaque alvéole de base est toujours un tableau trié",
         "`Θ(m)` au pire cas, indépendamment du nombre `n` de clés stockées"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle structure parcourt-on à l'intérieur d'une seule alvéole lorsqu'il y a `n` collisions ?",
       "explanation": "Le hachage par chaînage garantit `O(1 + α)` en moyenne sous hypothèse de hachage uniforme, mais si toutes les clés hachent au même indice, l'alvéole contient les `n` éléments et la recherche coûte `Θ(n)`.",
       "optionExplanations": [

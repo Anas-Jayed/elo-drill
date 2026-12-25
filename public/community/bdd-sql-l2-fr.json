@@ -42,7 +42,11 @@
         "Une table peut déclarer plusieurs clés primaires distinctes simultanément",
         "Une clé étrangère garantit que chaque valeur non nulle existe dans la table référencée"
       ],
-      "correctIndices": [0, 1, 3],
+      "correctIndices": [
+        0,
+        1,
+        3
+      ],
       "hint": "Distingue l'unicité de la clé primaire (une seule par table) des règles d'intégrité référentielle sur la clé étrangère.",
       "explanation": "Une table n'a qu'une seule clé primaire (non nulle et unique), éventuellement composée de plusieurs colonnes. Une clé étrangère référence une clé unique/primaire et peut être `NULL` sauf contrainte contraire.",
       "optionExplanations": [
@@ -50,7 +54,10 @@
         "Correct : une relation optionnelle autorise `NULL` sur la colonne clé étrangère.",
         "Piège : une table a au plus une clé primaire (même si elle peut avoir plusieurs clés candidates `UNIQUE`).",
         "Correct : c'est la définition même de l'intégrité référentielle."
-      ]
+      ],
+      "glossary": {
+        "clé primaire": "Attribut (ou groupe) identifiant de manière unique chaque nuplet, jamais NULL."
+      }
     },
     {
       "id": "bdd-rel-1b",
@@ -67,7 +74,9 @@
         "La colonne `etud_id` dans `Inscription` passe automatiquement à `NULL`",
         "L'étudiant est supprimé et ses inscriptions deviennent des lignes orphelines valides"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compare l'effet de `ON DELETE RESTRICT`, `ON DELETE CASCADE` et `ON DELETE SET NULL`.",
       "explanation": "`ON DELETE RESTRICT` empêche la suppression d'un nuplet parent tant qu'au moins un nuplet enfant le référence.",
       "optionExplanations": [
@@ -92,7 +101,9 @@
         "Toutes les lignes sauf les `3` employés sans manager",
         "Une erreur de syntaxe SQL refusée à la compilation"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "En logique trivaluée SQL, que vaut `NULL = NULL` et quelles valeurs de vérité `WHERE` conserve-t-il ?",
       "explanation": "`WHERE` ne garde que les lignes où le prédicat vaut `TRUE`. Comme toute comparaison avec `=` contre `NULL` vaut `UNKNOWN`, la requête renvoie `0` ligne ; il faut écrire `manager_id IS NULL`.",
       "optionExplanations": [
@@ -117,7 +128,9 @@
         "`7` lignes (toutes sauf les `'NON'`)",
         "`0` ligne car la colonne contient des `NULL`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Évalue `promo <> 'OUI'` pour chacune des trois valeurs : `'OUI'`, `'NON'` et `NULL`.",
       "explanation": "`'NON' <> 'OUI'` vaut `TRUE` (3 lignes), `'OUI' <> 'OUI'` vaut `FALSE` (4 lignes), et `NULL <> 'OUI'` vaut `UNKNOWN` (3 lignes exclues par `WHERE`).",
       "optionExplanations": [
@@ -142,7 +155,9 @@
         "`SELECT ville FROM Client` supprime automatiquement les valeurs `NULL`, contrairement à `π`",
         "`π_ville(Client)` filtre les lignes tandis que `SELECT` choisit uniquement les colonnes"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compare la sémantique ensembliste (set) de l'algèbre relationnelle à la sémantique multi-ensembliste (bag) de SQL.",
       "explanation": "L'algèbre relationnelle manipule des ensembles (sans doublons), donc `π` déduplique implicitement. SQL manipule des multi-ensembles (bags) et exige `SELECT DISTINCT` pour éliminer les doublons.",
       "optionExplanations": [
@@ -167,7 +182,9 @@
         "`R × (σ_(R.a = 5)(S))` (appliquer le prédicat sur `R.a` directement sur `S`)",
         "`(σ_(R.a = 5)(R)) ∪ S` (remplacer la jointure par une union)"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelles tables le prédicat `R.a = 5` référence-t-il, et comment réduire la taille intermédiaire avant `⋈` ?",
       "explanation": "Comme `R.a = 5` ne porte que sur des attributs de `R`, pousser la sélection `σ` sur `R` avant la jointure (selection pushdown) produit exactement le même résultat en réduisant drastiquement le nombre de lignes jointes.",
       "optionExplanations": [
@@ -192,7 +209,9 @@
         "Les étudiants qui n'ont suivi AUCUNE UE obligatoire",
         "Les étudiants qui ont suivi UNIQUEMENT des UE obligatoires et aucune option"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Relie l'opérateur de division `÷` au quantificateur universel `∀`.",
       "explanation": "Par définition, `e ∈ (Suivi ÷ UE_Oblig)` ssi pour tout `u ∈ UE_Oblig`, le couple `(e, u)` appartient à `Suivi` : cela sélectionne les étudiants ayant suivi toutes les UE obligatoires (qu'ils aient aussi des options ou non).",
       "optionExplanations": [
@@ -217,7 +236,9 @@
         "C'est faux : il faut remplacer le premier `NOT EXISTS` par `EXISTS`",
         "C'est exact uniquement si `Suivi` ne contient pas d'UE optionnelles"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Traduis logiquement `∀u ∈ UE_Oblig, P(e, u)` en `¬∃u ∈ UE_Oblig, ¬P(e, u)`.",
       "explanation": "En logique du premier ordre, `∀u, P(e, u)` équivaut exactement à `¬∃u, ¬P(e, u)`, ce qui s'écrit en SQL avec deux `NOT EXISTS` imbriqués.",
       "optionExplanations": [
@@ -242,7 +263,9 @@
         "`LEFT JOIN` interdit d'associer `GROUP BY` et `COUNT` dans une même requête SQL standard",
         "`ON o.client_id = c.id` duplique les clients qui n'ont aucune commande correspondante"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle est la valeur de `o.annee` pour un client sans commande après le `LEFT JOIN`, et que fait `WHERE` dessus ?",
       "explanation": "Pour un client sans commande, `LEFT JOIN` produit `o.annee = NULL`. Filtrer `WHERE o.annee = 2026` rejette cette ligne (`UNKNOWN`). Il faut déplacer `AND o.annee = 2026` dans la clause `ON`.",
       "optionExplanations": [
@@ -250,7 +273,11 @@
         "Piège : `COUNT(o.id)` ignore justement les `NULL` et renverrait bien `0` si la ligne n'était pas filtrée par `WHERE`.",
         "Piège : `LEFT JOIN` et `GROUP BY` se combinent tout à fait normalement.",
         "Piège : un client sans correspondance produit exactement une seule ligne avec des `NULL` à droite."
-      ]
+      ],
+      "glossary": {
+        "LEFT JOIN": "Jointure externe gauche conservant toutes les lignes de la table de gauche, complétées par NULL à droite.",
+        "INNER JOIN": "Jointure interne ne conservant que les lignes ayant une correspondance dans les deux tables."
+      }
     },
     {
       "id": "bdd-sql-1b",
@@ -267,7 +294,9 @@
         "Elle exclut les clients ayant passé une commande en 2025",
         "Il faut remplacer `LEFT JOIN` par `INNER JOIN` pour détecter les absences"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Trace le cas d'un client qui a une commande en 2025 mais aucune en 2026.",
       "explanation": "Avec `AND o.annee = 2026` dans `ON`, un client ayant commandé seulement en 2025 ne trouve aucune correspondance à droite → `o.id` vaut `NULL` → conservé par `WHERE o.id IS NULL`.",
       "optionExplanations": [
@@ -292,7 +321,9 @@
         "`GROUP BY` doit obligatoirement être écrit avant la clause `WHERE`",
         "Il manque `ORDER BY dept_id` pour que `AVG` puisse calculer une moyenne par groupe"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Rappelle-toi l'ordre logique d'évaluation : `FROM` → `WHERE` → `GROUP BY` → `HAVING` → `SELECT`.",
       "explanation": "`WHERE` filtre des lignes individuelles avant la constitution des groupes. Les conditions sur des agrégats (`AVG`, `COUNT`, `SUM`) doivent être placées dans `HAVING`, après `GROUP BY`.",
       "optionExplanations": [
@@ -300,7 +331,11 @@
         "Piège : un agrégat peut tout à fait apparaître dans `SELECT` et dans `HAVING`.",
         "Piège : la syntaxe SQL place toujours `WHERE` avant `GROUP BY`, et `HAVING` après.",
         "Piège : `ORDER BY` est optionnel et ne concerne que le tri final de l'affichage."
-      ]
+      ],
+      "glossary": {
+        "HAVING": "Clause SQL filtrant des groupes après GROUP BY (peut utiliser COUNT, SUM, AVG).",
+        "WHERE": "Clause SQL filtrant les lignes individuelles avant regroupement."
+      }
     },
     {
       "id": "bdd-sql-2b",
@@ -317,7 +352,9 @@
         "`WHERE contrat = 'CDI' AND COUNT(*) >= 5` avant `GROUP BY dept_id`",
         "`WHERE COUNT(*) >= 5` avant `GROUP BY dept_id`, puis `HAVING contrat = 'CDI'`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle condition porte sur chaque ligne individuelle et laquelle porte sur la taille d'un groupe ?",
       "explanation": "`contrat = 'CDI'` filtre les lignes individuelles avant agrégation (`WHERE`), puis `COUNT(*) >= 5` filtre les groupes obtenus (`HAVING`).",
       "optionExplanations": [
@@ -342,7 +379,9 @@
         "Uniquement les membres dont l'identifiant est `NULL`",
         "Une erreur d'exécution SQL interdisant `NOT IN` sur une colonne nullable"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Développe `x NOT IN (1, 2, NULL)` en `x <> 1 AND x <> 2 AND x <> NULL`.",
       "explanation": "`x NOT IN (a, NULL)` équivaut à `x <> a AND x <> NULL`. Comme `x <> NULL` vaut `UNKNOWN`, la conjonction ne vaut jamais `TRUE` : la requête renvoie toujours `0` ligne.",
       "optionExplanations": [
@@ -367,7 +406,11 @@
         "`WHERE m.id != ALL (SELECT auteur_id FROM Tache)`",
         "`LEFT JOIN Tache t ON t.auteur_id = m.id WHERE t.id IS NULL`"
       ],
-      "correctIndices": [0, 1, 3],
+      "correctIndices": [
+        0,
+        1,
+        3
+      ],
       "hint": "Vérifie comment chaque variante traite une ligne de `Tache` dont `auteur_id` vaut `NULL`.",
       "explanation": "`NOT EXISTS`, `NOT IN` avec `IS NOT NULL` dans la sous-requête, et l'anti-jointure `LEFT JOIN … IS NULL` gèrent tous `NULL` proprement. En revanche, `!= ALL` est strictement équivalent à `NOT IN` et souffre du même piège.",
       "optionExplanations": [
@@ -392,7 +435,9 @@
         "`a = 3`, `b = 3`, `c = 2`",
         "`a = 5`, `b = 3`, `c = 3`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Comment `COUNT(*)`, `COUNT(col)` et `COUNT(DISTINCT col)` traitent-ils `NULL` et les doublons ?",
       "explanation": "`COUNT(*)` compte les 5 lignes, `COUNT(valeur)` compte les 3 valeurs non nulles (`12, 12, 16`), et `COUNT(DISTINCT valeur)` compte les 2 valeurs distinctes non nulles (`12` et `16`).",
       "optionExplanations": [
@@ -417,7 +462,9 @@
         "`COUNT(*)` fait la somme des identifiants `c.id`, ce qui vaut toujours au moins `1`",
         "`GROUP BY` crée toujours un groupe supplémentaire vide qui ajoute `1` à `COUNT(*)`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Regarde à quoi ressemble l'unique ligne produite par `LEFT JOIN` pour un client sans commande.",
       "explanation": "Un client sans commande produit une ligne `(c.id, …, NULL, …)`. `COUNT(*)` compte cette ligne (`1`), tandis que `COUNT(o.id)` ignore `NULL` et renvoie le vrai nombre de commandes (`0`).",
       "optionExplanations": [
@@ -442,7 +489,9 @@
         "`(AC)⁺ = {A, B, C, D, E}` mais `A` seul est déjà une clé candidate",
         "`(AC)⁺ = {A, C, D, E}` car `A → B` ne s'applique qu'à `A` isolé"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Ajoute itérativement les membres droits des DF dont le membre gauche est déjà dans l'ensemble, puis vérifie que ni `A` ni `C` seuls ne suffisent.",
       "explanation": "`AC → B` (via `A → B`), puis `BC → D`, puis `D → E` : `(AC)⁺ = ABCDE`. Comme `A` et `C` n'apparaissent jamais à droite, toute clé doit les contenir ; `AC` est donc l'unique clé candidate.",
       "optionExplanations": [
@@ -450,7 +499,10 @@
         "Piège : dès que `B` est ajouté, on dispose de `BC`, qui déclenche `BC → D` puis `D → E`.",
         "Piège : `A⁺ = {A, B}` ne contient ni `C`, ni `D`, ni `E`.",
         "Piège : `A ⊆ AC`, donc `A → B` s'applique bien et ajoute `B`."
-      ]
+      ],
+      "glossary": {
+        "3FN": "3e Forme Normale : en 2FN et aucun attribut non-clé ne dépend transitivement de la clé."
+      }
     },
     {
       "id": "bdd-norm-1b",
@@ -467,7 +519,9 @@
         "`2` clés candidates : `AB` et `CD`",
         "`4` clés candidates : `A`, `B`, `C` et `D`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quel attribut n'apparaît jamais à droite d'une DF ? Combine-le avec chacun des attributs du cycle `A / C / D`.",
       "explanation": "`B` n'est jamais à droite, donc toute clé contient `B`. Or `(AB)⁺ = ABCD`, `(BC)⁺ = BCDA`, `(BD)⁺ = BDAC`, et `B⁺ = {B}` seul ne suffit pas. Il y a donc exactement `3` clés candidates.",
       "optionExplanations": [
@@ -492,7 +546,9 @@
         "La 1FN, car une clé primaire ne peut pas regrouper deux attributs",
         "Aucune forme normale : la relation est déjà en 2FN, en 3FN et en FNBC"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compare une dépendance partielle envers la clé composée (2FN) à une dépendance transitive entre attributs non-clé (3FN).",
       "explanation": "`prix_unitaire` est un attribut non-clé qui dépend fonctionnellement d'un sous-ensemble strict (`prod_id`) de la clé candidate `(cmd_id, prod_id)` : cela viole la 2FN (et donc aussi la 3FN et la FNBC).",
       "optionExplanations": [
@@ -500,7 +556,11 @@
         "Piège : toute violation de 2FN empêche aussi la 3FN.",
         "Piège : la 1FN exige des valeurs atomiques ; une clé composée est parfaitement compatible avec la 1FN.",
         "Piège : stocker `prix_unitaire` sur chaque ligne répète le prix du produit à chaque commande."
-      ]
+      ],
+      "glossary": {
+        "2FN": "2e Forme Normale : en 1FN et tout attribut non-clé dépend de toute la clé composée.",
+        "FNBC": "Forme Normale de Boyce-Codd : le déterminant de toute DF non triviale est une super-clé."
+      }
     },
     {
       "id": "bdd-norm-2b",
@@ -517,7 +577,9 @@
         "3FN (mais pas FNBC)",
         "FNBC car la clé `id` est composée d'un seul attribut"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Une clé simple (1 attribut) peut-elle violer la 2FN ? Vérifie ensuite si `cp → ville` respecte la 3FN.",
       "explanation": "Comme la clé `id` est simple, aucune dépendance partielle n'est possible → la table est en 2FN. Mais `cp → ville` relie deux attributs non-clé (`cp` n'est pas super-clé et `ville` n'est pas prime) → violation de la 3FN.",
       "optionExplanations": [
@@ -542,7 +604,9 @@
         "Pas même en 2FN, car `prof → matiere` est une dépendance partielle",
         "En 2FN mais pas en 3FN, car `prof → matiere` est transitive"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Rappelle la clause supplémentaire qui autorise `X → A` en 3FN mais PAS en FNBC : « `A` est un attribut prime ».",
       "explanation": "Les clés candidates sont `(etud, matiere)` et `(etud, prof)`, donc tous les attributs sont primes : la 3FN est satisfaite. Mais dans `prof → matiere`, `prof` n'est pas super-clé, ce qui viole la FNBC.",
       "optionExplanations": [
@@ -567,7 +631,9 @@
         "Toute relation en 3FN est automatiquement en FNBC dès qu'elle possède une clé primaire",
         "La décomposition en FNBC ne garantit pas la jointure sans perte"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compare les deux garanties (sans perte de jointure vs préservation des dépendances fonctionnelles) pour 3FN et FNBC.",
       "explanation": "Les algorithmes de décomposition garantissent toujours une jointure sans perte pour 3FN et FNBC, mais seule la 3FN (algorithme de synthèse) garantit en plus de toujours préserver toutes les dépendances fonctionnelles.",
       "optionExplanations": [
@@ -592,7 +658,9 @@
         "Oui : toute décomposition qui partage au moins un attribut est automatiquement sans perte",
         "Non : une décomposition sans perte nécessite au moins deux attributs en commun"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Applique le critère de Heath sur l'intersection `R₁ ∩ R₂ = {B}` : faut-il `B → A` ou `B → C` ?",
       "explanation": "Pour deux relations, la décomposition est sans perte ssi `(R₁ ∩ R₂) → R₁` ou `(R₁ ∩ R₂) → R₂`. Ici `R₁ ∩ R₂ = {B}`, mais `B⁺ = {B}` ne détermine ni `A` ni `C` : la jointure peut générer des lignes fantômes.",
       "optionExplanations": [
@@ -617,7 +685,9 @@
         "Certaines colonnes de `R` disparaissent lors du calcul de `R₁ ⋈ R₂`",
         "Les clés primaires deviennent `NULL` lors de la reconstruction"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Chaque ligne de `R` se retrouve toujours dans `π_{R₁}(R) ⋈ π_{R₂}(R)` — qu'est-ce qui apparaît en plus ?",
       "explanation": "Par propriété de la projection/jointure, on a toujours `R ⊆ R₁ ⋈ R₂`. Une décomposition est « avec perte » (d'information) lorsqu'elle introduit des nuplets parasites qui n'existaient pas dans `R`.",
       "optionExplanations": [
@@ -642,7 +712,9 @@
         "L'Isolation (les autres transactions ne voient pas d'état intermédiaire)",
         "La Normalisation (absence de redondance dans le schéma)"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle lettre d'ACID signifie « indivisible : tout ou rien » ?",
       "explanation": "L'Atomicité assure qu'une transaction interrompue avant `COMMIT` est entièrement annulée (`ROLLBACK` via le journal WAL), empêchant qu'un débit seul persiste sans son crédit.",
       "optionExplanations": [
@@ -650,7 +722,10 @@
         "Piège : la Durabilité garantit qu'une transaction DÉJÀ validée (`COMMIT`) survit à une panne.",
         "Piège : l'Isolation concerne la visibilité entre transactions concurrentes.",
         "Piège : la normalisation concerne la conception du schéma, pas les propriétés ACID."
-      ]
+      ],
+      "glossary": {
+        "ACID": "Atomicité, Cohérence, Isolation, Durabilité — propriétés fondamentales d’une transaction SQL."
+      }
     },
     {
       "id": "bdd-tx-1b",
@@ -667,7 +742,9 @@
         "L'Isolation (qui verrouille le disque dur pendant le redémarrage)",
         "La Cohérence (qui empêche toute panne matérielle pendant un `COMMIT`)"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Quelle propriété protège spécifiquement les données APRÈS un `COMMIT` réussi ?",
       "explanation": "La Durabilité garantit qu'une fois `COMMIT` confirmé, les effets de la transaction résistent aux pannes grâce à la journalisation (Write-Ahead Logging sur stockage persistant).",
       "optionExplanations": [
@@ -692,7 +769,9 @@
         "Une lecture fantôme (phantom read)",
         "Un interblocage (deadlock)"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Distingue : donnée non validée (sale), même ligne modifiée après commit (non répétable), nouvelles lignes correspondant à un `WHERE` (fantôme).",
       "explanation": "`T2` a bien validé (`COMMIT`) sa mise à jour avant la seconde lecture de `T1`, donc ce n'est pas une lecture sale. Relire la même ligne et voir une valeur différente dans `T1` est une lecture non répétable.",
       "optionExplanations": [
@@ -700,7 +779,10 @@
         "Piège : une lecture sale implique de lire une modification NON encore validée (et potentiellement annulée).",
         "Piège : une lecture fantôme concerne l'apparition/disparition de NOUVELLES lignes satisfaisant un prédicat de plage.",
         "Piège : aucune transaction n'est bloquée en attente circulaire ici."
-      ]
+      ],
+      "glossary": {
+        "MVCC": "Multi-Version Concurrency Control : versions multiples permettant aux lecteurs de ne pas bloquer les écrivains."
+      }
     },
     {
       "id": "bdd-tx-2b",
@@ -717,7 +799,9 @@
         "`READ COMMITTED` lit directement les données non validées tant que `T2` n'a pas fait `ROLLBACK`",
         "`READ COMMITTED` bloque tous les `UPDATE` concurrents mais autorise les `DELETE`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "À quel moment un snapshot (ou verrou de lecture) est-il pris/relâché sous `READ COMMITTED` ?",
       "explanation": "Sous `READ COMMITTED`, chaque instruction SQL voit le dernier état validé au moment où elle démarre : impossible de lire du non-validé (pas de dirty read), mais deux `SELECT` dans la même transaction peuvent voir deux `COMMIT` différents.",
       "optionExplanations": [
@@ -742,7 +826,11 @@
         "Occupe de l'espace disque supplémentaire en plus de la table",
         "Accélère aussi `WHERE email LIKE '%@unistra.fr'` grâce au tri des suffixes"
       ],
-      "correctIndices": [0, 1, 2],
+      "correctIndices": [
+        0,
+        1,
+        2
+      ],
       "hint": "Un B-Tree trie les chaînes du premier caractère au dernier ; pense aussi au coût de maintenance en écriture.",
       "explanation": "Un index B-Tree accélère les recherches exactes, de plage et par préfixe en `O(log n)`, au prix d'espace disque et d'un surcoût à chaque écriture. Un joker en tête (`'%@unistra.fr'`) empêche l'usage de l'ordre lexicographique du B-Tree.",
       "optionExplanations": [
@@ -750,7 +838,10 @@
         "Correct : chaque écriture sur la table met aussi à jour l'arbre B-Tree.",
         "Correct : l'index est une structure stockée séparément sur disque.",
         "Piège : `LIKE '%...'` commence par un joker, ce qui impose un balayage complet (sauf index inversé/trigramme)."
-      ]
+      ],
+      "glossary": {
+        "B+": "Arbre équilibré dont toutes les données/pointeurs résident dans des feuilles chaînées (parcours d’intervalles rapide)."
+      }
     },
     {
       "id": "bdd-tx-3b",
@@ -767,7 +858,9 @@
         "Un index B-Tree n'est utilisable que si la requête contient `ORDER BY`",
         "L'index est automatiquement supprimé dès que plus de 50 % des lignes ont la même valeur"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Compare le coût d'accès disque aléatoires pour 85 % de la table face à une lecture séquentielle directe.",
       "explanation": "Un index n'est rentable que lorsque la requête sélectionne une faible fraction des lignes (forte sélectivité). Pour 85 % de la table, un balayage séquentiel (Seq Scan) évite des milliers d'allers-retours aléatoires index → table.",
       "optionExplanations": [
@@ -792,7 +885,9 @@
         "`SELECT * FROM Log WHERE service = 'auth' AND niveau = 'ERROR'`",
         "`SELECT * FROM Log WHERE service = 'auth' AND niveau = 'ERROR' AND date_evt >= '2026-12-01'`"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Pense à un annuaire trié par `(Nom, Prénom)` : facile de chercher par `Nom`, mais pas par `Prénom` seul.",
       "explanation": "L'index B-Tree est trié d'abord par `service`, puis par `niveau`, puis par `date_evt` (règle du préfixe gauche). Filtrer sur `niveau` sans fixer `service` ne permet pas de descendre directement dans l'arbre.",
       "optionExplanations": [
@@ -817,7 +912,9 @@
         "Les deux ordres sont strictement identiques en performances pour un B-Tree",
         "Deux index séparés sont toujours plus rapides qu'un index composite"
       ],
-      "correctIndices": [0],
+      "correctIndices": [
+        0
+      ],
       "hint": "Règle d'or des index composites B-Tree : « égalité d'abord, plage ensuite ».",
       "explanation": "Dans `(service, date_evt)`, toutes les entrées `'auth'` récentes forment une tranche contiguë unique dans l'arbre. Dans `(date_evt, service)`, les entrées `'auth'` sont dispersées parmi tous les autres services après le 1er décembre.",
       "optionExplanations": [
