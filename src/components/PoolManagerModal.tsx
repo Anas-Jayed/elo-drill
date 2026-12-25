@@ -14,6 +14,7 @@ import {
   FileJson,
   FolderPlus,
   Globe,
+  KeyRound,
   Link2,
   Lock,
   RotateCcw,
@@ -59,6 +60,7 @@ import {
   type PoolQualitySummary,
 } from '../utils/poolQuality';
 import { lintParsedPool } from '../utils/poolLinter';
+import { ByoGeneratePanel } from './ByoGeneratePanel';
 import authoringPromptEnRaw from '../prompts/authoring-en.txt?raw';
 import authoringPromptFrRaw from '../prompts/authoring-fr.txt?raw';
 import followUpPromptEnRaw from '../prompts/followup-en.txt?raw';
@@ -199,6 +201,10 @@ interface PoolManagerModalProps {
   onAssignDeckCategory?: (deckId: string, category: string | undefined) => void;
   lang: Lang;
   storageWarning?: string | null;
+  /** Optional initial tab override (e.g. 'byo' right after OpenRouter PKCE callback). */
+  initialTab?: 'community' | 'saved' | 'upload' | 'paste' | 'byo';
+  /** Notice returned by the OpenRouter PKCE callback handler in App.tsx. */
+  pkceNotice?: { kind: 'connected' | 'error'; message: string } | null;
 }
 
 const POOL_SEED_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -319,6 +325,8 @@ export function PoolManagerModal({
   onAssignDeckCategory,
   lang,
   storageWarning = null,
+  initialTab,
+  pkceNotice = null,
 }: PoolManagerModalProps) {
   const t = UI_TEXT[lang];
   const [poolSeed] = useState<string>(() => generatePoolSeed());
@@ -353,9 +361,12 @@ export function PoolManagerModal({
   };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
-  const [activeTab, setActiveTab] = useState<'community' | 'saved' | 'upload' | 'paste'>(
-    savedDecks.length > 0 ? 'saved' : 'community'
+  const [activeTab, setActiveTab] = useState<'community' | 'saved' | 'upload' | 'paste' | 'byo'>(
+    initialTab ?? (savedDecks.length > 0 ? 'saved' : 'community')
   );
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('__all__');
   const [newCategoryInput, setNewCategoryInput] = useState('');
   const [importTargetCategory, setImportTargetCategory] = useState<string>('__auto__');
@@ -935,7 +946,7 @@ export function PoolManagerModal({
         )}
 
         {/* Input Method Tabs */}
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#1B2434] bg-[#090D15] p-1 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#1B2434] bg-[#090D15] p-1 sm:grid-cols-5">
           <button
             type="button"
             onClick={() => setActiveTab('community')}
@@ -983,6 +994,18 @@ export function PoolManagerModal({
           >
             <ClipboardPaste className="h-3.5 w-3.5" />
             <span>{t.tabPaste}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('byo')}
+            className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'byo'
+                ? 'bg-[#172133] text-[#7DD3FC]'
+                : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>{t.tabByo}</span>
           </button>
         </div>
 
@@ -1533,6 +1556,28 @@ export function PoolManagerModal({
               />
             </div>
           </div>
+        ) : activeTab === 'byo' ? (
+          <ByoGeneratePanel
+            authoringPrompt={authoringPrompt}
+            batchCount={batchCount}
+            lang={lang}
+            pkceNotice={pkceNotice}
+            onImportGeneratedDeck={(questions, title, notes, meta) => {
+              const res = onLoadDeck(questions, title, true, undefined, notes, undefined, meta);
+              setStatusNotice({
+                kind: 'success',
+                title: t.loadedPoolSuccess(title, questions.length),
+                details: res.storageWarning ? [res.storageWarning] : [],
+                quality: [
+                  {
+                    name: title,
+                    metrics: analyzePoolQuestions(questions),
+                    isPrivate: isDeckPrivate(meta),
+                  },
+                ],
+              });
+            }}
+          />
         ) : (
           /* Paste Raw JSON Panel */
           <div className="space-y-3">

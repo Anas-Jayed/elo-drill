@@ -522,6 +522,12 @@ export default function App() {
   /** In-memory only: tracks items/concepts where the student explicitly rated `high` confidence on their last miss. */
   const confidentlyWrongRef = useRef<Set<string>>(new Set());
   const deepLinkAttemptedRef = useRef(false);
+  const pkceHandledRef = useRef(false);
+  const [poolsInitialTab, setPoolsInitialTab] = useState<'byo' | undefined>(undefined);
+  const [pkceNotice, setPkceNotice] = useState<{
+    kind: 'connected' | 'error';
+    message: string;
+  } | null>(null);
 
   const currentConfidence: ConfidenceLevel | null =
     currentQuestion && confidenceState.key === currentQuestion.instanceKey
@@ -945,6 +951,46 @@ export default function App() {
     },
     [activeDeckId, flaggedStore, pool.length, progress, savedDecks, upsertSavedDeck]
   );
+
+  // Complete OpenRouter PKCE callback on redirect return ONLY if ?code=...&or_state=... exist.
+  // Dynamic import keeps `openRouterByo.ts` completely out of the initial quiz bundle and makes
+  // ZERO network calls on normal app loads.
+  useEffect(() => {
+    if (pkceHandledRef.current || typeof window === 'undefined') return;
+    const qs = new URLSearchParams(window.location.search);
+    if (!qs.get('code')?.trim() || !qs.get('or_state')?.trim()) return;
+    pkceHandledRef.current = true;
+
+    void import('./utils/openRouterByo').then(({ completeOpenRouterPkceCallback }) =>
+      completeOpenRouterPkceCallback({
+        search: window.location.search,
+        href: window.location.href,
+        storage: window.sessionStorage,
+        replaceUrl: (cleanUrl) => {
+          try {
+            window.history.replaceState({}, document.title, cleanUrl);
+          } catch {
+            // Ignore history errors
+          }
+        },
+      }).then((res) => {
+        if (res.status === 'connected') {
+          setPkceNotice({
+            kind: 'connected',
+            message: res.keyInfo.isUncapped
+              ? 'OpenRouter connected (RAM only) — WARNING: this key has NO spending limit.'
+              : `OpenRouter connected (RAM only, cap $${(res.keyInfo.limit ?? 0).toFixed(2)}).`,
+          });
+          setPoolsInitialTab('byo');
+          setView('pools');
+        } else if (res.status === 'error') {
+          setPkceNotice({ kind: 'error', message: res.message });
+          setPoolsInitialTab('byo');
+          setView('pools');
+        }
+      })
+    );
+  }, []);
 
   // Support deep links like ?pool=unistra-l2-c-systemes-fr to launch a community pool directly
   useEffect(() => {
@@ -1820,6 +1866,8 @@ export default function App() {
                   onAssignDeckCategory={handleAssignDeckCategory}
                   lang={lang}
                   storageWarning={storageWarning}
+                  initialTab={poolsInitialTab}
+                  pkceNotice={pkceNotice}
                 />
               </Suspense>
             </LazyPanelErrorBoundary>

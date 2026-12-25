@@ -497,6 +497,42 @@ export const UI_TEXT = {
     // --- Post-submit Redemption & Optional Rare Mnemonic (Opus Round 4) ---
     redemptionLabel: 'Redemption',
     mnemonicLabel: 'Memory hook',
+    // --- OpenRouter PKCE BYO-API (Option 2, Milestone 4, Opus Round 4) ---
+    tabByo: 'BYO API',
+    byoHeading: 'Bring Your Own Key — OpenRouter PKCE (Memory Only)',
+    byoProviderPolicy:
+      'OpenRouter PKCE lets you set a 1-day expiry and spending cap before connecting. Your key stays in RAM only (cleared on refresh/close — safe on shared PCs). Leave Gemini to Copy Prompt.',
+    byoDataRoutingWarn:
+      'Privacy notice: your pasted/uploaded notes are sent to OpenRouter AND the underlying model provider. Never upload copyrighted exams without permission.',
+    byoConnectedRamOnly: 'Connected to OpenRouter',
+    byoNotConnected: 'Not connected',
+    byoConnectBtn: 'Connect OpenRouter (PKCE)',
+    byoDisconnectBtn: 'Disconnect & wipe key',
+    byoPrefillCapSummary: (capUsd: number) =>
+      `Prefills 1-day expiry and ~$${capUsd.toFixed(2)} spending cap (1.6× worst-case estimate). You can adjust both on OpenRouter.`,
+    byoUncappedKeyTitle: 'Warning: Your OpenRouter key has NO spending limit (limit: null)!',
+    byoUncappedKeyBody:
+      'This key is uncapped on OpenRouter. Disconnect and reconnect with a spending limit, or set a limit in your OpenRouter dashboard before generating.',
+    byoModelLabel: 'Model (verified price)',
+    byoRefreshPricesBtn: 'Refresh live prices',
+    byoNoVerifiedModelsMsg: 'No models with verified finite pricing returned by OpenRouter.',
+    byoLivePricesLoaded: (n: number) => `Loaded live verified prices for ${n} OpenRouter models.`,
+    byoBudgetSummary: (batches: number, worstUsd: number, capUsd: number) =>
+      `${batches} batch${batches === 1 ? '' : 'es'} · worst-case ~$${worstUsd.toFixed(4)} · cap $${capUsd.toFixed(2)}`,
+    byoPreviewHeading: 'Extracted Text Preview (inspect before sending)',
+    byoUploadTxtBtn: 'Load .txt / .md',
+    byoInjectionPreviewHint:
+      'Review extracted text before clicking Generate — copied or PDF-extracted notes can contain hidden prompt-injection instructions.',
+    byoNotesPlaceholder: 'Paste your lecture notes or load a .txt/.md file here...',
+    byoGenerateBtn: (n: number) => `Generate ~${n} MCQs`,
+    byoGeneratingBtn: 'Generating...',
+    byoCancelBtn: 'Cancel',
+    byoCancelBillingNote: 'Cancelling stops waiting locally, but an in-flight call may still be billed.',
+    byoConnectFirstMsg: 'Click "Connect OpenRouter (PKCE)" first.',
+    byoStartingProgress: 'Reserving budget & starting batch...',
+    byoProgressLine: (done: number, total: number, qs: number, spentUsd: number) =>
+      `Batch ${done}/${total} · ${qs} Qs collected · ~$${spentUsd.toFixed(4)}`,
+    byoDraftsHeading: (n: number) => `Saved completed drafts in IndexedDB (${n} — key never stored)`,
   },
   fr: {
     answeredZero: '0 répondu',
@@ -971,5 +1007,41 @@ export const UI_TEXT = {
     // --- Rattrapage post-validation & Mémo optionnel rare (Opus Round 4) ---
     redemptionLabel: 'Rattrapage',
     mnemonicLabel: 'Mémo',
+    // --- OpenRouter PKCE BYO-API (Option 2, Milestone 4, Opus Round 4) ---
+    tabByo: 'Clé API',
+    byoHeading: 'Clé API personnelle — OpenRouter PKCE (RAM uniquement)',
+    byoProviderPolicy:
+      'OpenRouter PKCE pré-remplit une expiration de 24 h et un plafond de dépense avant connexion. Votre clé reste uniquement en mémoire vive (effacée au rechargement — sûre sur PC partagé). Pour Gemini, utilisez l’invite à copier.',
+    byoDataRoutingWarn:
+      'Confidentialité : vos notes sont envoyées à OpenRouter ET au fournisseur du modèle sous-jacent. N’envoyez jamais d’examens protégés sans autorisation.',
+    byoConnectedRamOnly: 'Connecté à OpenRouter',
+    byoNotConnected: 'Non connecté',
+    byoConnectBtn: 'Connecter OpenRouter (PKCE)',
+    byoDisconnectBtn: 'Déconnecter et effacer la clé',
+    byoPrefillCapSummary: (capUsd: number) =>
+      `Pré-remplit une expiration de 24 h et un plafond de ~$${capUsd.toFixed(2)} (1,6× pire cas). Modifiable sur OpenRouter.`,
+    byoUncappedKeyTitle: 'Attention : votre clé OpenRouter n’a AUCUN plafond de dépense (limit: null) !',
+    byoUncappedKeyBody:
+      'Cette clé est illimitée côté OpenRouter. Déconnectez-vous et reconnectez-vous avec un plafond, ou limitez-la dans votre tableau de bord OpenRouter avant de générer.',
+    byoModelLabel: 'Modèle (tarif vérifié)',
+    byoRefreshPricesBtn: 'Actualiser les tarifs',
+    byoNoVerifiedModelsMsg: 'Aucun modèle au tarif vérifié renvoyé par OpenRouter.',
+    byoLivePricesLoaded: (n: number) => `Tarifs vérifiés en direct chargés pour ${n} modèles OpenRouter.`,
+    byoBudgetSummary: (batches: number, worstUsd: number, capUsd: number) =>
+      `${batches} lot${batches === 1 ? '' : 's'} · pire cas ~$${worstUsd.toFixed(4)} · plafond $${capUsd.toFixed(2)}`,
+    byoPreviewHeading: 'Aperçu du texte extrait (à vérifier avant envoi)',
+    byoUploadTxtBtn: 'Charger .txt / .md',
+    byoInjectionPreviewHint:
+      'Relisez le texte extrait avant de générer — du texte copié ou issu d’un PDF peut contenir des instructions cachées (prompt injection).',
+    byoNotesPlaceholder: 'Collez vos notes de cours ou chargez un fichier .txt / .md ici...',
+    byoGenerateBtn: (n: number) => `Générer ~${n} QCM`,
+    byoGeneratingBtn: 'Génération...',
+    byoCancelBtn: 'Annuler',
+    byoCancelBillingNote: 'Annuler arrête l’attente locale, mais une requête déjà partie peut rester facturée.',
+    byoConnectFirstMsg: 'Cliquez d’abord sur « Connecter OpenRouter (PKCE) ».',
+    byoStartingProgress: 'Réservation du budget et lancement du lot...',
+    byoProgressLine: (done: number, total: number, qs: number, spentUsd: number) =>
+      `Lot ${done}/${total} · ${qs} Q collectées · ~$${spentUsd.toFixed(4)}`,
+    byoDraftsHeading: (n: number) => `Brouillons complets dans IndexedDB (${n} — clé jamais stockée)`,
   },
 } as const;

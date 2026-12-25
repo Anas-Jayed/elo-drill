@@ -67,6 +67,16 @@ try {
   process.exit(1);
 }
 
+// Verify strict production CSP meta tag is present in dist/index.html (Milestone 4).
+const indexHtml = await readFile(join(distDir, 'index.html'), 'utf8');
+if (
+  !indexHtml.includes('http-equiv="Content-Security-Policy"') ||
+  !indexHtml.includes("script-src 'self'") ||
+  !indexHtml.includes("connect-src 'self' https://openrouter.ai")
+) {
+  violations.push(`${join(distDir, 'index.html')}: missing or weakened production Content-Security-Policy meta tag`);
+}
+
 for await (const file of walk(distDir)) {
   filesScanned += 1;
   if (file.endsWith('.map')) {
