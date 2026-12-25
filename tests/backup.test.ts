@@ -16,6 +16,17 @@
  *    (add-only across StrictMode runs),
  *  - marker `elo_drill_schema_version` stamped when absent, never lowered,
  *  - `elo_drill_lang_v1` excluded from backups and untouched by restores.
+ * Crash marker (Opus 5.6 ruling 2026-12-25):
+ *  - `elo_drill_restore_marker_v1` written BEFORE the first destructive write
+ *    and before the flag is set; a failed marker write aborts untouched,
+ *  - settle semantics: full 7-key success clears it BEFORE reload; rollback
+ *    restores the PREVIOUS marker; failed rollback keeps it; a failed marker
+ *    removal never blocks the reload nor the rolledBack result,
+ *  - simulated crashes: every intermediate storage copy is detected,
+ *  - startup capture is first-wins and keeps the STARTUP raws even after
+ *    autosave; the rescue file is marked interrupted-restore-rescue,
+ *  - acknowledge removes ONLY the marker key; the marker never joins the
+ *    backup allowlist, rescue snapshots, or captured maps.
  * localStorage is exercised through a stubbed window (no jsdom in this repo).
  */
 import { test } from 'node:test';
@@ -24,11 +35,17 @@ import assert from 'node:assert/strict';
 import {
   BACKUP_SCHEMA_VERSION,
   SCHEMA_MARKER_KEY,
+  RESTORE_MARKER_KEY,
   buildBackup,
   buildRescueFile,
   buildRollbackRescueFile,
+  buildInterruptedRestoreRescueFile,
   captureCorruptStorage,
+  captureInterruptedRestore,
+  checkInterruptedRestore,
+  acknowledgeInterruptedRestore,
   getCorruptStorageEvidence,
+  getInterruptedRestoreCapture,
   importBackup,
   isCorruptRaw,
   parseBackup,
@@ -834,11 +851,21 @@ test('schema marker is ALWAYS the last write, never size-sorted; null marker nev
   ];
   const outcome = restoreSnapshot(recording, entries, { reload: () => {} });
   assert.equal(outcome.ok, true);
-  // 1 remove (activeDeckId) + 6 data writes + 1 activeDeckId write + marker.
-  assert.equal(log.length, 9);
-  assert.equal(log[log.length - 1].key, SCHEMA_MARKER_KEY);
-  assert.equal(log[log.length - 1].op, 'set');
+  // Crash marker (2026-12-25): 1 set BEFORE the plan + 1 remove (settle, full
+  // 7-key restore) AFTER it, then the plan itself: 1 remove (activeDeckId)
+  // + 6 data writes + 1 activeDeckId write + schema marker = 11 mutations.
+  assert.equal(log.length, 11);
+  assert.equal(log[0].op, 'set');
+  assert.equal(log[0].key, RESTORE_MARKER_KEY);
+  // The SCHEMA marker is still the LAST write OF THE PLAN — the crash-marker
+  // settle (a removal, not a plan write) comes after it.
+  assert.equal(log[log.length - 2].key, SCHEMA_MARKER_KEY);
+  assert.equal(log[log.length - 2].op, 'set');
+  assert.equal(log[log.length - 1].op, 'remove');
+  assert.equal(log[log.length - 1].key, RESTORE_MARKER_KEY);
   assert.equal(fake.mem.get(SCHEMA_MARKER_KEY), '2');
+  // A FULL 7-key restore clears the crash marker on success.
+  assert.equal(fake.mem.has(RESTORE_MARKER_KEY), false);
   setRestoreBlocked(false);
 
   // A null marker (remove) is deliberately NEVER written by a restore.
@@ -885,8 +912,9 @@ test('readDeckProgressMap: getItem errors PROPAGATE (export must abort, not null
 test('quota failure at EVERY write position rolls back to the exact raw strings', () => {
   const initial = sentinelStorage();
   const raw = fullV2File();
-  // Plan = 8 mutations: remove activeDeckId, 6 others (size-ordered), write activeDeckId.
-  for (let p = 1; p <= 8; p += 1) {
+  // Plan = 9 mutations (crash marker 2026-12-25): marker write, remove
+  // activeDeckId, 6 others (size-ordered), write activeDeckId.
+  for (let p = 1; p <= 9; p += 1) {
     const fake = createFakeStorage({ initial, failIf: (n) => n === p });
     let reloadCalls = 0;
     const outcome = importBackup({
@@ -898,11 +926,21 @@ test('quota failure at EVERY write position rolls back to the exact raw strings'
         reloadCalls += 1;
       },
     });
+    if (p === 1) {
+      // Crash-marker write fails BEFORE anything destructive: abort with the
+      // storage byte-identical, flag never set, no reload, no rollback.
+      assert.equal(outcome.kind, 'aborted', `position ${p}`);
+      assert.deepEqual(Object.fromEntries(fake.mem), initial, `position ${p}`);
+      assert.equal(isRestoreBlocked(), false, `position ${p}`);
+      assert.equal(reloadCalls, 0, `position ${p}`);
+      continue;
+    }
     assert.equal(outcome.kind, 'rolled_back', `position ${p}`);
     if (outcome.kind === 'rolled_back') {
       assert.equal(typeof outcome.error, 'string');
     }
-    // Exact raw-string restoration of every snapshotted key.
+    // Exact raw-string restoration of every snapshotted key (the crash marker
+    // is settled back to its previous value — absent here — by the rollback).
     assert.deepEqual(Object.fromEntries(fake.mem), initial, `position ${p}`);
     // Ruling: successful rollback CLEARS the flag; no reload on failure.
     assert.equal(isRestoreBlocked(), false, `position ${p}`);
@@ -966,9 +1004,10 @@ test('rollback read failure on an originally-absent key leads to the rescue path
 
 test('failed rollback returns the pre-restore rescue snapshot and KEEPS the flag set', () => {
   const initial = sentinelStorage();
-  // Mutation 1 (remove activeDeckId) succeeds; mutation 2 (a data write) throws;
-  // the rollback's own first mutation (3) throws too.
-  const fake = createFakeStorage({ initial, failIf: (n) => n === 2 || n === 3 });
+  // With the crash marker (2026-12-25) the sequence is: mutation 1 (marker
+  // write) + mutation 2 (remove activeDeckId) succeed; mutation 3 (a data
+  // write) throws; the rollback's own first mutation (4) throws too.
+  const fake = createFakeStorage({ initial, failIf: (n) => n === 3 || n === 4 });
   let reloadCalls = 0;
   const outcome = importBackup({
     rawJson: fullV2File(),
@@ -1248,4 +1287,343 @@ test('buildBackup: invalid active-deck entry is counted, active progress survive
   assert.deepEqual(backup.progress, progressIn); // top-level progress survives
   assert.equal(backup.subjectCategories?.length, 1);
   assert.equal(backup.mistakes?.entries.length, 1);
+});
+// --- 12. Crash marker: interrupted restores (ruling 2026-12-25) ---
+
+test('RESTORE_MARKER_KEY is a dedicated ephemeral key outside the backup allowlist', () => {
+  assert.equal(RESTORE_MARKER_KEY, 'elo_drill_restore_marker_v1');
+  assert.notEqual(RESTORE_MARKER_KEY, SCHEMA_MARKER_KEY);
+  assert.equal(
+    (Object.values(DATA_STORAGE_KEYS) as string[]).includes(RESTORE_MARKER_KEY),
+    false,
+    'the marker must NEVER join the 7-key backup allowlist'
+  );
+  const { backup } = buildBackup(
+    {
+      pool: { questions: [], sources: [] },
+      progress: { topicStats: {} } as unknown as UserProgress,
+      savedDecks: [],
+      activeDeckId: null,
+      subjectCategories: [],
+      mistakes: validStore([]),
+      deckProgress: {},
+    },
+    '2026-12-25T00:00:00.000Z'
+  );
+  assert.equal(
+    JSON.stringify(backup).includes(RESTORE_MARKER_KEY),
+    false,
+    'the marker never appears in backup payloads'
+  );
+});
+
+test('checkInterruptedRestore: presence is the signal; malformed still counts; unreadable is null', () => {
+  const absent = createFakeStorage({});
+  assert.equal(checkInterruptedRestore(absent.storage), null);
+
+  const iso = '2026-12-25T12:00:00.000Z';
+  const present = createFakeStorage({ initial: { [RESTORE_MARKER_KEY]: iso } });
+  assert.deepEqual(checkInterruptedRestore(present.storage), {
+    startedAt: iso,
+    raw: iso,
+  });
+
+  // Ruling change 3: ANY marker value counts as an interruption, even a
+  // torn or unparseable one — startedAt degrades to null, detection stays.
+  const malformed = createFakeStorage({ initial: { [RESTORE_MARKER_KEY]: 'garbage' } });
+  assert.deepEqual(checkInterruptedRestore(malformed.storage), {
+    startedAt: null,
+    raw: 'garbage',
+  });
+
+  const throwing: RestoreStorage = {
+    getItem: () => {
+      throw new Error('read denied');
+    },
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  assert.equal(checkInterruptedRestore(throwing), null, 'unreadable must never break startup');
+});
+
+test('simulated crash at EVERY write step: each mid-restore storage copy is detected at startup', () => {
+  const initial = sentinelStorage();
+  const fake = createFakeStorage({ initial });
+  const copies: Array<Map<string, string>> = [];
+  const recording: RestoreStorage = {
+    getItem: (k) => fake.storage.getItem(k),
+    setItem: (k, v) => {
+      fake.storage.setItem(k, v);
+      copies.push(new Map(fake.mem));
+    },
+    removeItem: (k) => {
+      fake.storage.removeItem(k);
+      copies.push(new Map(fake.mem));
+    },
+  };
+  const outcome = importBackup({
+    rawJson: fullV2File(),
+    storage: recording,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcome.kind, 'restored');
+  setRestoreBlocked(false);
+
+  // Mutations: 1 marker write, 2-9 the write plan, 10 the settle removal.
+  assert.equal(copies.length, 10);
+  // A process death at ANY write step 1..9 leaves the marker behind → the
+  // next startup detects an interrupted restore in EVERY such copy.
+  for (let i = 0; i < 9; i += 1) {
+    const copy = copies[i];
+    const backed: RestoreStorage = {
+      getItem: (k) => (copy.has(k) ? (copy.get(k) as string) : null),
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    assert.ok(
+      checkInterruptedRestore(backed) !== null,
+      `crash after mutation ${i + 1} must be detected`
+    );
+  }
+  // The final copy (after the settle removal) is a COMPLETED restore: clean.
+  const finalCopy = copies[9];
+  const finalBacked: RestoreStorage = {
+    getItem: (k) => (finalCopy.has(k) ? (finalCopy.get(k) as string) : null),
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  assert.equal(checkInterruptedRestore(finalBacked), null);
+});
+
+test('a failed marker write aborts BEFORE the flag and any destructive write', () => {
+  const initial = sentinelStorage();
+  // Mutation 1 IS the marker write → throwing there must abort untouched.
+  const fake = createFakeStorage({ initial, failIf: (n) => n === 1 });
+  let reloadCalls = 0;
+  const outcome = importBackup({
+    rawJson: fullV2File(),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {
+      reloadCalls += 1;
+    },
+  });
+  assert.equal(outcome.kind, 'aborted');
+  assert.deepEqual(Object.fromEntries(fake.mem), initial, 'storage byte-identical');
+  assert.equal(isRestoreBlocked(), false, 'flag never set');
+  assert.equal(reloadCalls, 0);
+});
+
+test('an earlier marker survives a rollback and a partial (v1) import; a full v2 restore clears it', () => {
+  const earlier = '2026-12-24T08:00:00.000Z';
+  const withEarlier = (): Record<string, string> => ({
+    ...sentinelStorage(),
+    [RESTORE_MARKER_KEY]: earlier,
+  });
+
+  // (a) Rollback: the marker settles back to its PREVIOUS value (change 1 —
+  // storage is back in the earlier mixed state, so it must NOT be cleared).
+  const rb = createFakeStorage({ initial: withEarlier(), failIf: (n) => n === 3 });
+  const rbOutcome = importBackup({
+    rawJson: fullV2File(),
+    storage: rb.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(rbOutcome.kind, 'rolled_back');
+  assert.equal(rb.mem.get(RESTORE_MARKER_KEY), earlier, 'earlier marker survives rollback');
+  assert.equal(isRestoreBlocked(), false);
+
+  // (b) Bare v1 import: only 3 keys written → cannot vouch for the storage →
+  // an earlier marker is restored, never cleared.
+  const v1 = createFakeStorage({ initial: withEarlier() });
+  const v1Outcome = importBackup({
+    rawJson: JSON.stringify({ topicStats: {}, totalAnswered: 1 }),
+    storage: v1.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(v1Outcome.kind, 'restored');
+  assert.equal(v1.mem.get(RESTORE_MARKER_KEY), earlier, 'earlier marker survives a v1 import');
+  setRestoreBlocked(false);
+
+  // (c) Full v2 restore: coversAll → the marker is cleared on success.
+  const full = createFakeStorage({ initial: withEarlier() });
+  const fullOutcome = importBackup({
+    rawJson: fullV2File(),
+    storage: full.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(fullOutcome.kind, 'restored');
+  assert.equal(full.mem.has(RESTORE_MARKER_KEY), false, 'full restore clears the marker');
+  setRestoreBlocked(false);
+});
+
+test('a failed marker removal never blocks the reload (success) nor the rolledBack result', () => {
+  // Success path: mutation 10 IS the settle removal → throwing there must be
+  // swallowed: reload still runs, outcome stays restored (worst case: one
+  // extra warning at the next startup).
+  const ok = createFakeStorage({ initial: sentinelStorage(), failIf: (n) => n === 10 });
+  let reloadCalls = 0;
+  const okOutcome = importBackup({
+    rawJson: fullV2File(),
+    storage: ok.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {
+      reloadCalls += 1;
+    },
+  });
+  assert.equal(okOutcome.kind, 'restored');
+  assert.equal(reloadCalls, 1, 'a failed marker removal never blocks the reload');
+  assert.equal(ok.mem.has(RESTORE_MARKER_KEY), true, 'the removal failed → marker lingers');
+  assert.equal(isRestoreBlocked(), true); // success never clears the flag
+  setRestoreBlocked(false);
+
+  // Rollback path: plan fails at mutation 2 (the activeDeckId removal); the
+  // rollback plan is then EMPTY (only the marker changed) and its settle
+  // removal (mutation 3) throws → still rolledBack: true, flag cleared.
+  const rb = createFakeStorage({ initial: sentinelStorage(), failIf: (n) => n === 2 || n === 3 });
+  const rbOutcome = importBackup({
+    rawJson: fullV2File(),
+    storage: rb.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(rbOutcome.kind, 'rolled_back');
+  assert.equal(isRestoreBlocked(), false);
+  assert.equal(rb.mem.has(RESTORE_MARKER_KEY), true, 'failed settle removal → marker lingers');
+});
+
+test('interrupted-restore capture: first-wins, keeps STARTUP raws, rescue shape, ack removes ONLY the marker', () => {
+  const iso = '2026-12-25T09:30:00.000Z';
+  // Explicit annotation: object spread drops the Record index signature.
+  const initial: Record<string, string> = { ...sentinelStorage(), [RESTORE_MARKER_KEY]: iso };
+  const fake = createFakeStorage({ initial });
+  const cap = captureInterruptedRestore(fake.storage);
+  assert.ok(cap, 'marker present → captured');
+  assert.equal(cap?.startedAt, iso);
+  // All 7 data keys captured as raw startup strings; no marker inside.
+  assert.deepEqual(
+    Object.keys(cap?.captured ?? {}).sort(),
+    Object.values(DATA_STORAGE_KEYS).sort()
+  );
+  for (const key of Object.values(DATA_STORAGE_KEYS)) {
+    assert.equal(cap?.captured[key], initial[key], `${key} startup raw`);
+  }
+
+  // First-wins: a second (StrictMode) run against CLEAN storage keeps the
+  // first capture untouched.
+  const clean = createFakeStorage({});
+  assert.equal(captureInterruptedRestore(clean.storage), cap);
+
+  // Autosave overwrites the pool AFTER startup — the capture (and therefore
+  // the rescue file) must still hold the STARTUP value (ruling change 2).
+  fake.storage.setItem(DATA_STORAGE_KEYS.pool, '{"autosaved":"after-startup"}');
+  const rescue = JSON.parse(
+    buildInterruptedRestoreRescueFile(getInterruptedRestoreCapture(), '2026-12-25T10:00:00.000Z')
+  );
+  assert.equal(rescue.kind, 'interrupted-restore-rescue');
+  assert.equal(rescue.interruptedAt, iso);
+  assert.equal(
+    rescue.captured[DATA_STORAGE_KEYS.pool],
+    initial[DATA_STORAGE_KEYS.pool],
+    'rescue keeps the STARTUP raw, not the autosaved one'
+  );
+  assert.equal(
+    JSON.stringify(rescue).includes(RESTORE_MARKER_KEY),
+    false,
+    'the marker itself is not user data and never enters the rescue file'
+  );
+
+  // Acknowledge ("Keep current data"): removes ONLY the marker key — every
+  // other key stays byte-identical — and clears the module capture.
+  const before = new Map(fake.mem);
+  acknowledgeInterruptedRestore(fake.storage);
+  assert.equal(fake.mem.has(RESTORE_MARKER_KEY), false, 'marker removed');
+  for (const [key, value] of before) {
+    if (key === RESTORE_MARKER_KEY) continue;
+    assert.equal(fake.mem.get(key), value, `${key} untouched by the acknowledge`);
+  }
+  assert.equal(getInterruptedRestoreCapture(), null, 'capture cleared → the toast disappears');
+});
+
+test('gap 1 (reviewer 2026-12-25): acknowledging an OLD warning never deletes a NEWER marker', () => {
+  const markerA = '2026-12-25T09:00:00.000Z';
+  const markerB = '2026-12-25T11:00:00.000Z';
+  const fake = createFakeStorage({
+    initial: { ...sentinelStorage(), [RESTORE_MARKER_KEY]: markerA },
+  });
+  const cap = captureInterruptedRestore(fake.storage);
+  assert.ok(cap);
+  assert.equal(cap.rawMarker, markerA);
+  // A newer restore (this tab or another) writes marker B while the old
+  // warning is still on screen.
+  fake.storage.setItem(RESTORE_MARKER_KEY, markerB);
+  acknowledgeInterruptedRestore(fake.storage);
+  assert.equal(
+    fake.mem.get(RESTORE_MARKER_KEY),
+    markerB,
+    'the NEWER marker must survive the acknowledge'
+  );
+  assert.equal(getInterruptedRestoreCapture(), null, 'capture still cleared (toast disappears)');
+  // The next startup still detects marker B.
+  const again = createFakeStorage({
+    initial: { ...sentinelStorage(), [RESTORE_MARKER_KEY]: markerB },
+  });
+  assert.ok(checkInterruptedRestore(again.storage), 'marker B still detectable');
+});
+
+test('gap 1 (malformed marker): ack matches the RAW string even when startedAt is null', () => {
+  const fake = createFakeStorage({
+    initial: { ...sentinelStorage(), [RESTORE_MARKER_KEY]: 'torn-value' },
+  });
+  const cap = captureInterruptedRestore(fake.storage);
+  assert.ok(cap);
+  assert.equal(cap.startedAt, null, 'malformed → startedAt null');
+  assert.equal(cap.rawMarker, 'torn-value');
+  acknowledgeInterruptedRestore(fake.storage);
+  assert.equal(fake.mem.has(RESTORE_MARKER_KEY), false, 'malformed marker still ackable');
+  assert.equal(getInterruptedRestoreCapture(), null);
+});
+
+test('gap 2 (reviewer 2026-12-25): a rolled-back retry keeps the PRE-restore flag value', () => {
+  // Simulate an earlier rollback_failed in the same session: the flag is
+  // still set. A retry that fails mid-plan and rolls back successfully must
+  // NOT release autosave onto the mixed state — the flag goes back to true.
+  setRestoreBlocked(true);
+  const fake = createFakeStorage({ initial: sentinelStorage(), failIf: (n) => n === 3 });
+  const outcome = importBackup({
+    rawJson: fullV2File(),
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcome.kind, 'rolled_back');
+  assert.equal(
+    isRestoreBlocked(),
+    true,
+    'flag restored to its PRE-restore value (true), not blindly cleared'
+  );
+  // And from the normal state (flag false before), rollback still clears it.
+  setRestoreBlocked(false);
+  const fake2 = createFakeStorage({ initial: sentinelStorage(), failIf: (n) => n === 3 });
+  const outcome2 = importBackup({
+    rawJson: fullV2File(),
+    storage: fake2.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcome2.kind, 'rolled_back');
+  assert.equal(isRestoreBlocked(), false, 'normal case: flag false before → false after');
 });

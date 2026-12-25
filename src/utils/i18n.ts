@@ -320,6 +320,12 @@ export const UI_TEXT = {
     corruptStorageWarning:
       'Some stored data was corrupt and could not be loaded. A rescue copy was captured before startup overwrote it.',
     corruptStorageRescueBtn: 'Download rescue file',
+    // Crash marker (reviewer ruling 2026-12-25): interrupted backup restore.
+    // Wording verbatim from the ruling; the toast is visible in EVERY view.
+    interruptedRestoreWarning:
+      'A backup restore was interrupted, so your data may be a mix of old and restored content. Download the rescue file, then import your backup again.',
+    interruptedRestoreRescueBtn: 'Download rescue file',
+    interruptedRestoreAckBtn: 'Keep current data',
     debriefFluentSub: (n: number, total: number) => `Fluent: ${n}/${total}`,
     debriefSrtLabel: 'Speed-Accuracy (SRT)',
     examProjectionTitle: 'Estimated Exam Score',
@@ -664,6 +670,13 @@ export const UI_TEXT = {
     corruptStorageWarning:
       'Certaines données stockées étaient corrompues et n’ont pas pu être chargées. Une copie de secours a été capturée avant que le démarrage ne les écrase.',
     corruptStorageRescueBtn: 'Télécharger le fichier de secours',
+    // Marqueur de crash (décision du relecteur 2026-12-25) : restauration
+    // de sauvegarde interrompue. Textes verbatim de la décision ; le bandeau
+    // est visible dans TOUTES les vues.
+    interruptedRestoreWarning:
+      'Une restauration a été interrompue : vos données peuvent mélanger ancien contenu et contenu restauré. Téléchargez le fichier de secours, puis réimportez votre sauvegarde.',
+    interruptedRestoreRescueBtn: 'Télécharger le fichier de secours',
+    interruptedRestoreAckBtn: 'Garder les données actuelles',
     debriefFluentSub: (n: number, total: number) => `Fluide : ${n}/${total}`,
     debriefSrtLabel: 'Vitesse-Précision (SRT)',
     examProjectionTitle: 'Note d’examen estimée',

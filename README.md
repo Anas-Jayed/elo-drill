@@ -50,7 +50,8 @@ No runtime LLM calls, no accounts, no tracking, and zero server cost while study
 - **Seeded Community Pools (`FR` & `EN`)**:
   - **Systèmes & Programmation C (L2, FR)**: 40 questions / 20 concepts (100% twins, 100% Socratic hints, 100% per-option explanations, 33% code snippets, and 60s chapter recaps).
   - **Software Engineering MCQ (L2, EN)**: 182 questions / 88 concepts (100% twins) covering Git, GCC, Makefiles, GDB/Valgrind, Doxygen/tar, Unit Testing, and GitLab CI.
-- **Portability & Privacy**: Zero login, `localStorage` persistence, deep links (`?pool=<id>`), JSON answer history export, `.elo-backup.json` progress backup/restore, and keyboard shortcuts (`1-4`, `Enter`, `S`, `M`, `A`, `H`, `Esc`).
+- **Portability & Privacy**: Zero login, `localStorage` persistence, deep links (`?pool=<id>`), JSON answer history export, `.elo-backup.json` progress backup/restore (an interrupted restore is detected via a crash marker and warned about at next startup), and keyboard shortcuts (`1-4`, `Enter`, `S`, `M`, `A`, `H`, `Esc`).
+  - **Crash marker (best effort)**: a restore writes an ephemeral `elo_drill_restore_marker_v1` key before its first destructive write; if the process dies mid-restore, the next startup shows a persistent warning and offers a rescue file. The rescue file captures the raw storage state **at the first startup after the crash — before that session's autosaves — for that session only**: autosaves deliberately keep running (freezing them would discard new study progress), so the on-disk mixed state can be overwritten by newer answers — download the rescue file promptly. The warning reappears at every startup until you acknowledge it or complete a full restore. Browsers may flush `localStorage` to disk with a delay, so a power cut can lose recent writes including the marker, and the rescue file captures the mixed state, not the original data.
 
 ---
 
