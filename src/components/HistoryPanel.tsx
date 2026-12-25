@@ -3,11 +3,18 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  Copy,
   Download,
   EyeOff,
+  Flag,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import type { AnswerHistoryEntry, BehavioralState, PoolQuestion } from '../types/quiz';
+import {
+  buildFlaggedFixPrompt,
+  type FlaggedQuestionStore,
+} from '../engine/flaggedQuestions';
 import {
   computePoolQuestionKeys,
   questionKey,
@@ -21,9 +28,12 @@ interface HistoryPanelProps {
   answerHistory: AnswerHistoryEntry[];
   pool: PoolQuestion[];
   mistakeStore: MistakeStore;
+  flaggedStore?: FlaggedQuestionStore;
   lang: Lang;
   onBack: () => void;
   onClearNotebook: () => void;
+  onUnflagQuestion?: (qKey: string) => void;
+  onClearFlagged?: () => void;
   onDrillTopic: (topic: string) => void;
 }
 
@@ -73,15 +83,19 @@ export function HistoryPanel({
   answerHistory,
   pool,
   mistakeStore,
+  flaggedStore,
   lang,
   onBack,
   onClearNotebook,
+  onUnflagQuestion,
+  onClearFlagged,
   onDrillTopic,
 }: HistoryPanelProps) {
   const t = UI_TEXT[lang];
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [topicFilter, setTopicFilter] = useState<string>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [copiedFlagPrompt, setCopiedFlagPrompt] = useState(false);
   // Mistake notebook (idea #4): current pool by default, "All decks" toggle;
   // entries outside the active pool cannot be drilled.
   const [notebookScope, setNotebookScope] = useState<'pool' | 'all'>('pool');
@@ -156,6 +170,23 @@ export function HistoryPanel({
     );
     return { matching, unresolvedKeys };
   }, [mistakeStore, pool]);
+
+  const poolFlaggedEntries = useMemo(() => {
+    if (!flaggedStore) return [];
+    return flaggedStore.entries.filter((e) => poolKeys.has(e.questionKey));
+  }, [flaggedStore, poolKeys]);
+
+  const handleCopyFlagFixPrompt = async () => {
+    if (poolFlaggedEntries.length === 0) return;
+    try {
+      const prompt = buildFlaggedFixPrompt(poolFlaggedEntries, pool, lang);
+      await navigator.clipboard.writeText(prompt);
+      setCopiedFlagPrompt(true);
+      setTimeout(() => setCopiedFlagPrompt(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
 
   const handleExportAnkiMistakes = () => {
     if (unresolvedMistakeQuestions.matching.length === 0) return;
@@ -240,6 +271,90 @@ export function HistoryPanel({
           </button>
         </div>
       </div>
+
+      {/* Flagged questions (idea #11): locally excluded + copyable LLM fix prompt */}
+      {flaggedStore && poolFlaggedEntries.length > 0 && (
+        <section className="mb-5 rounded-lg border border-[#EF4444]/30 bg-[#140E16] p-3.5">
+          <div className="mb-2.5 flex flex-wrap items-center gap-2">
+            <h3 className="inline-flex items-center gap-1.5 font-display text-sm font-semibold text-[#FECACA]">
+              <Flag className="h-3.5 w-3.5 text-[#F87171]" />
+              <span>{t.flaggedSectionTitle}</span>
+              <span className="font-mono text-xs font-normal text-[#94A3B8] tabular-nums">
+                {poolFlaggedEntries.length}
+              </span>
+            </h3>
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyFlagFixPrompt()}
+                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  copiedFlagPrompt
+                    ? 'border-[#10B981]/50 bg-[#0B2620] text-[#34D399]'
+                    : 'border-[#38BDF8]/40 bg-[#0E1E30] text-[#7DD3FC] hover:bg-[#132942]'
+                }`}
+              >
+                {copiedFlagPrompt ? (
+                  <Check className="h-3 w-3" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                <span>
+                  {copiedFlagPrompt ? t.flaggedCopyFixDone : t.flaggedCopyFixBtn}
+                </span>
+              </button>
+              {onClearFlagged && (
+                <button
+                  type="button"
+                  onClick={onClearFlagged}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#1E293B] bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#EF4444]/40 hover:text-[#FCA5A5]"
+                >
+                  <X className="h-3 w-3" />
+                  <span>{t.flaggedClearAllBtn}</span>
+                </button>
+              )}
+            </div>
+          </div>
+          <ul className="space-y-2">
+            {poolFlaggedEntries.map((entry) => (
+              <li
+                key={entry.questionKey}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#241926] bg-[#0B0F17] px-3 py-2 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate font-medium text-[#E2E8F0]">
+                      {entry.label}
+                    </span>
+                    <span className="rounded border border-[#EF4444]/35 bg-[#281118] px-1.5 py-0.5 font-mono text-[10px] text-[#FCA5A5]">
+                      {entry.reason === 'wrong_answer'
+                        ? t.flagReasonWrong
+                        : entry.reason === 'ambiguous'
+                          ? t.flagReasonAmbiguous
+                          : entry.reason === 'typo'
+                            ? t.flagReasonTypo
+                            : t.flagReasonOutdated}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] text-[#64748B]">
+                    {entry.questionId} · {entry.topic}
+                    {entry.note ? ` · "${entry.note}"` : ''}
+                  </div>
+                </div>
+                {onUnflagQuestion && (
+                  <button
+                    type="button"
+                    onClick={() => onUnflagQuestion(entry.questionKey)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-[#243247] bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#F8FAFC]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>{t.flaggedUnflagBtn}</span>
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Mistake notebook (idea #4): permanent, compact, pool-scoped */}
       <section className="mb-5 rounded-lg border border-[#1B2434] bg-[#0C1322] p-3.5">

@@ -42,6 +42,17 @@ import {
   type MistakeStore,
 } from './engine/mistakeNotebook';
 import {
+  emptyFlaggedStore,
+  filterUnflaggedPool,
+  flagQuestion,
+  isQuestionFlagged,
+  loadFlaggedQuestions,
+  saveFlaggedQuestions,
+  unflagQuestion,
+  type FlaggedQuestionStore,
+  type FlagReason,
+} from './engine/flaggedQuestions';
+import {
   buildBackup,
   buildRescueFile,
   buildRollbackRescueFile,
@@ -313,7 +324,15 @@ export default function App() {
   const [activeDeckId, setActiveDeckId] = useState<string | null>(initial.activeDeckId);
   const [progress, setProgress] = useState<UserProgress>(initial.progress);
   const [mistakeStore, setMistakeStore] = useState<MistakeStore>(initial.mistakes);
+  const [flaggedStore, setFlaggedStore] = useState<FlaggedQuestionStore>(() =>
+    loadFlaggedQuestions()
+  );
   const [focusTopic, setFocusTopic] = useState<string | null>(null);
+
+  const selectablePool = useMemo(
+    () => filterUnflaggedPool(pool, flaggedStore).activePool,
+    [pool, flaggedStore]
+  );
 
   const [currentQuestion, setCurrentQuestion] = useState<RenderedQuestion | null>(
     initial.firstQuestion
@@ -888,8 +907,8 @@ export default function App() {
       }
 
       const targetCount =
-        customTargetCount ?? targetCountForMode(mode, pool.length);
-      const firstQ = selectBoundedSessionQuestion(pool, progress, mode, [], nextTopic);
+        customTargetCount ?? targetCountForMode(mode, selectablePool.length);
+      const firstQ = selectBoundedSessionQuestion(selectablePool, progress, mode, [], nextTopic);
 
       setSession({
         mode,
@@ -1027,9 +1046,9 @@ export default function App() {
 
     const nextQ =
       session.mode === 'free'
-        ? selectNextQuestion(pool, progress, focusTopic, progress.difficultyMode)
+        ? selectNextQuestion(selectablePool, progress, focusTopic, progress.difficultyMode)
         : selectBoundedSessionQuestion(
-            pool,
+            selectablePool,
             progress,
             session.mode,
             session.askedIds,
@@ -1048,7 +1067,7 @@ export default function App() {
     setSubmitted(false);
     setFeedback(null);
     window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [focusTopic, pool, progress, session, submitted]);
+  }, [focusTopic, pool, progress, selectablePool, session, submitted]);
 
   const handleSkipFlag = useCallback(() => {
     if (!currentQuestion || pool.length === 0) return;
@@ -1061,9 +1080,9 @@ export default function App() {
     setProgress(nextProgress);
     const replacement =
       session.mode === 'free'
-        ? selectNextQuestion(pool, nextProgress, focusTopic, nextProgress.difficultyMode)
+        ? selectNextQuestion(selectablePool, nextProgress, focusTopic, nextProgress.difficultyMode)
         : selectBoundedSessionQuestion(
-            pool,
+            selectablePool,
             nextProgress,
             session.mode,
             [...session.askedIds, currentQuestion.source.id],
@@ -1074,16 +1093,62 @@ export default function App() {
     setSubmitted(false);
     setFeedback(null);
     window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [currentQuestion, focusTopic, handleNext, pool, progress, session, submitted]);
+  }, [currentQuestion, focusTopic, handleNext, pool, progress, selectablePool, session, submitted]);
+
+  const handleFlagCurrentQuestion = useCallback(
+    (reason: FlagReason, note?: string) => {
+      if (!currentQuestion || pool.length === 0) return;
+      const nextStore = flagQuestion(flaggedStore, currentQuestion.source, reason, note);
+      setFlaggedStore(nextStore);
+      saveFlaggedQuestions(nextStore);
+
+      const nextActivePool = filterUnflaggedPool(pool, nextStore).activePool;
+      if (!submitted) {
+        const nextProgress = applySkipToProgress(progress, currentQuestion);
+        setProgress(nextProgress);
+        const replacement =
+          session.mode === 'free'
+            ? selectNextQuestion(nextActivePool, nextProgress, focusTopic, nextProgress.difficultyMode)
+            : selectBoundedSessionQuestion(
+                nextActivePool,
+                nextProgress,
+                session.mode,
+                [...session.askedIds, currentQuestion.source.id],
+                focusTopic
+              );
+        setCurrentQuestion(replacement);
+        setSelectedIndices([]);
+        setSubmitted(false);
+        setFeedback(null);
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
+    },
+    [currentQuestion, flaggedStore, focusTopic, pool, progress, session, submitted]
+  );
+
+  const handleUnflagQuestion = useCallback(
+    (qKey: string) => {
+      const nextStore = unflagQuestion(flaggedStore, qKey);
+      setFlaggedStore(nextStore);
+      saveFlaggedQuestions(nextStore);
+    },
+    [flaggedStore]
+  );
+
+  const handleClearFlagged = useCallback(() => {
+    const empty = emptyFlaggedStore();
+    setFlaggedStore(empty);
+    saveFlaggedQuestions(empty);
+  }, []);
 
   const handleToggleFocusTopic = useCallback(
     (topic: string) => {
       const nextFocus = focusTopic === topic ? null : topic;
       setFocusTopic(nextFocus);
 
-      if (!submitted && pool.length > 0) {
+      if (!submitted && selectablePool.length > 0) {
         const nextQ = selectNextQuestion(
-          pool,
+          selectablePool,
           progress,
           nextFocus,
           progress.difficultyMode
@@ -1093,7 +1158,7 @@ export default function App() {
         setFeedback(null);
       }
     },
-    [focusTopic, pool, progress, submitted]
+    [focusTopic, progress, selectablePool, submitted]
   );
 
   const handleSetDifficultyMode = useCallback((mode: DifficultyMode) => {
@@ -1102,10 +1167,10 @@ export default function App() {
 
   const handleDrillTopic = useCallback(
     (topic: string) => {
-      if (pool.length === 0) return;
+      if (selectablePool.length === 0) return;
       setFocusTopic(topic);
       setSession(createFreeSession());
-      const nextQ = selectNextQuestion(pool, progress, topic, progress.difficultyMode);
+      const nextQ = selectNextQuestion(selectablePool, progress, topic, progress.difficultyMode);
       setCurrentQuestion(nextQ);
       setSelectedIndices([]);
       setSubmitted(false);
@@ -1114,7 +1179,7 @@ export default function App() {
       setView('quiz');
       window.scrollTo({ top: 0, behavior: 'instant' });
     },
-    [pool, progress]
+    [progress, selectablePool]
   );
 
   const handleStabilizeTopic = useCallback(
@@ -1293,9 +1358,12 @@ export default function App() {
             answerHistory={progress.answerHistory}
             pool={pool}
             mistakeStore={mistakeStore}
+            flaggedStore={flaggedStore}
             lang={lang}
             onBack={() => setView('quiz')}
             onClearNotebook={handleClearNotebook}
+            onUnflagQuestion={handleUnflagQuestion}
+            onClearFlagged={handleClearFlagged}
             onDrillTopic={handleDrillTopic}
           />
         ) : effectiveView === 'pools' || !currentQuestion ? (
@@ -1377,6 +1445,8 @@ export default function App() {
                 onSubmit={handleSubmit}
                 onNext={handleNext}
                 onSkipFlag={handleSkipFlag}
+                onFlagQuestion={handleFlagCurrentQuestion}
+                isFlagged={isQuestionFlagged(flaggedStore, currentQuestion.source)}
                 lang={lang}
                 liveActiveSeconds={telemetry.liveActiveSeconds}
                 onOptionHoverStart={telemetry.onOptionHoverStart}

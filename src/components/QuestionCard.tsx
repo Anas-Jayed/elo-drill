@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
+import type { FlagReason } from '../engine/flaggedQuestions';
 import type {
   BehavioralState,
   DifficultyTier,
@@ -43,6 +44,9 @@ interface QuestionCardProps {
   onSubmit: () => void;
   onNext: () => void;
   onSkipFlag: () => void;
+  /** Idea #11: locally flag & exclude a flawed question with a reason + optional note. */
+  onFlagQuestion?: (reason: FlagReason, note?: string) => void;
+  isFlagged?: boolean;
   lang: Lang;
   /** Live focused-active seconds for this question instance. */
   liveActiveSeconds: number;
@@ -79,6 +83,8 @@ export function QuestionCard({
   onSubmit,
   onNext,
   onSkipFlag,
+  onFlagQuestion,
+  isFlagged = false,
   lang,
   liveActiveSeconds,
   onOptionHoverStart,
@@ -110,10 +116,15 @@ export function QuestionCard({
       ? source.hint.trim()
       : null;
   const [hintRevealed, setHintRevealed] = useState(false);
+  const [flagOpen, setFlagOpen] = useState(false);
+  const [flagReason, setFlagReason] = useState<FlagReason>('wrong_answer');
+  const [flagNote, setFlagNote] = useState('');
 
-  // A fresh question instance always starts with a collapsed hint.
+  // A fresh question instance always starts with a collapsed hint and closed flag panel.
   useEffect(() => {
     setHintRevealed(false);
+    setFlagOpen(false);
+    setFlagNote('');
   }, [rendered.instanceKey]);
 
   const handleRevealHint = () => {
@@ -581,17 +592,95 @@ export function QuestionCard({
         </motion.div>
       )}
 
+      {/* Idea #11: Inline Flag Question Drawer */}
+      {flagOpen && onFlagQuestion && (
+        <div className="mt-4 rounded-lg border border-[#EF4444]/35 bg-[#1B1016] p-3.5 text-xs">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#FCA5A5]">{t.flagPanelTitle}</span>
+            <button
+              type="button"
+              onClick={() => setFlagOpen(false)}
+              className="rounded p-0.5 text-[#94A3B8] hover:text-[#F8FAFC]"
+              aria-label="Close"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['wrong_answer', t.flagReasonWrong],
+                ['ambiguous', t.flagReasonAmbiguous],
+                ['typo', t.flagReasonTypo],
+                ['outdated', t.flagReasonOutdated],
+              ] as const
+            ).map(([code, label]) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setFlagReason(code)}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  flagReason === code
+                    ? 'border-[#EF4444]/60 bg-[#2E131A] text-[#FECACA]'
+                    : 'border-[#243247] bg-[#0F1522] text-[#94A3B8] hover:text-[#E2E8F0]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={flagNote}
+              onChange={(e) => setFlagNote(e.target.value)}
+              maxLength={160}
+              placeholder={t.flagNotePlaceholder}
+              className="min-w-0 flex-1 rounded-md border border-[#243247] bg-[#0B101A] px-2.5 py-1.5 text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#EF4444]/60 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                onFlagQuestion(flagReason, flagNote);
+                setFlagOpen(false);
+                setFlagNote('');
+              }}
+              className="rounded-md bg-[#EF4444] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#DC2626]"
+            >
+              {t.flagConfirmBtn}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Footer Actions & Keyboard Shortcuts Legend */}
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#182130] pt-4">
-        <button
-          type="button"
-          onClick={onSkipFlag}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-transparent px-3 py-2 text-xs font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:bg-[#131B2B] hover:text-[#E2E8F0]"
-          title="Skip this question without changing Elo or score"
-        >
-          <Flag className="h-3.5 w-3.5" />
-          <span>{t.skip}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onSkipFlag}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-transparent px-3 py-2 text-xs font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:bg-[#131B2B] hover:text-[#E2E8F0]"
+            title="Skip this question without changing Elo or score"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{t.skip}</span>
+          </button>
+          {onFlagQuestion && (
+            <button
+              type="button"
+              onClick={() => setFlagOpen((v) => !v)}
+              disabled={isFlagged}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-xs font-medium transition-colors ${
+                isFlagged
+                  ? 'border-[#EF4444]/40 bg-[#281118] text-[#FCA5A5]'
+                  : 'border-[#1E293B] bg-transparent text-[#94A3B8] hover:border-[#EF4444]/45 hover:bg-[#221118] hover:text-[#FCA5A5]'
+              }`}
+            >
+              <Flag className="h-3.5 w-3.5" />
+              <span>{isFlagged ? t.flagQuestionDone : t.flagQuestionBtn}</span>
+            </button>
+          )}
+        </div>
 
         <div className="flex items-center gap-3">
           <span className="hidden text-xs text-[#64748B] sm:inline">
