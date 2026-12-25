@@ -226,15 +226,35 @@ export function AnalyticsPanel({
     },
   ];
 
-  // Deterministic, offline-safe prioritized study recommendations.
+  // Idea #12: Consolidated weak/strong summary shared with CourseMapPanel
+  // (excludes unattempted "New" topics and keeps weak/strong disjoint).
+  const chapters = useMemo(() => computeChapterOverviews(pool, progress), [pool, progress]);
+  const strengthSummary = useMemo(
+    () => summarizeStrengths(chapters, pool, mistakeStore, 6),
+    [chapters, pool, mistakeStore]
+  );
+  const topicDiagByName = useMemo(() => {
+    const map = new Map<string, (typeof diagnostics.weakestTopics)[number]>();
+    for (const tp of diagnostics.weakestTopics) map.set(tp.topic, tp);
+    for (const tp of diagnostics.strongestTopics) {
+      if (!map.has(tp.topic)) map.set(tp.topic, tp);
+    }
+    return map;
+  }, [diagnostics.weakestTopics, diagnostics.strongestTopics]);
+  const weakTopics = strengthSummary.weakest;
+  const strongTopics = strengthSummary.strongest;
+
+  // Deterministic, offline-safe prioritized study recommendations (grounded in
+  // the same attempted-only weakTopics list so unattempted "New" chapters are
+  // never reported as weak points).
   const offlinePlan = useMemo(() => {
     const lines: string[] = [];
-    const weakTopics = diagnostics.weakestTopics.filter(
-      (tp) => tp.answered > 0 || pool.some((q) => q.topic === tp.topic)
-    );
-    for (const tp of weakTopics.slice(0, 2)) {
+    for (const item of weakTopics.slice(0, 2)) {
+      const diag = topicDiagByName.get(item.chapter.topic);
+      const accLabel =
+        diag && diag.answered > 0 ? `${Math.round(diag.accuracy * 100)}%` : '—';
       lines.push(
-        `${t.weakPoints}: ${tp.topic} — ${t.masteryLabel} ${Math.round(eloToMasteryPct(tp.elo))}% · ${t.kpiAccuracy} ${tp.answered > 0 ? `${Math.round(tp.accuracy * 100)}%` : '—'} · ${t.drillTopicBtn}.`
+        `${t.weakPoints}: ${item.chapter.topic} — ${t.masteryLabel} ${item.chapter.masteryPct}% · ${t.kpiAccuracy} ${accLabel} · ${t.drillTopicBtn}.`
       );
     }
     const weakConcept = diagnostics.weakestConcepts.find((c) => c.attempts > 0);
@@ -255,32 +275,15 @@ export function AnalyticsPanel({
       }
     }
     if (lines.length === 0) {
+      const topStrong = strongTopics[0];
       lines.push(
-        progress.totalAnswered === 0
+        progress.totalAnswered === 0 || !topStrong
           ? `${t.historyEmpty}`
-          : `${t.strongestTopics}: ${diagnostics.strongestTopics[0]?.topic ?? '—'} — ${t.masteryLabel} ${Math.round(eloToMasteryPct(diagnostics.strongestTopics[0]?.elo ?? 1000))}%.`
+          : `${t.strongestTopics}: ${topStrong.chapter.topic} — ${t.masteryLabel} ${topStrong.chapter.masteryPct}%.`
       );
     }
     return lines;
-  }, [diagnostics, behaviorTotal, pool, progress.totalAnswered, t]);
-
-  // Idea #12: Consolidated weak/strong summary shared with CourseMapPanel
-  // (excludes unattempted "New" topics and keeps weak/strong disjoint).
-  const chapters = useMemo(() => computeChapterOverviews(pool, progress), [pool, progress]);
-  const strengthSummary = useMemo(
-    () => summarizeStrengths(chapters, pool, mistakeStore, 6),
-    [chapters, pool, mistakeStore]
-  );
-  const topicDiagByName = useMemo(() => {
-    const map = new Map<string, (typeof diagnostics.weakestTopics)[number]>();
-    for (const tp of diagnostics.weakestTopics) map.set(tp.topic, tp);
-    for (const tp of diagnostics.strongestTopics) {
-      if (!map.has(tp.topic)) map.set(tp.topic, tp);
-    }
-    return map;
-  }, [diagnostics.weakestTopics, diagnostics.strongestTopics]);
-  const weakTopics = strengthSummary.weakest;
-  const strongTopics = strengthSummary.strongest;
+  }, [diagnostics, behaviorTotal, progress.totalAnswered, strongTopics, t, topicDiagByName, weakTopics]);
   const weakConcepts = useMemo(() => {
     // Diagnostics already sort by status-aware remediationPriority (validated recovery suppressed)
     // -> regularized concept offset -> FSRS-6 retrievability. Show attempted concepts first.
