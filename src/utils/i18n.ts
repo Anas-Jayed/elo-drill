@@ -457,6 +457,37 @@ export const UI_TEXT = {
     cbmCalibratedDoubtBadge: 'Calibrated Doubt',
     cbmCalibratedDoubtNote:
       'Good self-awareness — you knew you were unsure. Use the explanation to build this concept.',
+    // --- Aggregate-Only Calibration (B-09) ---
+    calibrationPillOn: 'Calibration: ON',
+    calibrationBtnOff: 'Calibration',
+    calibrationTitle: 'Aggregate-Only Item Calibration (Optional)',
+    calibrationOffNotice: 'Strictly OFF by default. Enabling requires two-step confirmation.',
+    calibrationStep1Title: 'Step 1 of 2 — Honest Privacy Notice',
+    calibrationStep1Body:
+      'No account or persistent identifier. We briefly process your answers and IP address, then keep only aggregate counts. Ordinary adaptive sessions are never sent — only explicit 10-question calibration blocks.',
+    calibrationStep1Continue: 'Continue to Step 2',
+    calibrationStep2Title: 'Step 2 of 2 — Confirm Opt-In',
+    calibrationStep2ConfirmBtn: 'Enable Calibration (ON)',
+    calibrationDistractorToggle: 'Also include aggregate wrong-option choice counts (optional, suppressed below 5)',
+    calibrationClassCodeLabel: 'Optional class code (3–24 chars)',
+    calibrationShowPayload: 'Show exact payload',
+    calibrationHidePayload: 'Hide exact payload',
+    calibrationTurnOffBtn: 'Turn Calibration OFF',
+    calibrationStartBlockBtn: 'Start 10-question Calibration Block',
+    calibrationOfflineBanner:
+      'Offline mode (NullCloudPort): no cloud collector is configured, so zero network requests will be made. You can still preview blocks locally.',
+    calibrationPrivateDeckBlocked:
+      'This deck is marked private (shareable: false) and cannot participate in calibration.',
+    calibrationTooFewConcepts: (n: number) =>
+      `Needs at least 31 distinct concepts across 4 linked forms (this deck has ${n}).`,
+    calibrationBlockNoSkips:
+      'Calibration block: all 10 items require an answer (no skips, no hints, no per-item feedback until the end). Does not affect your Elo/FSRS.',
+    calibrationBlockSubmitBtn: 'Finish 10-question block',
+    calibrationBlockNextBtn: 'Next item',
+    calibrationBlockCompleteTitle: (score: number) => `Calibration block complete: ${score}/10`,
+    calibrationBlockLocalPreviewOnly:
+      'Built locally (offline NullCloudPort — 0 network requests sent). Exact payload:',
+    calibrationBlockSubmittedOk: 'Submitted aggregate block successfully.',
   },
   fr: {
     answeredZero: '0 répondu',
@@ -890,5 +921,37 @@ export const UI_TEXT = {
     cbmCalibratedDoubtBadge: 'Doute lucide',
     cbmCalibratedDoubtNote:
       'Bonne lucidité — vous saviez ne pas être sûr. Appuyez-vous sur l’explication pour ancrer la notion.',
+    // --- Calibration agrégée uniquement (B-09) ---
+    calibrationPillOn: 'Calibration : ON',
+    calibrationBtnOff: 'Calibration',
+    calibrationTitle: 'Calibration agrégée des questions (Optionnel)',
+    calibrationOffNotice: 'Strictement désactivée par défaut. Activation en 2 étapes requise.',
+    calibrationStep1Title: 'Étape 1 sur 2 — Notice de confidentialité honnête',
+    calibrationStep1Body:
+      'Aucun compte ni identifiant persistant. Vos réponses et votre adresse IP sont traitées brièvement, puis seuls des compteurs agrégés sont conservés. Les sessions adaptatives ne sont jamais envoyées — uniquement les blocs explicites de 10 questions.',
+    calibrationStep1Continue: 'Continuer vers l’étape 2',
+    calibrationStep2Title: 'Étape 2 sur 2 — Confirmer l’activation',
+    calibrationStep2ConfirmBtn: 'Activer la calibration (ON)',
+    calibrationDistractorToggle:
+      'Inclure aussi les compteurs agrégés de choix de distracteurs (optionnel, masqués sous 5)',
+    calibrationClassCodeLabel: 'Code de classe optionnel (3–24 car.)',
+    calibrationShowPayload: 'Voir le payload exact',
+    calibrationHidePayload: 'Masquer le payload exact',
+    calibrationTurnOffBtn: 'Désactiver la calibration (OFF)',
+    calibrationStartBlockBtn: 'Lancer un bloc de calibration (10 Q)',
+    calibrationOfflineBanner:
+      'Mode hors-ligne (NullCloudPort) : aucun collecteur cloud n’est configuré, zéro requête réseau ne sera envoyée. Vous pouvez prévisualiser le bloc localement.',
+    calibrationPrivateDeckBlocked:
+      'Ce deck est privé (shareable: false) et ne peut pas participer à la calibration.',
+    calibrationTooFewConcepts: (n: number) =>
+      `Nécessite au moins 31 notions distinctes pour 4 formulaires liés (ce deck en a ${n}).`,
+    calibrationBlockNoSkips:
+      'Bloc de calibration : une réponse est obligatoire sur les 10 questions (pas de passe, pas d’indice, pas de correction avant la fin). Sans impact sur votre Elo/FSRS.',
+    calibrationBlockSubmitBtn: 'Terminer le bloc de 10 questions',
+    calibrationBlockNextBtn: 'Question suivante',
+    calibrationBlockCompleteTitle: (score: number) => `Bloc de calibration terminé : ${score}/10`,
+    calibrationBlockLocalPreviewOnly:
+      'Généré localement (NullCloudPort hors-ligne — 0 requête réseau). Payload exact :',
+    calibrationBlockSubmittedOk: 'Bloc agrégé envoyé avec succès.',
   },
 } as const;

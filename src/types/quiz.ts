@@ -375,6 +375,8 @@ export interface SavedDeck {
   chapterNotes?: Record<string, string[]>;
   /** Optional subject/category name (e.g. "Systèmes & C", "Algorithmique") */
   category?: string;
+  /** Whether the deck is allowed to be shared or calibrated (false for past-paper/private decks). */
+  shareable?: boolean;
 }
 
 export interface CommunityPoolMeta {

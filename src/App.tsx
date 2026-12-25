@@ -36,6 +36,9 @@ const HistoryPanel = lazy(() =>
 const PoolManagerModal = lazy(() =>
   import('./components/PoolManagerModal').then((m) => ({ default: m.PoolManagerModal }))
 );
+const CalibrationModal = lazy(() =>
+  import('./components/CalibrationModal').then((m) => ({ default: m.CalibrationModal }))
+);
 import {
   applyAnswerToProgress,
   applySkipToProgress,
@@ -91,6 +94,12 @@ import {
   type BackupParseResult,
   type BackupRejectReason,
 } from './engine/backup';
+import {
+  loadCalibrationConsent,
+  saveCalibrationConsent,
+  type CalibrationConsentState,
+} from './engine/calibrationBlock';
+import { DEFAULT_CLOUD_PORT } from './engine/cloudPort';
 import {
   clearPersistedPool,
   clearPersistedProgress,
@@ -413,6 +422,10 @@ export default function App() {
   const [mistakeStore, setMistakeStore] = useState<MistakeStore>(initial.mistakes);
   const [flaggedStore, setFlaggedStore] = useState<FlaggedQuestionStore>(initial.flagged);
   const [examDates, setExamDates] = useState<ExamDateMap>(() => loadExamDates());
+  const [calibrationConsent, setCalibrationConsent] = useState<CalibrationConsentState>(() =>
+    loadCalibrationConsent()
+  );
+  const [calibrationOpen, setCalibrationOpen] = useState<boolean>(false);
   const [focusTopic, setFocusTopic] = useState<string | null>(null);
 
   const selectablePool = useMemo(
@@ -1464,6 +1477,8 @@ export default function App() {
         analyticsActive={effectiveView === 'analytics'}
         historyActive={effectiveView === 'history'}
         historyCount={progress.answerHistory.length}
+        calibrationEnabled={calibrationConsent.enabled}
+        onOpenCalibration={() => setCalibrationOpen(true)}
         lang={lang}
         onToggleLang={handleToggleLang}
       />
@@ -1724,6 +1739,33 @@ export default function App() {
             </div>
           )}
         </div>
+      )}
+
+      {calibrationOpen && (
+        <LazyPanelErrorBoundary
+          resetKey="calibration"
+          message={t.panelLoadError}
+          reloadLabel={t.panelReloadBtn}
+        >
+          <Suspense fallback={null}>
+            <CalibrationModal
+              isOpen={calibrationOpen}
+              onClose={() => setCalibrationOpen(false)}
+              consent={calibrationConsent}
+              onUpdateConsent={(next) => {
+                setCalibrationConsent(next);
+                saveCalibrationConsent(next);
+              }}
+              pool={selectablePool}
+              deckId={activeDeckId ?? activePoolTitle}
+              deckShareable={
+                savedDecks.find((d) => d.id === activeDeckId)?.shareable !== false
+              }
+              cloudPort={DEFAULT_CLOUD_PORT}
+              lang={lang}
+            />
+          </Suspense>
+        </LazyPanelErrorBoundary>
       )}
 
       <footer className="border-t border-[#141C2B] py-3 text-center font-mono text-[11px] text-[#475569]">

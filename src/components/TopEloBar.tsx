@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   BarChart3,
   ChevronDown,
   Database,
@@ -39,6 +40,8 @@ interface TopEloBarProps {
   historyActive: boolean;
   courseMapActive: boolean;
   historyCount: number;
+  calibrationEnabled?: boolean;
+  onOpenCalibration?: () => void;
   lang: Lang;
   onToggleLang: () => void;
 }
@@ -97,6 +100,8 @@ export function TopEloBar({
   historyActive,
   courseMapActive,
   historyCount,
+  calibrationEnabled = false,
+  onOpenCalibration,
   lang,
   onToggleLang,
 }: TopEloBarProps) {
@@ -323,6 +328,28 @@ export function TopEloBar({
                     isTopicsExpanded ? 'rotate-180' : ''
                   }`}
                 />
+              </button>
+            )}
+
+            {onOpenCalibration && (
+              <button
+                type="button"
+                onClick={onOpenCalibration}
+                className={
+                  calibrationEnabled
+                    ? 'inline-flex items-center gap-1.5 rounded-md border border-[#10B981]/60 bg-[#0B2620] px-2.5 py-1 text-xs font-semibold text-[#34D399] shadow-[0_0_12px_rgba(16,185,129,0.2)] transition-colors hover:bg-[#0F332B]'
+                    : 'inline-flex items-center gap-1.5 rounded-md border border-[#1E293B] bg-[#111827] px-2 py-1 text-xs font-medium text-[#94A3B8] transition-colors hover:border-[#334155] hover:bg-[#172033] hover:text-[#E2E8F0]'
+                }
+                title={t.calibrationTitle}
+              >
+                {calibrationEnabled ? (
+                  <span className="h-2 w-2 rounded-full bg-[#34D399]" />
+                ) : (
+                  <Activity className="h-3.5 w-3.5" />
+                )}
+                <span className={calibrationEnabled ? '' : 'hidden lg:inline'}>
+                  {calibrationEnabled ? t.calibrationPillOn : t.calibrationBtnOff}
+                </span>
               </button>
             )}
 
