@@ -33,6 +33,22 @@
  * END of startup (see `stampSchemaVersion`), included in every rollback
  * snapshot, and kept separate from the backup payload version.
  *
+ * CRASH MARKER (reviewer ruling 2026-12-25): `restoreSnapshot` writes an
+ * ephemeral `elo_drill_restore_marker_v1` key BEFORE the first destructive
+ * write. A process death (browser crash / OS kill / battery) mid-write-plan
+ * would otherwise leave mixed old/new/removed keys with NO trace, and the
+ * next startup would boot on the mixed data silently. The marker's mere
+ * presence means "a restore died mid-write"; ANY value counts, even a
+ * malformed one. It is settled afterwards: removed on a full 7-key success,
+ * restored to its previous value on a successful rollback or on a partial
+ * (v1/bare) import that cannot vouch for the rest of the storage. The next
+ * startup's `captureInterruptedRestore` snapshots the raw 7 keys BEFORE any
+ * loader or autosave can overwrite them, and the UI offers a rescue file
+ * plus an acknowledge action that removes ONLY the marker.
+ * KNOWN LIMITATION — best effort: browsers may flush localStorage to disk
+ * with a delay, so a power cut can lose recent writes INCLUDING the marker;
+ * and the rescue file holds the MIXED state, not the original data.
+ *
  * Startup corruption capture (`captureCorruptStorage`) runs BEFORE any loader
  * in `loadInitialState`: corrupt raw strings are kept in a module-level,
  * add-only map (StrictMode double-run safe — never cleared) and can be
@@ -41,10 +57,12 @@
  */
 import {
   DATA_STORAGE_KEYS,
+  isRestoreBlocked,
   migrateUserProgress,
   setRestoreBlocked,
 } from './storage';
 import { syncProgressWithPool } from './adaptiveEngine';
+import { isValidQuestionRecord } from './questionRules';
 import {
   buildSeedStore,
   emptyMistakeStore,
@@ -64,6 +82,14 @@ export const BACKUP_SCHEMA_VERSION = 2;
 
 /** localStorage marker key for the storage schema (absent = legacy v1 state). */
 export const SCHEMA_MARKER_KEY = 'elo_drill_schema_version';
+
+/**
+ * Ephemeral crash-marker key (reviewer ruling 2026-12-25). Written before the
+ * first destructive write of a restore; its PRESENCE at startup means a
+ * restore was interrupted. Deliberately NOT part of DATA_STORAGE_KEYS: it
+ * never appears in backups, rollback snapshots, or corrupt-evidence capture.
+ */
+export const RESTORE_MARKER_KEY = 'elo_drill_restore_marker_v1';
 
 /** Minimal storage surface used by every function here (window.localStorage satisfies it). */
 export interface RestoreStorage {
@@ -122,70 +148,14 @@ export interface BuildBackupInput {
 }
 
 /**
- * Canonical PoolQuestion shape check. Mirrors poolParser's
- * validateQuestionItem ERROR rules (exactly 4 non-empty string options,
- * unique integer correctIndices 0–3 with fewer than 4 marked, elo 200–3000,
- * non-empty question text, string codeSnippet/explanation) but requires the
- * canonical field names (no import-time `prompt`/`choices` aliases), so a
- * restored pool always matches what the renderer consumes. The app's own
- * exports always pass: questions only enter state through the import
- * validator, which enforces the same rules.
+ * Canonical PoolQuestion shape check — delegates to the SHARED rules in
+ * `questionRules.ts` (idea #8): the backup validator and the import pool
+ * linter run the identical code, so the linter can never accept a question
+ * that `buildBackup` later drops from exports. See questionRules.ts for the
+ * full rule documentation.
  */
 function isValidBackupQuestion(q: unknown): boolean {
-  if (!isPlainObject(q)) return false;
-  const rec = q as Record<string, unknown>;
-  if (typeof rec.id !== 'string' || rec.id.trim().length === 0) return false;
-  if (typeof rec.question !== 'string' || rec.question.trim().length === 0) return false;
-  if (typeof rec.conceptId !== 'string' || rec.conceptId.trim().length === 0) return false;
-  if (typeof rec.topic !== 'string' || rec.topic.trim().length === 0) return false;
-  if (
-    typeof rec.elo !== 'number' ||
-    !Number.isFinite(rec.elo) ||
-    rec.elo < 200 ||
-    rec.elo > 3000
-  ) {
-    return false;
-  }
-  if (typeof rec.isMultiSelect !== 'boolean') return false;
-  if (!(rec.codeSnippet === null || typeof rec.codeSnippet === 'string')) return false;
-  if (typeof rec.explanation !== 'string') return false;
-  const options = rec.options;
-  if (!Array.isArray(options) || options.length !== 4) return false;
-  if (!options.every((o) => typeof o === 'string' && (o as string).trim().length > 0)) {
-    return false;
-  }
-  const ci = rec.correctIndices;
-  if (!Array.isArray(ci) || ci.length === 0) return false;
-  const unique = new Set<number>();
-  for (const idx of ci) {
-    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx > 3) return false;
-    unique.add(idx);
-  }
-  if (unique.size !== ci.length) return false; // duplicates: the validator dedupes, canonical state is unique
-  if (unique.size >= 4) return false; // never all 4 correct (validator rule)
-  // Canonical consistency (reviewer 2026-12-24 minor): a multi-answer
-  // question MUST be marked isMultiSelect. The parser normalizes this
-  // (isMultiSelect = explicit || >1 correct), so stored questions can never
-  // violate it and the app's own exports are unaffected.
-  if (!rec.isMultiSelect && unique.size > 1) return false;
-  // Optional fields, validated only when present.
-  if (rec.hint !== undefined && rec.hint !== null && typeof rec.hint !== 'string') return false;
-  if (rec.optionExplanations !== undefined && rec.optionExplanations !== null) {
-    if (
-      !Array.isArray(rec.optionExplanations) ||
-      rec.optionExplanations.length !== 4 ||
-      !rec.optionExplanations.every((o) => typeof o === 'string')
-    ) {
-      return false;
-    }
-  }
-  if (
-    rec.estimatedTimeSec !== undefined &&
-    (typeof rec.estimatedTimeSec !== 'number' || !Number.isFinite(rec.estimatedTimeSec))
-  ) {
-    return false;
-  }
-  return true;
+  return isValidQuestionRecord(q);
 }
 
 /**
@@ -624,6 +594,21 @@ function applyPlan(storage: RestoreStorage, steps: ReadonlyArray<WriteStep>): vo
   }
 }
 
+/**
+ * Settle the crash marker (reviewer ruling 2026-12-25). BEST EFFORT: a failed
+ * marker write/removal must NEVER trigger a rollback or block the reload —
+ * the worst case is one extra "interrupted" warning at the next startup.
+ * `null` removes the marker; a string (re)writes it.
+ */
+function settleMarker(storage: RestoreStorage, value: string | null): void {
+  try {
+    if (value === null) storage.removeItem(RESTORE_MARKER_KEY);
+    else storage.setItem(RESTORE_MARKER_KEY, value);
+  } catch {
+    // worst case: an extra warning at next startup
+  }
+}
+
 function defaultReload(): void {
   window.location.reload();
 }
@@ -637,15 +622,29 @@ export function restoreSnapshot(
   entries: ReadonlyArray<RestoreEntry>,
   options?: { reload?: () => void }
 ): RestoreOutcome {
+  // Reviewer gap 2 fix (2026-12-25): remember the flag state BEFORE the
+  // restore so a successful rollback puts back the PRE-restore protection
+  // level instead of always unblocking. After a rollback_failed (flag stays
+  // set, storage is mixed), a retry that also rolls back must NOT release
+  // autosave onto that mixed state.
+  const previousBlocked = isRestoreBlocked();
   const entryMap = new Map<string, string | null>(
     entries.map((e) => [e.key, e.value] as [string, string | null])
   );
   let snapshot: Map<string, string | null>;
+  let previousMarker: string | null;
   try {
     snapshot = snapshotStorage(storage);
+    // Crash marker (reviewer 2026-12-25): read the PREVIOUS marker first, then
+    // write ours BEFORE the first destructive write. A throw anywhere in this
+    // block (snapshot read, marker read, marker write) happens before any
+    // destructive write and before the flag is set — abort, storage untouched.
+    previousMarker = storage.getItem(RESTORE_MARKER_KEY);
+    storage.setItem(RESTORE_MARKER_KEY, new Date().toISOString());
   } catch (err) {
-    // Snapshot read failed BEFORE any write and BEFORE the flag was set:
-    // aborting here is safe — storage is untouched, nothing to roll back.
+    // Snapshot/marker read or write failed BEFORE any destructive write and
+    // BEFORE the flag was set: aborting here is safe — storage is untouched,
+    // nothing to roll back.
     return { ok: false, aborted: true, error: errMessage(err) };
   }
   // Block every saver/remover BEFORE the first mutation.
@@ -655,13 +654,18 @@ export function restoreSnapshot(
   } catch (err) {
     try {
       applyPlan(storage, buildRollbackPlan(storage, snapshot));
-      // Rollback succeeded: release the flag; the app keeps running on its
+      // Rollback succeeded: settle the marker back to whatever it was BEFORE
+      // this restore (ruling change 1: an earlier marker means storage is back
+      // in the earlier mixed state, so it must NOT be cleared); restore the
+      // PRE-restore flag value (gap 2 fix). The app keeps running on its
       // original data. NO reload (memory may hold unsaved progress).
-      setRestoreBlocked(false);
+      settleMarker(storage, previousMarker);
+      setRestoreBlocked(previousBlocked);
       return { ok: false, rolledBack: true, error: errMessage(err) };
     } catch {
-      // Rollback failed: keep the flag set so no autosave can alter the mixed
-      // state; hand back the pre-restore snapshot as a rescue file.
+      // Rollback failed: storage is genuinely mixed — LEAVE THE MARKER IN
+      // PLACE so the next startup warns; keep the flag set so no autosave can
+      // alter the state; hand back the pre-restore snapshot as a rescue file.
       return {
         ok: false,
         rescueSnapshot: Object.fromEntries(snapshot),
@@ -669,6 +673,12 @@ export function restoreSnapshot(
       };
     }
   }
+  // Success: clear the marker ONLY when this restore wrote the FULL 7-key
+  // snapshot (coversAll). A v1/bare import cannot vouch for the rest of the
+  // storage, so an earlier marker is restored when there was one (change 1);
+  // a failed marker removal never blocks the reload (settleMarker swallows).
+  const coversAll = Object.values(DATA_STORAGE_KEYS).every((k) => entryMap.has(k));
+  settleMarker(storage, coversAll ? null : previousMarker);
   const reload = options?.reload ?? defaultReload;
   reload();
   return { ok: true };
@@ -682,7 +692,7 @@ export type ImportBackupOutcome =
   | { kind: 'restored' }
   | { kind: 'rejected'; reason: BackupRejectReason }
   | { kind: 'rolled_back'; error?: string }
-  | /** Snapshot read threw before any write: storage untouched, flag unset. */
+  | /** Snapshot/marker read or write threw before any destructive write: storage untouched, flag unset. */
     { kind: 'aborted'; error?: string }
   | {
       kind: 'rollback_failed';
@@ -945,6 +955,140 @@ export function buildRollbackRescueFile(
       exportedAt,
       note: 'Raw storage strings from before a failed restore whose automatic rollback did not complete. Stop using this tab and keep this file.',
       captured: rescue,
+    },
+    null,
+    2
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Interrupted-restore crash marker (reviewer ruling 2026-12-25)
+// ---------------------------------------------------------------------------
+
+/**
+ * Read the crash marker (pure read). The marker's PRESENCE is the signal; ANY
+ * value counts as an interruption, even a malformed one (ruling change 3) — a
+ * torn or unparseable value still means a restore died mid-write. Returns
+ * null ONLY when the marker is absent or unreadable (getItem threw);
+ * `startedAt` is the raw ISO string when it parses as a date, null otherwise;
+ * `raw` is ALWAYS the exact marker string (gap-1 fix: acknowledgement must be
+ * able to match it even when malformed, where `startedAt` is null).
+ */
+export function checkInterruptedRestore(
+  storage: RestoreStorage
+): { startedAt: string | null; raw: string } | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(RESTORE_MARKER_KEY);
+  } catch {
+    return null; // unreadable → no evidence; never break startup
+  }
+  if (raw === null) return null;
+  const ms = Date.parse(raw);
+  return { startedAt: Number.isNaN(ms) ? null : raw, raw };
+}
+
+export interface InterruptedRestoreCapture {
+  /** Raw marker value when it parses as a date; null when malformed/unknown. */
+  startedAt: string | null;
+  /**
+   * The EXACT raw marker string read at startup (gap-1 fix 2026-12-25).
+   * Acknowledgement removes the marker ONLY while this still matches — a
+   * newer restore (or another tab) may have written a different marker since.
+   */
+  rawMarker: string;
+  /**
+   * Raw strings of all 7 data keys captured AT STARTUP, before any loader or
+   * autosave could overwrite them (ruling change 2): by the time the user
+   * clicks the rescue download, autosave may have replaced the mixed values.
+   * null = absent or unreadable key. This is the MIXED state, not the
+   * original data.
+   */
+  captured: Record<string, string | null>;
+}
+
+/**
+ * Module-level capture, FIRST-WINS: a second `loadInitialState` run (Strict
+ * Mode double-invoke) never replaces the first evidence — same discipline as
+ * `corruptStorageEvidence`.
+ */
+let interruptedRestoreCapture: InterruptedRestoreCapture | null = null;
+
+/**
+ * Capture the interrupted-restore evidence at the TOP of startup (next to
+ * `captureCorruptStorage`, BEFORE every loader and `stampSchemaVersion`).
+ * Read-only: never writes storage, never blocks, and never sets the restore
+ * flag (ruling Q7: autosave keeps running — freezing a mixed state would lose
+ * new study progress, which matters more than preserving the mixture).
+ */
+export function captureInterruptedRestore(
+  storage: RestoreStorage
+): InterruptedRestoreCapture | null {
+  if (interruptedRestoreCapture !== null) return interruptedRestoreCapture;
+  const check = checkInterruptedRestore(storage);
+  if (check === null) return null;
+  const captured: Record<string, string | null> = {};
+  for (const key of Object.values(DATA_STORAGE_KEYS)) {
+    try {
+      captured[key] = storage.getItem(key);
+    } catch {
+      captured[key] = null; // unreadable key → recorded as null
+    }
+  }
+  interruptedRestoreCapture = {
+    startedAt: check.startedAt,
+    rawMarker: check.raw,
+    captured,
+  };
+  return interruptedRestoreCapture;
+}
+
+export function getInterruptedRestoreCapture(): InterruptedRestoreCapture | null {
+  return interruptedRestoreCapture;
+}
+
+/**
+ * Acknowledge the warning ("Keep current data"): removes ONLY the marker key
+ * — never any other storage key (pinned by test) — and ONLY while it is still
+ * the exact marker that was shown (gap-1 fix, reviewer 2026-12-25): a newer
+ * restore, or another tab, may have written a different marker since startup;
+ * deleting that would hide a real interruption. The capture is cleared either
+ * way, so the toast disappears; a surviving newer marker is simply re-detected
+ * at the next startup. The comparison uses the captured RAW string, not
+ * `startedAt` (which is null for malformed markers that must still be
+ * ackable). If the removal itself failed (best effort), the warning
+ * reappears at the next startup.
+ */
+export function acknowledgeInterruptedRestore(storage: RestoreStorage): void {
+  const shown = interruptedRestoreCapture;
+  if (shown === null) return;
+  try {
+    if (storage.getItem(RESTORE_MARKER_KEY) === shown.rawMarker) {
+      storage.removeItem(RESTORE_MARKER_KEY);
+    }
+  } catch {
+    // best effort — worst case the warning reappears at next startup
+  }
+  interruptedRestoreCapture = null;
+}
+
+/**
+ * Rescue file for an interrupted restore: the STARTUP capture of the mixed
+ * 7-key state (never re-read from storage at download time — autosave may
+ * have overwritten it since).
+ */
+export function buildInterruptedRestoreRescueFile(
+  info: InterruptedRestoreCapture | null,
+  exportedAt: string = new Date().toISOString()
+): string {
+  return JSON.stringify(
+    {
+      app: 'elo-drill',
+      kind: 'interrupted-restore-rescue',
+      exportedAt,
+      interruptedAt: info?.startedAt ?? null,
+      note: 'Raw localStorage strings captured at startup after a backup restore was interrupted. This is the MIXED state (old and restored content), not the original data. Best effort: browsers may flush localStorage to disk with a delay, so a power cut can lose recent writes including the marker.',
+      captured: info?.captured ?? {},
     },
     null,
     2

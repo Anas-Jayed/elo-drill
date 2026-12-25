@@ -13,6 +13,13 @@ export interface ParsePoolResult {
   chapterNotes?: Record<string, string[]>;
   /** Optional top-level subject/category declared by the JSON or AI prompt */
   category?: string;
+  /**
+   * Idea #8 pool linter: IDs that appeared more than once within the batch.
+   * The parser keeps the LAST definition (unchanged behavior); this list lets
+   * the import linter warn authors instead of failing silently. Absent when
+   * there are no duplicates.
+   */
+  duplicateIds?: string[];
 }
 
 /**
@@ -444,6 +451,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
   const errors: string[] = [];
   const warnings: string[] = [];
   const seenIdsInBatch = new Set<string>();
+  const duplicateIds: string[] = [];
 
   for (let i = 0; i < items.length; i++) {
     const result = validateQuestionItem(items[i], i);
@@ -455,6 +463,10 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
     if (result.question) {
       if (seenIdsInBatch.has(result.question.id)) {
         // Keep latest definition if duplicate id exists within the same file
+        // (idea #8: record the duplicate so the import linter can warn about it)
+        if (!duplicateIds.includes(result.question.id)) {
+          duplicateIds.push(result.question.id);
+        }
         const existingIdx = questions.findIndex((q) => q.id === result.question!.id);
         if (existingIdx >= 0) {
           questions[existingIdx] = result.question;
@@ -471,6 +483,7 @@ export function parseQuestionsJson(rawText: string): ParsePoolResult {
     errors,
     skippedCount: errors.length,
     warnings,
+    ...(duplicateIds.length > 0 ? { duplicateIds } : {}),
     ...(chapterNotes ? { chapterNotes } : {}),
     ...(category ? { category } : {}),
   };

@@ -48,6 +48,7 @@ import {
   getPoolQualityWarnings,
   type PoolQualitySummary,
 } from '../utils/poolQuality';
+import { lintParsedPool } from '../utils/poolLinter';
 import authoringPromptEnRaw from '../prompts/authoring-en.txt?raw';
 import authoringPromptFrRaw from '../prompts/authoring-fr.txt?raw';
 import followUpPromptEnRaw from '../prompts/followup-en.txt?raw';
@@ -399,6 +400,8 @@ export function PoolManagerModal({
     let doneSentinelSeen = false;
     const allErrors: string[] = [];
     let storageWarning: string | undefined;
+    // Idea #8: pool-linter quality warnings (warn only — never block).
+    const linterWarnings: string[] = [];
     // Idea #5: one sanity-badge row per file, analyzed BEFORE merge/dedupe so
     // a good file can't hide a bad one in an aggregate.
     const qualityRows: { name: string; metrics: PoolQualitySummary }[] = [];
@@ -424,6 +427,21 @@ export function PoolManagerModal({
             allErrors.push(`${file.name} — ...and ${parsed.errors.length - 5} more issues.`);
           }
         }
+
+        // Idea #8: pool linter. BLOCKING findings share the canonical rules
+        // with backup.ts (a flagged file is not imported); quality findings
+        // are warnings only and never block.
+        const lint = lintParsedPool(parsed);
+        if (lint.blocking.length > 0) {
+          allErrors.push(
+            ...lint.blocking.slice(0, 5).map((msg) => `${file.name} — ${msg}`)
+          );
+          if (lint.blocking.length > 5) {
+            allErrors.push(`${file.name} — ...and ${lint.blocking.length - 5} more issues.`);
+          }
+          continue;
+        }
+        linterWarnings.push(...lint.warnings.map((msg) => `${file.name} — ${msg}`));
 
         if (parsed.questions.length > 0) {
           qualityRows.push({
@@ -474,6 +492,12 @@ export function PoolManagerModal({
       if (lastRoutedCategory) details.push(t.routedToSubject(lastRoutedCategory));
       if (storageWarning) details.push(storageWarning);
       if (allErrors.length > 0) details.push(...allErrors);
+      if (linterWarnings.length > 0) {
+        details.push(...linterWarnings.slice(0, 5));
+        if (linterWarnings.length > 5) {
+          details.push(`...and ${linterWarnings.length - 5} more lint warnings.`);
+        }
+      }
       setStatusNotice({
         kind: 'success',
         title: t.mergedSuccess(totalAdded, totalUpdated),
@@ -510,14 +534,26 @@ export function PoolManagerModal({
       return;
     }
     const parsed = parseQuestionsJson(pasteText);
-    if (parsed.questions.length === 0) {
+    // Idea #8: pool linter — blocking findings (shared canonical rules with
+    // backup.ts) fail the paste; quality findings are warnings only.
+    const lint = lintParsedPool(parsed);
+    if (parsed.questions.length === 0 || lint.blocking.length > 0) {
       setShowSchema(true);
       setStatusNotice({
         kind: 'error',
         title: t.pasteFailedTitle,
-        details: [t.jsonFormatReminder, ...parsed.errors.slice(0, 6)],
-        ...(parsed.errors.length > 0
-          ? { fixPrompt: buildFixPrompt(lang, parsed.errors.slice(0, 3).join('\n')) }
+        details: [
+          t.jsonFormatReminder,
+          ...parsed.errors.slice(0, 6),
+          ...lint.blocking.slice(0, 6),
+        ],
+        ...(parsed.errors.length + lint.blocking.length > 0
+          ? {
+              fixPrompt: buildFixPrompt(
+                lang,
+                [...parsed.errors, ...lint.blocking].slice(0, 3).join('\n')
+              ),
+            }
           : {}),
       });
       return;
@@ -547,6 +583,7 @@ export function PoolManagerModal({
       );
       if (res.storageWarning) details.push(res.storageWarning);
       if (parsed.errors.length > 0) details.push(...parsed.errors.slice(0, 5));
+      if (lint.warnings.length > 0) details.push(...lint.warnings.slice(0, 5));
       setStatusNotice({
         kind: 'success',
         title: t.loadedPoolSuccess(label, parsed.questions.length),
@@ -563,6 +600,7 @@ export function PoolManagerModal({
       );
       if (res.storageWarning) details.push(res.storageWarning);
       if (parsed.errors.length > 0) details.push(...parsed.errors.slice(0, 5));
+      if (lint.warnings.length > 0) details.push(...lint.warnings.slice(0, 5));
       setStatusNotice({
         kind: 'success',
         title: t.mergedSuccess(res.added, res.updated),
@@ -678,12 +716,27 @@ export function PoolManagerModal({
         });
         return;
       }
+      // Idea #8: starter/community packs are vetted by the same linter as
+      // file and paste imports — blocking findings refuse the pool, quality
+      // findings ride along as warnings.
+      const lint = lintParsedPool(parsed);
+      if (lint.blocking.length > 0) {
+        setStatusNotice({
+          kind: 'error',
+          title: t.importFailedTitle,
+          details: lint.blocking.slice(0, 4),
+        });
+        return;
+      }
       if (action === 'load') {
         const resLoad = onLoadDeck(parsed.questions, item.name, true, undefined, parsed.chapterNotes);
         setStatusNotice({
           kind: 'success',
           title: t.loadedPoolSuccess(item.name, parsed.questions.length),
-          details: resLoad.storageWarning ? [resLoad.storageWarning] : [],
+          details: [
+            ...(resLoad.storageWarning ? [resLoad.storageWarning] : []),
+            ...lint.warnings.slice(0, 4),
+          ],
           quality: [{ name: item.name, metrics: analyzePoolQuestions(parsed.questions) }],
         });
       } else {
@@ -691,7 +744,10 @@ export function PoolManagerModal({
         setStatusNotice({
           kind: 'success',
           title: t.mergedSuccess(resMerge.added, resMerge.updated),
-          details: resMerge.storageWarning ? [resMerge.storageWarning] : [],
+          details: [
+            ...(resMerge.storageWarning ? [resMerge.storageWarning] : []),
+            ...lint.warnings.slice(0, 4),
+          ],
           quality: [{ name: item.name, metrics: analyzePoolQuestions(parsed.questions) }],
         });
       }

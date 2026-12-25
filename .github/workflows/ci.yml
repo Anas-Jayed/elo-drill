@@ -33,3 +33,6 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Check dist for stale terms and source maps
+        run: npm run check-dist

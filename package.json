@@ -24,6 +24,7 @@
   "scripts": {
     "dev": "vite --port 3000",
     "build": "vite build",
+    "check-dist": "node scripts/check-dist.mjs",
     "preview": "vite preview --port 3000",
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",

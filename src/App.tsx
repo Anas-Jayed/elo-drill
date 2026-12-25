@@ -63,6 +63,11 @@ import {
   readDeckProgressMap,
   selfCheckBackupJson,
   stampSchemaVersion,
+  captureInterruptedRestore,
+  getInterruptedRestoreCapture,
+  acknowledgeInterruptedRestore,
+  buildInterruptedRestoreRescueFile,
+  type InterruptedRestoreCapture,
   type BackupParseResult,
   type BackupRejectReason,
 } from './engine/backup';
@@ -226,7 +231,14 @@ function loadInitialState(): {
   firstQuestion: RenderedQuestion | null;
   mistakes: MistakeStore;
   flagged: FlaggedQuestionStore;
+  interruptedRestore: InterruptedRestoreCapture | null;
 } {
+  // Crash marker (reviewer ruling 2026-12-25): capture the interrupted-restore
+  // evidence FIRST — the raw 7 keys as-is, BEFORE any loader, auto-seed, or
+  // stampSchemaVersion can overwrite them. Module-level first-wins capture
+  // (StrictMode-safe). Read-only: never writes storage, autosave keeps running.
+  const interruptedRestore = captureInterruptedRestore(window.localStorage);
+
   // Idea #7: capture corrupt raw strings BEFORE any loader can overwrite
   // them — corrupt decks trigger the auto-seed below, corrupt mistakes the
   // reseed, corrupt progress the mount-time persistence effect. Evidence is
@@ -303,6 +315,7 @@ function loadInitialState(): {
     firstQuestion,
     mistakes,
     flagged,
+    interruptedRestore,
   };
 }
 
@@ -351,6 +364,23 @@ export default function App() {
   // modal renders the dialog and calls handleBackupConfirm to resolve it).
   const [backupConfirm, setBackupConfirm] = useState<BackupConfirmState | null>(null);
   const backupConfirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
+
+  // Crash marker (reviewer ruling 2026-12-25): interrupted backup restore.
+  // State mirrors the module capture so acknowledging re-renders the toast.
+  const [interruptedRestore, setInterruptedRestore] =
+    useState<InterruptedRestoreCapture | null>(initial.interruptedRestore);
+
+  const handleInterruptedRestoreAck = useCallback(() => {
+    acknowledgeInterruptedRestore(window.localStorage);
+    setInterruptedRestore(null);
+  }, []);
+
+  const handleInterruptedRestoreRescue = useCallback(() => {
+    downloadBackupJson(
+      buildInterruptedRestoreRescueFile(getInterruptedRestoreCapture()),
+      `elo-drill-interrupted-restore-${new Date().toISOString().slice(0, 10)}.json`
+    );
+  }, []);
 
   const handleBackupConfirm = useCallback((ok: boolean) => {
     const resolve = backupConfirmResolverRef.current;
@@ -1487,31 +1517,73 @@ export default function App() {
         </div>
       )}
 
-      {/* Idea #7: corrupt-at-startup evidence — captured before any loader
-          could overwrite it; offered as a SEPARATE rescue file (never part
-          of a normal v2 backup). Persistent until reload. */}
-      {getCorruptStorageEvidence().size > 0 && effectiveView !== 'pools' && (
-        <div
-          className="fixed bottom-20 right-4 z-50 flex max-w-sm items-start gap-2 rounded-lg border border-[#EF4444]/40 bg-[#1F0B10] px-3.5 py-2.5 text-xs text-[#FCA5A5] shadow-lg shadow-black/50"
-          role="alert"
-        >
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <div className="leading-relaxed">
-            <span>{t.corruptStorageWarning}</span>
-            <button
-              type="button"
-              onClick={() =>
-                downloadBackupJson(
-                  buildRescueFile(),
-                  `elo-drill-rescue-${new Date().toISOString().slice(0, 10)}.json`
-                )
-              }
-              className="ml-2 inline-flex items-center gap-1 font-medium underline transition-colors hover:text-[#FEE2E2]"
+      {/* Crash marker (reviewer ruling 2026-12-25) + Idea #7 corrupt evidence
+          share ONE fixed bottom-right stack so they never overlap. The
+          interrupted-restore toast is visible in EVERY view (ruling Q4); the
+          corrupt-evidence one stays hidden in the pools view (its export-time
+          warning covers that). Neither sits over the Import/Export buttons,
+          which live mid-panel. */}
+      {(interruptedRestore !== null ||
+        (getCorruptStorageEvidence().size > 0 && effectiveView !== 'pools')) && (
+        <div className="pointer-events-none fixed bottom-20 right-4 z-50 flex max-w-sm flex-col items-stretch gap-2">
+          {/* Interrupted backup restore: rescue file holds the STARTUP
+              capture of the mixed state; acknowledging removes ONLY the
+              marker key (pinned by test) and dismisses this toast. */}
+          {interruptedRestore !== null && (
+            <div
+              className="pointer-events-auto flex items-start gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#1F150B] px-3.5 py-2.5 text-xs text-[#FCD34D] shadow-lg shadow-black/50"
+              role="alert"
             >
-              <Download className="h-3 w-3" />
-              {t.corruptStorageRescueBtn}
-            </button>
-          </div>
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <div className="leading-relaxed">
+                <span>{t.interruptedRestoreWarning}</span>
+                <button
+                  type="button"
+                  onClick={handleInterruptedRestoreRescue}
+                  className="ml-2 inline-flex items-center gap-1 font-medium underline transition-colors hover:text-[#FEE2E2]"
+                >
+                  <Download className="h-3 w-3" />
+                  {t.interruptedRestoreRescueBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleInterruptedRestoreAck}
+                  className="ml-2 inline-flex items-center gap-1 font-medium underline transition-colors hover:text-[#FEE2E2]"
+                >
+                  <X className="h-3 w-3" />
+                  {t.interruptedRestoreAckBtn}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Idea #7: corrupt-at-startup evidence — captured before any loader
+              could overwrite it; offered as a SEPARATE rescue file (never part
+              of a normal v2 backup). Persistent until reload. */}
+          {getCorruptStorageEvidence().size > 0 && effectiveView !== 'pools' && (
+            <div
+              className="pointer-events-auto flex items-start gap-2 rounded-lg border border-[#EF4444]/40 bg-[#1F0B10] px-3.5 py-2.5 text-xs text-[#FCA5A5] shadow-lg shadow-black/50"
+              role="alert"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <div className="leading-relaxed">
+                <span>{t.corruptStorageWarning}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadBackupJson(
+                      buildRescueFile(),
+                      `elo-drill-rescue-${new Date().toISOString().slice(0, 10)}.json`
+                    )
+                  }
+                  className="ml-2 inline-flex items-center gap-1 font-medium underline transition-colors hover:text-[#FEE2E2]"
+                >
+                  <Download className="h-3 w-3" />
+                  {t.corruptStorageRescueBtn}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
