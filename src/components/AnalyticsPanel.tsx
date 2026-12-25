@@ -12,7 +12,7 @@ import {
   TrendingUp,
   Zap,
 } from 'lucide-react';
-import { computeMasteryDiagnostics } from '../engine/eloEngine';
+import { computeChapterOverviews, computeMasteryDiagnostics } from '../engine/eloEngine';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
 import { computeEligibleCalibrationMetrics } from '../engine/psychometrics';
 import {
@@ -28,6 +28,7 @@ import type {
   UserProgress,
 } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
+import { summarizeStrengths } from '../utils/strengthSummary';
 
 interface AnalyticsPanelProps {
   pool: PoolQuestion[];
@@ -263,8 +264,23 @@ export function AnalyticsPanel({
     return lines;
   }, [diagnostics, behaviorTotal, pool, progress.totalAnswered, t]);
 
-  const weakTopics = diagnostics.weakestTopics.slice(0, 6);
-  const strongTopics = diagnostics.strongestTopics.slice(0, 6);
+  // Idea #12: Consolidated weak/strong summary shared with CourseMapPanel
+  // (excludes unattempted "New" topics and keeps weak/strong disjoint).
+  const chapters = useMemo(() => computeChapterOverviews(pool, progress), [pool, progress]);
+  const strengthSummary = useMemo(
+    () => summarizeStrengths(chapters, pool, mistakeStore, 6),
+    [chapters, pool, mistakeStore]
+  );
+  const topicDiagByName = useMemo(() => {
+    const map = new Map<string, (typeof diagnostics.weakestTopics)[number]>();
+    for (const tp of diagnostics.weakestTopics) map.set(tp.topic, tp);
+    for (const tp of diagnostics.strongestTopics) {
+      if (!map.has(tp.topic)) map.set(tp.topic, tp);
+    }
+    return map;
+  }, [diagnostics.weakestTopics, diagnostics.strongestTopics]);
+  const weakTopics = strengthSummary.weakest;
+  const strongTopics = strengthSummary.strongest;
   const weakConcepts = useMemo(() => {
     // Diagnostics already sort by status-aware remediationPriority (validated recovery suppressed)
     // -> regularized concept offset -> FSRS-6 retrievability. Show attempted concepts first.
@@ -483,17 +499,20 @@ export function AnalyticsPanel({
             <p className="text-xs text-[#64748B]">{t.historyEmpty}</p>
           ) : (
             <div className="space-y-2.5">
-              {weakTopics.map((tp) => {
-                const tier = tierOf(tp.elo, lang);
+              {weakTopics.map(({ chapter, unresolvedMistakes }) => {
+                const diag = topicDiagByName.get(chapter.topic);
+                const tier = tierOf(chapter.elo, lang);
                 const seElo = Math.round(
-                  tp.eapSeElo ?? progress.topicStats[tp.topic]?.rd ?? 220
+                  diag?.eapSeElo ?? progress.topicStats[chapter.topic]?.rd ?? 220
                 );
-                const mastery = eloToMasteryPct(tp.elo);
+                const mastery = chapter.masteryPct;
+                const answered = diag?.answered ?? progress.topicStats[chapter.topic]?.answered ?? 0;
+                const accuracy = diag?.accuracy ?? 0;
                 return (
-                  <div key={tp.topic} className="rounded-md border border-[#1B2434] bg-[#0D131F] p-2.5">
+                  <div key={chapter.topic} className="rounded-md border border-[#1B2434] bg-[#0D131F] p-2.5">
                     <div className="mb-1.5 flex items-center justify-between gap-2">
                       <span className="truncate text-xs font-medium text-[#E2E8F0]">
-                        {tp.topic}
+                        {chapter.topic}
                       </span>
                       <div className="flex shrink-0 items-center gap-2">
                         <span className={`text-[10px] font-semibold ${tier.classes}`}>
@@ -507,7 +526,7 @@ export function AnalyticsPanel({
                         </span>
                         <button
                           type="button"
-                          onClick={() => onDrillTopic(tp.topic)}
+                          onClick={() => onDrillTopic(chapter.topic)}
                           className="rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-2 py-0.5 text-[10px] font-semibold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/20"
                         >
                           {t.drillBtn}
@@ -519,10 +538,13 @@ export function AnalyticsPanel({
                       color={mastery < 35 ? 'bg-[#EF4444]' : 'bg-[#F59E0B]'}
                     />
                     <div className="mt-1 font-mono text-[10px] text-[#64748B] tabular-nums">
-                      {t.masteryLabel} {Math.round(mastery)}% ·{' '}
-                      {tp.answered > 0
-                        ? `${Math.round(tp.accuracy * 100)}% (${Math.round(tp.accuracy * tp.answered)}/${tp.answered})`
+                      {t.masteryLabel} {mastery}% ·{' '}
+                      {answered > 0
+                        ? `${Math.round(accuracy * 100)}% (${Math.round(accuracy * answered)}/${answered})`
                         : `${t.kpiAccuracy} —`}
+                      {unresolvedMistakes > 0
+                        ? ` · ${t.mostMissedCountLabel(unresolvedMistakes)}`
+                        : ''}
                     </div>
                   </div>
                 );
@@ -542,18 +564,19 @@ export function AnalyticsPanel({
             <p className="text-xs text-[#64748B]">{t.historyEmpty}</p>
           ) : (
             <div className="space-y-2.5">
-              {strongTopics.map((tp) => {
-                const mastery = eloToMasteryPct(tp.elo);
+              {strongTopics.map(({ chapter }) => {
+                const diag = topicDiagByName.get(chapter.topic);
+                const mastery = chapter.masteryPct;
+                const answered = diag?.answered ?? progress.topicStats[chapter.topic]?.answered ?? 0;
+                const accuracy = diag?.accuracy ?? 0;
                 return (
-                  <div key={tp.topic} className="rounded-md border border-[#1B2434] bg-[#0D131F] p-2.5">
+                  <div key={chapter.topic} className="rounded-md border border-[#1B2434] bg-[#0D131F] p-2.5">
                     <div className="mb-1.5 flex items-center justify-between gap-2">
                       <span className="truncate text-xs font-medium text-[#E2E8F0]">
-                        {tp.topic}
+                        {chapter.topic}
                       </span>
                       <span className="shrink-0 font-mono text-[10px] text-[#64748B] tabular-nums">
-                        {tp.answered > 0
-                          ? `${Math.round(tp.accuracy * 100)}%`
-                          : '—'}
+                        {answered > 0 ? `${Math.round(accuracy * 100)}%` : '—'}
                       </span>
                     </div>
                     <MasteryBar
@@ -561,8 +584,8 @@ export function AnalyticsPanel({
                       color={mastery >= 60 ? 'bg-[#10B981]' : 'bg-[#38BDF8]'}
                     />
                     <div className="mt-1 font-mono text-[10px] text-[#64748B] tabular-nums">
-                      {t.masteryLabel} {Math.round(mastery)}% ·{' '}
-                      {Math.round(tp.accuracy * tp.answered)}/{tp.answered}
+                      {t.masteryLabel} {mastery}% ·{' '}
+                      {answered > 0 ? `${Math.round(accuracy * answered)}/${answered}` : '—'}
                     </div>
                   </div>
                 );

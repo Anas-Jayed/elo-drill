@@ -4,6 +4,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Crosshair,
   Download,
   FileText,
   ImageDown,
@@ -12,6 +13,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { computeChapterOverviews } from '../engine/eloEngine';
@@ -30,6 +32,7 @@ import {
   buildAbilityShareText,
   downloadAbilityCardImage,
 } from '../utils/shareCard';
+import { summarizeStrengths } from '../utils/strengthSummary';
 import { tierLabel } from '../utils/tierLabel';
 
 interface CourseMapPanelProps {
@@ -85,6 +88,10 @@ export function CourseMapPanel({
 }: CourseMapPanelProps) {
   const t = UI_TEXT[lang];
   const chapters = useMemo(() => computeChapterOverviews(pool, progress), [pool, progress]);
+  const strengthSummary = useMemo(
+    () => summarizeStrengths(chapters, pool, mistakeStore, 3),
+    [chapters, pool, mistakeStore]
+  );
   const examNow = useMemo(
     () => computeExamReadinessPrediction(pool, progress, 0),
     [pool, progress]
@@ -345,6 +352,75 @@ export function CourseMapPanel({
                 <span>{cardSaved ? t.abilityCardSaved : t.downloadAbilityCardBtn}</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Idea #12: Consolidated Weak vs Strong Points Strip (shared with AnalyticsPanel) */}
+      {strengthSummary.attemptedCount > 0 && (
+        <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-[#1E293B] bg-[#0D1320] px-3.5 py-3">
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F87171]">
+              <Crosshair className="h-3.5 w-3.5" />
+              <span>{t.weakPoints}</span>
+            </div>
+            {strengthSummary.weakest.length === 0 ? (
+              <p className="text-xs text-[#64748B]">—</p>
+            ) : (
+              <div className="space-y-1.5">
+                {strengthSummary.weakest.map(({ chapter, unresolvedMistakes }) => (
+                  <div
+                    key={chapter.topic}
+                    className="flex items-center justify-between gap-2 rounded-md border border-[#1B2434] bg-[#090E18] px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-[#E2E8F0]">
+                        {chapter.topic}
+                      </span>
+                      <span className="font-mono text-[10px] text-[#94A3B8] tabular-nums">
+                        {chapter.masteryPct}%
+                        {unresolvedMistakes > 0
+                          ? ` · ${t.mostMissedCountLabel(unresolvedMistakes)}`
+                          : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDrillTopic(chapter.topic)}
+                      className="shrink-0 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-2 py-0.5 text-[10px] font-semibold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/20"
+                    >
+                      {t.drillBtn}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[#1E293B] bg-[#0D1320] px-3.5 py-3">
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#34D399]">
+              <TrendingUp className="h-3.5 w-3.5" />
+              <span>{t.strongPoints}</span>
+            </div>
+            {strengthSummary.strongest.length === 0 ? (
+              <p className="text-xs text-[#64748B]">—</p>
+            ) : (
+              <div className="space-y-1.5">
+                {strengthSummary.strongest.map(({ chapter }) => (
+                  <div
+                    key={chapter.topic}
+                    className="flex items-center justify-between gap-2 rounded-md border border-[#1B2434] bg-[#090E18] px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="truncate font-medium text-[#E2E8F0]">
+                      {chapter.topic}
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] font-semibold text-[#34D399] tabular-nums">
+                      {chapter.masteryPct}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
