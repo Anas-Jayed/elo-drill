@@ -250,7 +250,7 @@ export function CourseMapPanel({
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1B2434]">
                     <motion.div
                       initial={{ width: 0 }}
-                      animate={{ width: `${Math.max(ch.seenConcepts > 0 ? 6 : 0, ch.masteryPct)}%` }}
+                      animate={{ width: `${ch.seenConcepts > 0 ? Math.max(6, ch.masteryPct) : 0}%` }}
                       transition={{ duration: 0.45, delay: 0.05 + idx * 0.04, ease: 'easeOut' }}
                       className={`h-full rounded-full ${
                         ch.tier === 'mastered'
