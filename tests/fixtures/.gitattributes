@@ -1,0 +1,6 @@
+# Frozen compatibility fixtures must check out BYTE-EXACT: the SHA-256 pins in
+# tests/backupFixtures.test.ts hash the raw file bytes, so git line-ending
+# conversion (e.g. core.autocrlf=true) would break them on every machine that
+# converts on checkout. -text disables conversion in BOTH directions.
+# Never regenerate or edit fixtures to make a pin pass (see README.md here).
+* -text
