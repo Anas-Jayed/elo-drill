@@ -14,7 +14,8 @@ import { analyzePoolQuestions } from './poolQuality';
  *   rules by construction, so in practice the blocking list is a drift guard
  *   (pinned by tests) — if it ever fires, parser and backup rules diverged.
  * - QUALITY findings (duplicate IDs, answer-position bias, "longest option is
- *   correct" bias) are WARN ONLY and never fail an import.
+ *   correct" bias, same-concept twin quality per idea #13c) are WARN ONLY and
+ *   never fail an import.
  */
 
 /**
@@ -28,6 +29,53 @@ export const MIN_QUESTIONS_FOR_POSITION_BIAS = 10;
  * correct answers among single-answer questions (uniform authoring ≈ 25%).
  */
 export const POSITION_BIAS_MAX_SHARE_PCT = 50;
+
+/**
+ * Idea #13(c) — same-concept twin quality (Opus 5.6 ruling 2026-12-25):
+ * warn-only checks INSIDE each conceptId group. The blocking tier stays the
+ * canonical-drift guard alone; these findings never fail an import.
+ * Thresholds are documented design choices:
+ * - TWIN_STEM_JACCARD_MIN 0.85 — normalized token-set overlap above which two
+ *   stems count as "near-identical" (same question reworded trivially).
+ * - TWIN_ELO_GAP_MIN 150 — same concept rated this far apart in Elo is a
+ *   difficulty-calibration smell (twins should cluster).
+ * - Identical normalized option SETS always warn (duplicate-item signal).
+ * Per-kind warnings are capped so a pathological pool cannot explode the
+ * report; an "... N more" suffix keeps the count honest.
+ */
+export const TWIN_STEM_JACCARD_MIN = 0.85;
+export const TWIN_ELO_GAP_MIN = 150;
+const MAX_TWIN_FINDINGS_PER_KIND = 10;
+
+function twinStemTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter((t) => t.length > 0);
+}
+
+function twinStemJaccard(a: string, b: string): number {
+  const ta = twinStemTokens(a);
+  const tb = twinStemTokens(b);
+  if (ta.length === 0 && tb.length === 0) return 1;
+  const setB = new Set(tb);
+  const union = new Set(ta);
+  let intersection = 0;
+  for (const t of ta) {
+    if (setB.has(t)) intersection += 1;
+  }
+  for (const t of tb) union.add(t);
+  return union.size === 0 ? 0 : intersection / union.size;
+}
+
+function twinOptionSetKey(options: readonly string[]): string {
+  return [...options]
+    .map((o) => o.toLowerCase().replace(/\s+/g, ' ').trim())
+    .sort()
+    .join('\u0000');
+}
 
 export interface PoolLintReport {
   /**
@@ -88,6 +136,63 @@ export function lintParsedPool(result: ParsePoolResult): PoolLintReport {
   const metrics = analyzePoolQuestions(result.questions);
   if (metrics.lengthBiasedCount > 0) {
     warnings.push(`Length bias (${metrics.lengthBiasedCount} question(s))`);
+  }
+
+  // 5. QUALITY — same-concept twin quality (idea #13c, warn-only): near-identical
+  //    stems, identical normalized option sets, and large Elo gaps within each
+  //    conceptId group. Pairwise within (usually small) concept groups.
+  const byConcept = new Map<string, PoolQuestion[]>();
+  for (const q of result.questions) {
+    const group = byConcept.get(q.conceptId);
+    if (group) group.push(q);
+    else byConcept.set(q.conceptId, [q]);
+  }
+  let stemFinds = 0;
+  let optionFinds = 0;
+  let eloFinds = 0;
+  for (const [conceptId, group] of byConcept) {
+    if (group.length < 2) continue;
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i];
+        const b = group[j];
+        const overlap = twinStemJaccard(a.question, b.question);
+        if (overlap >= TWIN_STEM_JACCARD_MIN) {
+          if (stemFinds < MAX_TWIN_FINDINGS_PER_KIND) {
+            warnings.push(
+              `Near-identical twin stems (concept "${conceptId}"): "${a.id}" \u2248 "${b.id}" (token overlap ${overlap.toFixed(2)})`
+            );
+          }
+          stemFinds += 1;
+        }
+        if (twinOptionSetKey(a.options) === twinOptionSetKey(b.options)) {
+          if (optionFinds < MAX_TWIN_FINDINGS_PER_KIND) {
+            warnings.push(
+              `Identical option sets within concept "${conceptId}": "${a.id}" and "${b.id}"`
+            );
+          }
+          optionFinds += 1;
+        }
+        const eloGap = Math.abs(a.elo - b.elo);
+        if (eloGap >= TWIN_ELO_GAP_MIN) {
+          if (eloFinds < MAX_TWIN_FINDINGS_PER_KIND) {
+            warnings.push(
+              `Elo gap within concept "${conceptId}": "${a.id}" (${a.elo}) vs "${b.id}" (${b.elo}) \u2014 ${eloGap} apart`
+            );
+          }
+          eloFinds += 1;
+        }
+      }
+    }
+  }
+  if (stemFinds > MAX_TWIN_FINDINGS_PER_KIND) {
+    warnings.push(`Near-identical twin stems: ... ${stemFinds - MAX_TWIN_FINDINGS_PER_KIND} more pair(s)`);
+  }
+  if (optionFinds > MAX_TWIN_FINDINGS_PER_KIND) {
+    warnings.push(`Identical option sets: ... ${optionFinds - MAX_TWIN_FINDINGS_PER_KIND} more pair(s)`);
+  }
+  if (eloFinds > MAX_TWIN_FINDINGS_PER_KIND) {
+    warnings.push(`Twin Elo gaps: ... ${eloFinds - MAX_TWIN_FINDINGS_PER_KIND} more pair(s)`);
   }
 
   return { blocking, warnings };
