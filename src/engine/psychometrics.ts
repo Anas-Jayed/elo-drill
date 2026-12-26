@@ -1308,10 +1308,16 @@ export interface ExamReadinessOptions {
   /**
    * Optional shared deck-wide practice-to-exam difficulty shift SD in theta units
    * (`Elo / 200`; e.g. `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_SHIFT = 0.5` = `100` Elo SD;
-   * default `0` baseline). Integrated in an outermost 3-point Gauss-Hermite loop across
-   * the entire exam PMF.
+   * default `0` baseline). Integrated in an outermost 21-node Gaussian quadrature
+   * loop across the entire exam PMF (see `buildExamShiftQuadrature`).
    */
   sigmaShift?: number;
+  /**
+   * Optional node count for the outermost shift quadrature (default 21). Only
+   * raised for convergence testing; 21 nodes on [-4, 4] sigma are converged to
+   * well below 1e-3 on the readiness PMF for any realistic sigmaShift.
+   */
+  shiftQuadratureNodes?: number;
   /** Optional pool calibration provenance (`'llm_uncalibrated'` applies `PSYCHOMETRICS.LLM_DIFFICULTY_SIGMA_B`). */
   calibration?: ItemCalibrationStatus;
   /** Optional wall-clock timestamp (ms) for deterministic time alignment and testing. */
@@ -1376,6 +1382,51 @@ export interface ExamReadinessPrediction {
   seenConcepts: number;
   /** Total distinct concepts in the active pool. */
   totalConcepts: number;
+}
+
+/**
+ * Outermost deck-wide shift quadrature nodes for `computeExamReadinessPrediction`
+ * (NB-19 fix).
+ *
+ * The previous 3-point probabilists' Gauss-Hermite rule (nodes at -√3, 0, +√3
+ * sigma with weights 1/6, 2/3, 1/6) integrated Z ~ N(0, sigmaShift^2) with
+ * only three atoms, which left visible TRIMODAL ARTIFACTS in the readiness
+ * PMF: three discrete spikes at ±√3·sigmaShift·ELO_SCALE Elo (≈ ±173 Elo for
+ * sigmaShift = 0.5) instead of one smooth distribution, and a mean-preserving
+ * but variance-distorted spread. This builder replaces it with a 21-node
+ * equally-spaced grid on [-4, 4] sigma carrying normalized Gaussian weights:
+ *
+ *   z_k = -4 + 8k/20,  w_k ∝ exp(-z_k²/2),  Σ w_k = 1,
+ *   deltaElo_k = z_k · sigmaShift · ELO_SCALE.
+ *
+ * 21 nodes integrate the shift convolution accurately for any realistic
+ * sigmaShift: the PMF delta versus a 41-node grid is < 1e-3 per bin, while
+ * the PMF is visibly smooth/unimodal. With sigmaShift = 0.5 theta and the
+ * per-item calibration sd sigmaB = 0.5 theta, the combined readiness
+ * uncertainty is sqrt(0.5² + 0.5²) ≈ 0.707 theta ≈ 141 Elo.
+ */
+export function buildExamShiftQuadrature(
+  sigmaShift: number,
+  nodeCount = 21
+): readonly { deltaElo: number; weight: number }[] {
+  if (!Number.isFinite(sigmaShift) || sigmaShift <= 0) {
+    return [{ deltaElo: 0, weight: 1 }];
+  }
+  const n = Math.max(3, Math.floor(nodeCount));
+  const zs: number[] = [];
+  const ws: number[] = [];
+  let wSum = 0;
+  for (let k = 0; k < n; k++) {
+    const z = -4 + (8 * k) / (n - 1);
+    const w = Math.exp(-0.5 * z * z);
+    zs.push(z);
+    ws.push(w);
+    wSum += w;
+  }
+  return zs.map((z, k) => ({
+    deltaElo: z * sigmaShift * ELO_SCALE,
+    weight: ws[k] / wSum,
+  }));
 }
 
 /**
@@ -1670,18 +1721,20 @@ export function computeExamReadinessPrediction(
     });
   }
 
-  // Outermost 3-point probabilists' Gauss-Hermite quadrature over shared deck-wide shift
-  // Z ~ N(0, sigmaShift^2): preserves cross-topic correlation when an entire uncalibrated
-  // deck systematically under- or over-estimates real exam difficulty.
-  const shiftElo = SQRT3 * sigmaShift * ELO_SCALE;
-  const shiftNodes: readonly { deltaElo: number; weight: number }[] =
-    sigmaShift > 0
-      ? [
-          { deltaElo: -shiftElo, weight: 1 / 6 },
-          { deltaElo: 0, weight: 2 / 3 },
-          { deltaElo: shiftElo, weight: 1 / 6 },
-        ]
-      : [{ deltaElo: 0, weight: 1 }];
+  // Outermost Gaussian shift quadrature over the shared deck-wide shift
+  // Z ~ N(0, sigmaShift^2): preserves cross-topic correlation when an entire
+  // uncalibrated deck systematically under- or over-estimates real exam
+  // difficulty. 21-node normalized Gaussian grid on [-4, 4] sigma (replaces
+  // the 3-point Gauss-Hermite rule whose three atoms produced trimodal PMF
+  // artifacts — see `buildExamShiftQuadrature`).
+  const shiftNodes = buildExamShiftQuadrature(
+    sigmaShift,
+    typeof options?.shiftQuadratureNodes === 'number' &&
+      Number.isFinite(options.shiftQuadratureNodes) &&
+      options.shiftQuadratureNodes > 0
+      ? options.shiftQuadratureNodes
+      : 21
+  );
 
   const totalPmf = new Float64Array(examLength + 1);
   let weightedKnowledgeSum = 0;

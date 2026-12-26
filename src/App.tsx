@@ -56,6 +56,7 @@ import {
 } from './engine/poolParser';
 import {
   buildQuestionProvenanceMap,
+  checkDeckFeatureGate,
   generateDeckUuid,
   isDeckPrivate,
   mergeQuestionPoolsWithProvenance,
@@ -742,6 +743,7 @@ export default function App() {
         added,
         updated,
         mergedShareable,
+        mergedOrigin,
       } = mergeQuestionPoolsWithProvenance({
         existing: pool,
         existingProvenance: questionProvenance ?? activeDeck?.questionProvenance,
@@ -753,6 +755,7 @@ export default function App() {
 
       const mergedMeta: DeckPackMeta = {
         ...effectiveExistingMeta,
+        origin: mergedOrigin,
         shareable: mergedShareable,
         license: mergedShareable ? effectiveExistingMeta.license : null,
       };
@@ -976,10 +979,13 @@ export default function App() {
       }).then((res) => {
         if (res.status === 'connected') {
           setPkceNotice({
-            kind: 'connected',
-            message: res.keyInfo.isUncapped
-              ? 'OpenRouter connected (RAM only) — WARNING: this key has NO spending limit.'
-              : `OpenRouter connected (RAM only, cap $${(res.keyInfo.limit ?? 0).toFixed(2)}).`,
+            kind: res.keyInfo.limitStatus === 'unknown' ? 'error' : 'connected',
+            message:
+              res.keyInfo.limitStatus === 'unknown'
+                ? 'OpenRouter connected (RAM only), but spending limit could not be verified — generation is blocked until you reconnect.'
+                : res.keyInfo.isUncapped
+                  ? 'OpenRouter connected (RAM only) — WARNING: this key has NO spending limit.'
+                  : `OpenRouter connected (RAM only, cap $${(res.keyInfo.limit ?? 0).toFixed(2)}).`,
           });
           setPoolsInitialTab('byo');
           setView('pools');
@@ -2059,12 +2065,13 @@ export default function App() {
               pool={selectablePool}
               deckId={deckPackMeta?.deckId ?? activeDeckId ?? activePoolTitle}
               deckShareable={
-                !isDeckPrivate(
-                  deckPackMeta ?? savedDecks.find((d) => d.id === activeDeckId)?.deckPackMeta ?? {
-                    shareable: savedDecks.find((d) => d.id === activeDeckId)?.shareable ?? true,
-                  },
-                  questionProvenance ?? savedDecks.find((d) => d.id === activeDeckId)?.questionProvenance
-                )
+                checkDeckFeatureGate(
+                  'calibration',
+                  deckPackMeta ?? savedDecks.find((d) => d.id === activeDeckId)?.deckPackMeta,
+                  questionProvenance ??
+                    savedDecks.find((d) => d.id === activeDeckId)?.questionProvenance,
+                  selectablePool
+                ).allowed
               }
               cloudPort={DEFAULT_CLOUD_PORT}
               lang={lang}

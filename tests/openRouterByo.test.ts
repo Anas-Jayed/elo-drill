@@ -31,18 +31,22 @@ import {
   computePrefilledSpendCapUsd,
   computeWorstCaseCallUsd,
   CURATED_OPENROUTER_MODELS,
+  estimateConservativeInputTokensFromText,
   fetchVerifiedPricedModels,
   getInMemoryKeyInfo,
   getInMemoryOpenRouterKey,
   OPENROUTER_CHAT_URL,
   OPENROUTER_EXCHANGE_URL,
   OPENROUTER_KEY_INFO_URL,
+  PKCE_MAX_AGE_MS,
   PKCE_SESSION_KEY,
   prepareOpenRouterPkceRedirect,
+  resetSessionSpendLedgers,
   runByoGeneration,
   sha256Base64Url,
   stripPkceParamsFromUrl,
   validateModelPricing,
+  withByoWebLock,
   type PricedModel,
   type StorageLike,
   type WebLocksLike,
@@ -185,7 +189,10 @@ test('PKCE callback: wipes sessionStorage, strips URL, stores key in RAM ONLY, a
 
   // State mismatch must be rejected AND still wipe sessionStorage
   clearInMemoryOpenRouterKey();
-  storage.setItem(PKCE_SESSION_KEY, JSON.stringify({ verifier: 'v', state: 'expected' }));
+  storage.setItem(
+    PKCE_SESSION_KEY,
+    JSON.stringify({ verifier: 'v', state: 'expected', createdAtMs: Date.now() })
+  );
   const badRes = await completeOpenRouterPkceCallback({
     search: '?code=c&or_state=wrong',
     href: 'https://jayed.is-a.dev/elo-drill/?code=c&or_state=wrong',
@@ -417,4 +424,266 @@ test('IndexedDB draft sanitizer never persists stray apiKey or secret properties
   assert.equal('apiKey' in clean, false);
   assert.equal('token' in clean, false);
   assert.equal(JSON.stringify(clean).includes('sk-or-v1'), false);
+});
+
+test('B-14 hardening: empty price rejection, UTF-8 token estimate, nano-USD ledger duplicate-ID & session persistence, retry 503 reservation, missing usage.cost worst-case, PKCE expiry/epoch/storage-throw/unknown-limit blocking', async () => {
+  resetSessionSpendLedgers();
+  clearInMemoryOpenRouterKey();
+
+  // 1. Empty/whitespace/boolean pricing strings MUST be rejected (Number("") === 0 trap!)
+  const trickyModelsFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: 'empty/str', name: 'Empty', pricing: { prompt: '', completion: '0.000001' } },
+          { id: 'ws/str', name: 'Whitespace', pricing: { prompt: '   ', completion: '0.000001' } },
+          { id: 'bool/val', name: 'Bool', pricing: { prompt: false, completion: '0.000001' } },
+          { id: 'valid/free', name: 'Zero', pricing: { prompt: '0', completion: '0' } },
+        ],
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+  const verifiedModels = await fetchVerifiedPricedModels(trickyModelsFetch);
+  assert.deepEqual(
+    verifiedModels.map((m) => m.id),
+    ['valid/free']
+  );
+
+  // 2. UTF-8 conservative token estimation accounts for multi-byte non-ASCII text
+  const asciiEst = estimateConservativeInputTokensFromText('a'.repeat(100));
+  const cjkEst = estimateConservativeInputTokensFromText('漢'.repeat(100));
+  assert.ok(cjkEst > asciiEst, 'multi-byte UTF-8 text must estimate more input tokens than ASCII');
+
+  // 3. BudgetReservationLedger: integer nano-USD, rejects duplicate active callId
+  const ledger = new BudgetReservationLedger(0.01);
+  assert.equal(ledger.reserve('dup-1', 0.004).allowed, true);
+  assert.equal(ledger.reserve('dup-1', 0.001).allowed, false, 'duplicate active callId must be rejected');
+  ledger.settle('dup-1', 0.004);
+  assert.equal(ledger.reserve('dup-2', 0.006).allowed, true);
+  assert.equal(ledger.reserve('dup-3', 0.000001).allowed, false);
+  ledger.settle('dup-2', 0.006);
+  assert.equal(ledger.remainingUsd, 0);
+
+  // 4. Per-attempt retry reservation: 503 settles worst-case and blocks retry if budget lacks 2nd worst-case
+  const pricedModel: PricedModel = {
+    id: 'test/priced',
+    label: 'Priced',
+    promptUsdPerToken: 0.000001,
+    completionUsdPerToken: 0.00001,
+    priceSource: 'openrouter-live',
+  };
+  const singleWorst = computeWorstCaseCallUsd({
+    promptText: 'x'.repeat(500),
+    maxTokens: computeBoundedMaxTokens(4),
+    model: pricedModel,
+  });
+  let hits503 = 0;
+  const res503 = await runByoGeneration({
+    apiKey: 'sk-or-v1-retry-503-budget-key',
+    model: pricedModel,
+    authoringPrompt: 'Generate MCQs',
+    sourceText: 'Course notes on OS virtual memory paging and hardware TLB shootdowns.',
+    totalQuestions: 4,
+    budgetCapUsd: singleWorst * 1.5, // enough for 1 attempt, NOT 2!
+    retryDelayMs: 1,
+    locksImpl: null,
+    fetchImpl: (async () => {
+      hits503 += 1;
+      return new Response('unavailable', { status: 503 });
+    }) as typeof fetch,
+  });
+  assert.equal(res503.ok, false);
+  assert.equal(hits503, 1, '503 retry must be blocked when budget cannot cover 2nd worst-case attempt');
+  assert.ok(res503.spentUsd >= singleWorst * 0.9, '503 must settle conservatively at worst-case');
+
+  // 5. Missing usage.cost on 200 OK settles at worst-case (NOT listPrice * prompt_tokens),
+  //    AND sequential runs with the same key accumulate spend in the shared session ledger!
+  const sessionKey = 'sk-or-v1-session-accum-key-999';
+  const okNoCostFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [{ message: { content: makeValidQuestionJson('nocost') } }],
+        usage: { prompt_tokens: 10, completion_tokens: 10 }, // intentionally NO `cost` field!
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+
+  const run1 = await runByoGeneration({
+    apiKey: sessionKey,
+    model: pricedModel,
+    authoringPrompt: 'Generate MCQs',
+    sourceText: 'Course notes on TCP congestion control, AIMD, and slow start.',
+    totalQuestions: 4,
+    budgetCapUsd: singleWorst * 1.5,
+    locksImpl: null,
+    fetchImpl: okNoCostFetch,
+  });
+  assert.equal(run1.ok, true);
+  assert.ok(run1.spentUsd >= singleWorst * 0.9, 'omitted usage.cost must settle at worst-case');
+
+  // Second sequential click with the SAME key & cap must be blocked by accumulated session spend!
+  let run2Hits = 0;
+  const run2 = await runByoGeneration({
+    apiKey: sessionKey,
+    model: pricedModel,
+    authoringPrompt: 'Generate MCQs',
+    sourceText: 'Course notes on TCP congestion control, AIMD, and slow start.',
+    totalQuestions: 4,
+    budgetCapUsd: singleWorst * 1.5,
+    locksImpl: null,
+    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      run2Hits += 1;
+      return okNoCostFetch(input, init);
+    }) as typeof fetch,
+  });
+  assert.equal(run2.ok, false);
+  assert.equal(run2.errorCode, 'BUDGET_CAP_EXCEEDED');
+  assert.equal(run2Hits, 0);
+
+  // 6. PKCE expiry (>10 min), storage removeItem throw, disconnect epoch race, and unknown key limit blocking
+  const storage = createMemoryStorage();
+  const now = Date.now();
+  storage.setItem(
+    PKCE_SESSION_KEY,
+    JSON.stringify({ verifier: 'v123', state: 'st_old', createdAtMs: now - PKCE_MAX_AGE_MS - 1000 })
+  );
+  const expiredRes = await completeOpenRouterPkceCallback({
+    search: '?code=c1&or_state=st_old',
+    href: 'https://jayed.is-a.dev/elo-drill/?code=c1&or_state=st_old',
+    storage,
+    nowMs: now,
+  });
+  assert.equal(expiredRes.status, 'error');
+  assert.match(expiredRes.message, /expired/i);
+
+  // Storage removeItem throwing aborts BEFORE network exchange
+  let exchangeCalledOnThrow = false;
+  const throwingStorage: StorageLike = {
+    getItem: () => JSON.stringify({ verifier: 'v123', state: 'st_throw', createdAtMs: now }),
+    setItem: () => {},
+    removeItem: () => {
+      throw new Error('QuotaExceeded / SecurityError');
+    },
+  };
+  const throwRes = await completeOpenRouterPkceCallback({
+    search: '?code=c1&or_state=st_throw',
+    href: 'https://jayed.is-a.dev/elo-drill/?code=c1&or_state=st_throw',
+    storage: throwingStorage,
+    nowMs: now,
+    fetchImpl: (async () => {
+      exchangeCalledOnThrow = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+  });
+  assert.equal(throwRes.status, 'error');
+  assert.equal(exchangeCalledOnThrow, false);
+
+  // Disconnect epoch guard: calling clearInMemoryOpenRouterKey() while exchange is in flight aborts storing the key
+  clearInMemoryOpenRouterKey();
+  storage.setItem(
+    PKCE_SESSION_KEY,
+    JSON.stringify({ verifier: 'v123', state: 'st_race', createdAtMs: now })
+  );
+  const raceRes = await completeOpenRouterPkceCallback({
+    search: '?code=c1&or_state=st_race',
+    href: 'https://jayed.is-a.dev/elo-drill/?code=c1&or_state=st_race',
+    storage,
+    nowMs: now,
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      if (String(input) === OPENROUTER_EXCHANGE_URL) {
+        clearInMemoryOpenRouterKey(); // User clicked Disconnect mid-flight!
+        return new Response(JSON.stringify({ key: 'sk-or-v1-should-not-stick-999' }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ data: { limit: 1, limit_remaining: 1, usage: 0, expires_at: null } }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  });
+  assert.equal(raceRes.status, 'error');
+  assert.equal(getInMemoryOpenRouterKey(), null);
+
+  // /api/v1/key failure marks limitStatus: 'unknown' AND blocks runByoGeneration!
+  clearInMemoryOpenRouterKey();
+  storage.setItem(
+    PKCE_SESSION_KEY,
+    JSON.stringify({ verifier: 'v123', state: 'st_unk', createdAtMs: now })
+  );
+  const unkRes = await completeOpenRouterPkceCallback({
+    search: '?code=c1&or_state=st_unk',
+    href: 'https://jayed.is-a.dev/elo-drill/?code=c1&or_state=st_unk',
+    storage,
+    nowMs: now,
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      if (String(input) === OPENROUTER_EXCHANGE_URL) {
+        return new Response(JSON.stringify({ key: 'sk-or-v1-unknown-limit-key-123' }), { status: 200 });
+      }
+      return new Response('server error', { status: 500 });
+    }) as typeof fetch,
+  });
+  assert.equal(unkRes.status, 'connected');
+  if (unkRes.status === 'connected') {
+    assert.equal(unkRes.keyInfo.limitStatus, 'unknown');
+  }
+  let unkGenCalled = false;
+  const blockedUnknown = await runByoGeneration({
+    apiKey: getInMemoryOpenRouterKey(),
+    keyInfo: getInMemoryKeyInfo(),
+    model: pricedModel,
+    authoringPrompt: 'Generate MCQs',
+    sourceText: 'Course notes on POSIX threads, mutexes, and condition variables.',
+    totalQuestions: 4,
+    budgetCapUsd: 1.0,
+    locksImpl: null,
+    fetchImpl: (async () => {
+      unkGenCalled = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+  });
+  assert.equal(blockedUnknown.ok, false);
+  assert.equal(blockedUnknown.errorCode, 'KEY_LIMIT_UNKNOWN');
+  assert.equal(unkGenCalled, false);
+
+  // Missing verifier in sessionStorage -> clean error without exchange call
+  let missingVerifierFetchHit = false;
+  const missingVerifierRes = await completeOpenRouterPkceCallback({
+    search: '?code=c1&or_state=st_missing',
+    href: 'https://jayed.is-a.dev/elo-drill/?code=c1&or_state=st_missing',
+    storage: createMemoryStorage(),
+    nowMs: now,
+    fetchImpl: (async () => {
+      missingVerifierFetchHit = true;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+  });
+  assert.equal(missingVerifierRes.status, 'error');
+  assert.equal(missingVerifierFetchHit, false);
+
+  // Failed token exchange (HTTP 400) -> clean error, no key stored
+  clearInMemoryOpenRouterKey();
+  storage.setItem(
+    PKCE_SESSION_KEY,
+    JSON.stringify({ verifier: 'v123', state: 'st_fail400', createdAtMs: now })
+  );
+  const failedExchangeRes = await completeOpenRouterPkceCallback({
+    search: '?code=bad&or_state=st_fail400',
+    href: 'https://jayed.is-a.dev/elo-drill/?code=bad&or_state=st_fail400',
+    storage,
+    nowMs: now,
+    fetchImpl: (async () => new Response('invalid_grant', { status: 400 })) as typeof fetch,
+  });
+  assert.equal(failedExchangeRes.status, 'error');
+  assert.match(failedExchangeRes.message, /HTTP 400/);
+  assert.equal(getInMemoryOpenRouterKey(), null);
+
+  // 7. withByoWebLock returns reason:'busy' when locked
+  const busyLock = await withByoWebLock(async () => 42, {
+    async request(_name, _opts, cb) {
+      return cb(null);
+    },
+  });
+  assert.deepEqual(busyLock, { acquired: false, reason: 'busy' });
+
+  clearInMemoryOpenRouterKey();
+  resetSessionSpendLedgers();
 });

@@ -45,6 +45,43 @@ const VALID_ORIGINS: ReadonlySet<DeckOrigin> = new Set([
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+/**
+ * Explicit allowlist of redistributable SPDX license identifiers permitted for
+ * public sharing / DeckPack publishing (B-15).
+ * Non-redistributable strings like "UNLICENSED" or "LicenseRef-Proprietary" are rejected.
+ */
+export const ALLOWED_PUBLISHABLE_SPDX_LICENSES: ReadonlySet<string> = new Set([
+  'CC0-1.0',
+  'CC-BY-4.0',
+  'CC-BY-SA-4.0',
+  'CC-BY-3.0',
+  'CC-BY-SA-3.0',
+  'MIT',
+  'Apache-2.0',
+  'ISC',
+  'BSD-3-Clause',
+  'BSD-2-Clause',
+  'Unlicense',
+]);
+
+export function isAllowedPublishableLicense(license: unknown): license is string {
+  return typeof license === 'string' && ALLOWED_PUBLISHABLE_SPDX_LICENSES.has(license.trim());
+}
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isDisallowedOrigin(origin: DeckOrigin | undefined | null): boolean {
+  return !origin || origin === 'past-paper' || origin === 'unknown';
+}
+
+function mostRestrictiveOrigin(a: DeckOrigin, b: DeckOrigin): DeckOrigin {
+  if (a === 'past-paper' || b === 'past-paper') return 'past-paper';
+  if (a === 'unknown' || b === 'unknown') return 'unknown';
+  return b;
+}
+
 const KNOWN_DECKPACK_TOP_KEYS = new Set([
   'format',
   'formatVersion',
@@ -179,53 +216,130 @@ function sanitizeExtRecord(raw: Record<string, unknown>): Record<string, unknown
 }
 
 /**
- * Opus Round 4 Publishing Rule:
- * A deck may be published/shared publicly ONLY if:
- *   `shareable === true && license !== null && origin !== "past-paper" && origin !== "unknown"`.
+ * Return every blocking reason preventing a deck from being published/shared publicly.
+ * Strictly fail-closed (B-15):
+ *  - Missing meta, `shareable !== true`, or `origin` missing / "past-paper" / "unknown" blocks.
+ *  - `license` must be in `ALLOWED_PUBLISHABLE_SPDX_LICENSES`.
+ *  - Any provenance record with `shareable !== true` or disallowed origin blocks.
+ *  - When `questions` is supplied (non-empty), EVERY question ID must have a provenance record.
  */
-export function isDeckPublishable(
+export function getSharingBlockers(
   meta?: Partial<Pick<DeckPackMeta, 'shareable' | 'license' | 'origin'>> | null,
-  provenance?: QuestionProvenanceMap | null
-): boolean {
-  if (!meta) return false;
-  if (meta.shareable !== true) return false;
-  if (typeof meta.license !== 'string' || meta.license.trim().length === 0) return false;
-  if (meta.origin === 'past-paper' || meta.origin === 'unknown' || !meta.origin) return false;
+  provenance?: QuestionProvenanceMap | null,
+  questions?: readonly Pick<PoolQuestion, 'id'>[] | null
+): string[] {
+  const blockers: string[] = [];
+  if (!meta) {
+    blockers.push('Deck metadata is missing (fail-closed).');
+    return blockers;
+  }
+  if (meta.shareable !== true) {
+    blockers.push('Deck is marked shareable: false (or unset).');
+  }
+  if (isDisallowedOrigin(meta.origin)) {
+    blockers.push('Deck origin must be manual, generated, or community (not past-paper or unknown).');
+  }
+  if (!isAllowedPublishableLicense(meta.license)) {
+    blockers.push(
+      'Deck must declare an allowed redistributable SPDX license (e.g. CC-BY-4.0, CC0-1.0, MIT).'
+    );
+  }
   if (provenance) {
-    for (const rec of Object.values(provenance)) {
-      if (!rec.shareable || rec.origin === 'past-paper') return false;
+    let hasPrivateRecord = false;
+    for (const key of Object.keys(provenance)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
+      const rec = provenance[key];
+      if (!rec || rec.shareable !== true || isDisallowedOrigin(rec.origin)) {
+        hasPrivateRecord = true;
+        break;
+      }
+    }
+    if (hasPrivateRecord) {
+      blockers.push('Deck contains one or more private, past-paper, or unknown-origin questions.');
     }
   }
-  return true;
+  if (questions && questions.length > 0) {
+    if (!provenance) {
+      blockers.push('Question provenance map is missing for this deck.');
+    } else {
+      for (const q of questions) {
+        if (FORBIDDEN_KEYS.has(q.id) || !hasOwn(provenance, q.id)) {
+          blockers.push('One or more questions are missing verified provenance records.');
+          break;
+        }
+      }
+    }
+  }
+  return blockers;
 }
 
 /**
- * Returns true if the deck (or any question inside it via provenance) is private / non-shareable.
+ * Unified fail-closed publishing predicate (B-15 / Opus Round 4):
+ * `shareable === true && allowedSpdxLicense && origin not past-paper/unknown && clean provenance`.
+ */
+export function canPublish(
+  meta?: Partial<Pick<DeckPackMeta, 'shareable' | 'license' | 'origin'>> | null,
+  provenance?: QuestionProvenanceMap | null,
+  questions?: readonly Pick<PoolQuestion, 'id'>[] | null
+): boolean {
+  return getSharingBlockers(meta, provenance, questions).length === 0;
+}
+
+/** Alias of `canPublish` retained for existing callers. */
+export function isDeckPublishable(
+  meta?: Partial<Pick<DeckPackMeta, 'shareable' | 'license' | 'origin'>> | null,
+  provenance?: QuestionProvenanceMap | null,
+  questions?: readonly Pick<PoolQuestion, 'id'>[] | null
+): boolean {
+  return canPublish(meta, provenance, questions);
+}
+
+/**
+ * Returns true if the deck (or any question inside it) is private / unverified / non-shareable.
+ * Strictly FAIL-CLOSED (B-15): missing `meta`, unset `shareable`, missing/`unknown`/`past-paper`
+ * origin, any private/unknown provenance record, or missing question provenance returns `true`.
  */
 export function isDeckPrivate(
   meta?: Partial<Pick<DeckPackMeta, 'shareable' | 'origin'>> | null,
-  provenance?: QuestionProvenanceMap | null
+  provenance?: QuestionProvenanceMap | null,
+  questions?: readonly Pick<PoolQuestion, 'id'>[] | null
 ): boolean {
-  if (meta?.shareable === false || meta?.origin === 'past-paper') return true;
+  if (!meta) return true;
+  if (meta.shareable !== true) return true;
+  if (isDisallowedOrigin(meta.origin)) return true;
   if (provenance) {
-    for (const rec of Object.values(provenance)) {
-      if (!rec.shareable || rec.origin === 'past-paper') return true;
+    for (const key of Object.keys(provenance)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
+      const rec = provenance[key];
+      if (!rec || rec.shareable !== true || isDisallowedOrigin(rec.origin)) {
+        return true;
+      }
+    }
+  }
+  if (questions && questions.length > 0) {
+    if (!provenance) return true;
+    for (const q of questions) {
+      if (FORBIDDEN_KEYS.has(q.id) || !hasOwn(provenance, q.id)) {
+        return true;
+      }
     }
   }
   return false;
 }
 
 /**
- * Enforce B-03 private-deck restrictions across product features:
- * - Blocks share links, calibration, public bug reports, and "use as exemplar" prompts.
+ * Enforce B-03 & B-15 fail-closed deck restrictions across product features:
+ * - Blocks share links, calibration, public bug reports, and "use as exemplar" prompts whenever
+ *   a deck is private, unverified, missing metadata, or missing question provenance.
  * - Always permits clearly labelled local backup.
  */
 export function checkDeckFeatureGate(
   feature: DeckFeatureGate,
   meta?: Partial<Pick<DeckPackMeta, 'shareable' | 'license' | 'origin'>> | null,
-  provenance?: QuestionProvenanceMap | null
+  provenance?: QuestionProvenanceMap | null,
+  questions?: readonly Pick<PoolQuestion, 'id'>[] | null
 ): { readonly allowed: boolean; readonly reason?: string; readonly backupLabel?: string } {
-  const priv = isDeckPrivate(meta, provenance);
+  const priv = isDeckPrivate(meta, provenance, questions);
   if (feature === 'local_backup') {
     return {
       allowed: true,
@@ -234,18 +348,25 @@ export function checkDeckFeatureGate(
   }
   if (priv) {
     const reasons: Record<Exclude<DeckFeatureGate, 'local_backup'>, string> = {
-      share_link: 'Private decks (shareable: false) cannot generate share links or be published.',
-      calibration: 'Private decks (shareable: false) are blocked from calibration blocks.',
-      bug_report: 'Private decks (shareable: false) are blocked from public GitHub bug reports.',
-      exemplar_prompt: 'Private decks (shareable: false) cannot be used as exemplar prompts.',
+      share_link:
+        'Private or unverified decks (shareable: false / unknown origin) cannot generate share links or be published.',
+      calibration:
+        'Private or unverified decks (shareable: false / unknown origin) are blocked from calibration blocks.',
+      bug_report:
+        'Private or unverified decks (shareable: false / unknown origin) are blocked from public GitHub bug reports.',
+      exemplar_prompt:
+        'Private or unverified decks (shareable: false / unknown origin) cannot be used as exemplar prompts.',
     };
     return { allowed: false, reason: reasons[feature] };
   }
-  if (feature === 'share_link' && meta && !isDeckPublishable(meta, provenance)) {
-    return {
-      allowed: false,
-      reason: 'Deck must declare shareable: true, an explicit SPDX license, and a shareable origin before sharing.',
-    };
+  if (feature === 'share_link') {
+    const blockers = getSharingBlockers(meta, provenance, questions);
+    if (blockers.length > 0) {
+      return {
+        allowed: false,
+        reason: blockers[0],
+      };
+    }
   }
   return { allowed: true };
 }
@@ -383,20 +504,20 @@ export function extractDeckEnvelope(parsed: unknown): DeckEnvelopeExtraction {
       origin = rec.origin as DeckOrigin;
     }
 
-    // shareable: past-paper is ALWAYS forced non-shareable (defense-in-depth B-03)
+    // shareable: past-paper and unknown origins are ALWAYS forced non-shareable (B-03, B-15)
     if (rec.shareable !== undefined && typeof rec.shareable !== 'boolean') {
       return { ok: false, error: 'DeckPack "shareable" must be a boolean.' };
     }
     const rawShareable = typeof rec.shareable === 'boolean' ? rec.shareable : false;
-    const shareable = origin === 'past-paper' ? false : rawShareable;
+    const shareable = isDisallowedOrigin(origin) ? false : rawShareable;
 
-    // license: SPDX string or null (= no license granted); forced null for past-paper
+    // license: SPDX string or null (= no license granted); forced null for disallowed origins
     let license: string | null = null;
     if (rec.license !== undefined && rec.license !== null) {
       if (typeof rec.license !== 'string' || rec.license.trim().length === 0) {
         return { ok: false, error: 'DeckPack "license" must be an SPDX string or null.' };
       }
-      license = origin === 'past-paper' ? null : rec.license.trim().slice(0, 80);
+      license = isDisallowedOrigin(origin) ? null : rec.license.trim().slice(0, 80);
     }
 
     // title
@@ -537,13 +658,29 @@ export function buildDeckPackV1(params: {
   readonly chapterNotes?: Record<string, string[]>;
   readonly provenance?: QuestionProvenanceMap;
 }): DeckPackV1 {
-  const origin: DeckOrigin = params.meta?.origin ?? 'unknown';
-  const priv = isDeckPrivate(
-    { shareable: params.meta?.shareable ?? false, origin },
-    params.provenance
+  let effectiveOrigin: DeckOrigin = params.meta?.origin ?? 'unknown';
+  if (params.provenance) {
+    for (const key of Object.keys(params.provenance)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
+      const rec = params.provenance[key];
+      if (rec) {
+        effectiveOrigin = mostRestrictiveOrigin(effectiveOrigin, rec.origin);
+      }
+    }
+  }
+
+  // Strictly downgrade shareable: false & license: null whenever not proven publishable (B-15).
+  const publishable = canPublish(
+    {
+      shareable: params.meta?.shareable ?? false,
+      license: params.meta?.license ?? null,
+      origin: effectiveOrigin,
+    },
+    params.provenance,
+    params.provenance ? params.questions : undefined
   );
-  const shareable = priv ? false : params.meta?.shareable === true;
-  const license = priv ? null : params.meta?.license ?? null;
+  const shareable = publishable;
+  const license = publishable && params.meta?.license ? params.meta.license.trim() : null;
   const ext = params.meta?.ext ? sanitizeExtRecord(params.meta.ext) : {};
 
   // Re-emit strictly canonical PoolQuestion keys (never `verified` or provenance fields)
@@ -581,7 +718,7 @@ export function buildDeckPackV1(params: {
     shareable,
     license,
     attribution: params.meta?.attribution ? [...params.meta.attribution] : [],
-    origin,
+    origin: effectiveOrigin,
     requires: params.meta?.requires ? [...params.meta.requires] : [],
     ext,
     ...(params.category ? { category: params.category } : {}),
@@ -597,9 +734,10 @@ export function buildQuestionProvenanceMap(
   questions: readonly PoolQuestion[],
   meta: Pick<DeckPackMeta, 'deckId' | 'shareable' | 'origin'>
 ): QuestionProvenanceMap {
-  const effectiveShareable = meta.origin === 'past-paper' ? false : meta.shareable === true;
-  const out: QuestionProvenanceMap = {};
+  const effectiveShareable = isDisallowedOrigin(meta.origin) ? false : meta.shareable === true;
+  const out: QuestionProvenanceMap = Object.create(null) as QuestionProvenanceMap;
   for (const q of questions) {
+    if (FORBIDDEN_KEYS.has(q.id)) continue;
     out[q.id] = {
       deckId: meta.deckId,
       shareable: effectiveShareable,
@@ -616,6 +754,7 @@ export interface ProvenanceMergeResult {
   readonly updated: number;
   readonly scopedCount: number;
   readonly mergedShareable: boolean;
+  readonly mergedOrigin: DeckOrigin;
 }
 
 function deckShortPrefix(deckId: string): string {
@@ -629,8 +768,9 @@ function deckShortPrefix(deckId: string): string {
  * - If an incoming question from a DIFFERENT `deckId` collides on `id` or `conceptId`,
  *   deterministically scopes the incoming `id` / `conceptId` with the incoming deck's prefix
  *   (keeping twins within the same incoming batch aligned on the same scoped `conceptId`).
- * - Merging ANY private question (`shareable: false` or `origin: "past-paper"`) forces
- *   `mergedShareable = false`.
+ * - Same-deck overwrites keep the MOST RESTRICTIVE provenance so a private/unknown question can
+ *   never be silently promoted to shareable.
+ * - Merging ANY private or unknown-origin question forces `mergedShareable = false`.
  */
 export function mergeQuestionPoolsWithProvenance(params: {
   readonly existing: readonly PoolQuestion[];
@@ -641,23 +781,26 @@ export function mergeQuestionPoolsWithProvenance(params: {
   readonly incomingMeta: Pick<DeckPackMeta, 'deckId' | 'shareable' | 'origin'>;
 }): ProvenanceMergeResult {
   const defaultExistingDeckId = params.existingMeta?.deckId ?? 'existing-deck';
-  const defaultExistingShareable =
-    params.existingMeta?.origin === 'past-paper'
-      ? false
-      : params.existingMeta?.shareable ?? false;
   const defaultExistingOrigin: DeckOrigin = params.existingMeta?.origin ?? 'unknown';
+  const defaultExistingShareable = isDisallowedOrigin(defaultExistingOrigin)
+    ? false
+    : params.existingMeta?.shareable === true;
 
   const byId = new Map<string, PoolQuestion>();
-  const prov: QuestionProvenanceMap = {};
+  const prov: QuestionProvenanceMap = Object.create(null) as QuestionProvenanceMap;
   const conceptOwners = new Map<string, Set<string>>();
 
   for (const q of params.existing) {
+    if (FORBIDDEN_KEYS.has(q.id) || FORBIDDEN_KEYS.has(q.conceptId)) continue;
     byId.set(q.id, q);
-    const p: QuestionProvenanceRecord = params.existingProvenance?.[q.id] ?? {
-      deckId: defaultExistingDeckId,
-      shareable: defaultExistingShareable,
-      origin: defaultExistingOrigin,
-    };
+    const p: QuestionProvenanceRecord =
+      params.existingProvenance && hasOwn(params.existingProvenance, q.id)
+        ? params.existingProvenance[q.id]
+        : {
+            deckId: defaultExistingDeckId,
+            shareable: defaultExistingShareable,
+            origin: defaultExistingOrigin,
+          };
     prov[q.id] = p;
     const owners = conceptOwners.get(q.conceptId) ?? new Set<string>();
     owners.add(p.deckId);
@@ -672,17 +815,21 @@ export function mergeQuestionPoolsWithProvenance(params: {
   const conceptRemap = new Map<string, string>();
 
   for (const q of params.incoming) {
-    const incomingP: QuestionProvenanceRecord = params.incomingProvenance?.[q.id] ?? {
-      deckId: params.incomingMeta.deckId,
-      shareable:
-        params.incomingMeta.origin === 'past-paper'
-          ? false
-          : params.incomingMeta.shareable === true,
-      origin: params.incomingMeta.origin,
-    };
+    if (FORBIDDEN_KEYS.has(q.id) || FORBIDDEN_KEYS.has(q.conceptId)) continue;
+    const incomingP: QuestionProvenanceRecord =
+      params.incomingProvenance && hasOwn(params.incomingProvenance, q.id)
+        ? params.incomingProvenance[q.id]
+        : {
+            deckId: params.incomingMeta.deckId,
+            shareable: isDisallowedOrigin(params.incomingMeta.origin)
+              ? false
+              : params.incomingMeta.shareable === true,
+            origin: params.incomingMeta.origin,
+          };
 
-    const existingProvForId = prov[q.id];
-    const isSameDeckUpdate = existingProvForId && existingProvForId.deckId === incomingP.deckId;
+    const existingProvForId = hasOwn(prov, q.id) ? prov[q.id] : undefined;
+    const isSameDeckUpdate =
+      existingProvForId !== undefined && existingProvForId.deckId === incomingP.deckId;
 
     let finalId = q.id;
     let finalConceptId = q.conceptId;
@@ -734,24 +881,52 @@ export function mergeQuestionPoolsWithProvenance(params: {
     }
     if (wasScoped) scopedCount += 1;
 
+    const effectiveProv: QuestionProvenanceRecord = isSameDeckUpdate && existingProvForId
+      ? (() => {
+          const origin = mostRestrictiveOrigin(existingProvForId.origin, incomingP.origin);
+          return {
+            deckId: incomingP.deckId,
+            origin,
+            shareable:
+              !isDisallowedOrigin(origin) &&
+              existingProvForId.shareable === true &&
+              incomingP.shareable === true,
+          };
+        })()
+      : {
+          deckId: incomingP.deckId,
+          origin: incomingP.origin,
+          shareable: !isDisallowedOrigin(incomingP.origin) && incomingP.shareable === true,
+        };
+
     byId.set(finalId, finalQ);
-    prov[finalId] = incomingP;
+    prov[finalId] = effectiveProv;
     const owners = conceptOwners.get(finalConceptId) ?? new Set<string>();
-    owners.add(incomingP.deckId);
+    owners.add(effectiveProv.deckId);
     conceptOwners.set(finalConceptId, owners);
   }
 
-  // Merging ANY private question makes the merged deck `shareable: false`
+  const merged = [...byId.values()];
+  let mergedOrigin: DeckOrigin = mostRestrictiveOrigin(
+    defaultExistingOrigin,
+    params.incomingMeta.origin
+  );
+  for (const key of Object.keys(prov)) {
+    mergedOrigin = mostRestrictiveOrigin(mergedOrigin, prov[key].origin);
+  }
+
+  // Merging ANY private or unknown-origin question makes the merged deck `shareable: false`
   const mergedShareable =
-    !isDeckPrivate(params.existingMeta, prov) &&
-    !isDeckPrivate(params.incomingMeta, prov);
+    !isDeckPrivate(params.existingMeta, prov, merged) &&
+    !isDeckPrivate(params.incomingMeta, prov, merged);
 
   return {
-    merged: [...byId.values()],
+    merged,
     provenance: prov,
     added,
     updated,
     scopedCount,
     mergedShareable,
+    mergedOrigin,
   };
 }

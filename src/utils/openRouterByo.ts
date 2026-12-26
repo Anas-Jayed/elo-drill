@@ -41,11 +41,16 @@ export const BYO_MAX_CONCURRENCY = 2;
 export const BYO_MAX_TOTAL_CALLS = 6;
 export const BYO_MAX_RETRIES_429_503 = 1;
 export const BYO_CALL_TIMEOUT_MS = 90_000;
+export const BYO_AUTH_TIMEOUT_MS = 15_000;
+export const PKCE_MAX_AGE_MS = 10 * 60 * 1000;
+export const PKCE_MAX_FUTURE_SKEW_MS = 60_000;
 export const BYO_MIN_TOKENS_FLOOR = 1_200;
 export const BYO_MAX_TOKENS_CAP = 6_000;
 export const BYO_MAX_INPUT_CHARS = 80_000;
 export const BYO_MAX_RESPONSE_CHARS = 250_000;
 export const BYO_MIN_PREFILL_CAP_USD = 0.25;
+
+const NANO_USD_PER_USD = 1_000_000_000;
 
 export interface PricedModel {
   readonly id: string;
@@ -95,12 +100,19 @@ export const CURATED_OPENROUTER_MODELS: readonly PricedModel[] = [
 
 export interface OpenRouterKeyInfo {
   readonly label?: string;
-  /** Provider spending cap in USD, or `null` when uncapped (MUST trigger loud warning). */
+  /** Provider spending cap in USD, or `null` when uncapped/unknown. */
   readonly limit: number | null;
   readonly limitRemaining: number | null;
   readonly usage: number;
   readonly expiresAt: string | null;
   readonly isUncapped: boolean;
+  /**
+   * Explicit limit verification status (B-14):
+   * - `'capped'`: `/api/v1/key` returned a finite USD spending limit.
+   * - `'uncapped'`: `/api/v1/key` succeeded and returned `limit: null` (loud warning).
+   * - `'unknown'`: `/api/v1/key` failed or timed out — generation MUST be blocked!
+   */
+  readonly limitStatus: 'capped' | 'uncapped' | 'unknown';
 }
 
 export interface StorageLike {
@@ -123,6 +135,8 @@ export interface WebLocksLike {
 
 let inMemoryApiKey: string | null = null;
 let inMemoryKeyInfo: OpenRouterKeyInfo | null = null;
+let connectionEpoch = 0;
+const sessionSpendLedgers = new Map<string, BudgetReservationLedger>();
 
 export function getInMemoryOpenRouterKey(): string | null {
   return inMemoryApiKey;
@@ -138,8 +152,43 @@ export function setInMemoryOpenRouterKey(key: string, info: OpenRouterKeyInfo): 
 }
 
 export function clearInMemoryOpenRouterKey(): void {
+  connectionEpoch += 1;
+  if (inMemoryApiKey) {
+    sessionSpendLedgers.delete(inMemoryApiKey.trim());
+  }
   inMemoryApiKey = null;
   inMemoryKeyInfo = null;
+}
+
+export function resetSessionSpendLedgers(): void {
+  sessionSpendLedgers.clear();
+}
+
+function getOrCreateSessionLedger(apiKey: string, capUsd: number): BudgetReservationLedger {
+  const key = apiKey.trim();
+  const existing = sessionSpendLedgers.get(key);
+  if (existing) {
+    existing.setCapUsd(capUsd);
+    return existing;
+  }
+  const created = new BudgetReservationLedger(capUsd);
+  sessionSpendLedgers.set(key, created);
+  return created;
+}
+
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -263,14 +312,20 @@ export function stripPkceParamsFromUrl(href: string): string {
 
 export async function fetchOpenRouterKeyInfo(
   apiKey: string,
-  fetchImpl: typeof fetch = globalThis.fetch
+  fetchImpl: typeof fetch = globalThis.fetch,
+  timeoutMs: number = BYO_AUTH_TIMEOUT_MS
 ): Promise<OpenRouterKeyInfo> {
-  const res = await fetchImpl(OPENROUTER_KEY_INFO_URL, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    OPENROUTER_KEY_INFO_URL,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
     },
-  });
+    timeoutMs
+  );
   if (!res.ok) {
     throw new Error(`Could not inspect OpenRouter key limits (HTTP ${res.status}).`);
   }
@@ -302,6 +357,7 @@ export async function fetchOpenRouterKeyInfo(
     usage,
     expiresAt,
     isUncapped: limit === null,
+    limitStatus: limit === null ? 'uncapped' : 'capped',
   };
 }
 
@@ -313,10 +369,12 @@ export type PkceCallbackResult =
 /**
  * Complete the OpenRouter PKCE callback on page return:
  *  - Immediately strips `code` and `or_state` from the browser URL.
- *  - Reads & immediately deletes `{ verifier, state }` from `sessionStorage` in `finally`.
- *  - Validates CSRF `state`.
- *  - Exchanges `code` + `code_verifier` for a key, inspects `GET /api/v1/key`,
- *    and stores the key ONLY in RAM.
+ *  - Reads & immediately deletes `{ verifier, state, createdAtMs }` from `sessionStorage`
+ *    (aborts exchange if `removeItem` fails so the verifier can never be reused).
+ *  - Validates CSRF `state` and `createdAtMs` expiry (<= 10 min, not > 1 min in the future).
+ *  - Exchanges `code` + `code_verifier` with bounded timeout, inspects `GET /api/v1/key`,
+ *    checks `connectionEpoch` so a concurrent disconnect never gets overwritten, and stores
+ *    the key ONLY in RAM.
  */
 export async function completeOpenRouterPkceCallback(params: {
   readonly search: string;
@@ -324,9 +382,15 @@ export async function completeOpenRouterPkceCallback(params: {
   readonly storage: StorageLike;
   readonly replaceUrl?: (cleanUrl: string) => void;
   readonly fetchImpl?: typeof fetch;
+  readonly nowMs?: number;
+  readonly authTimeoutMs?: number;
 }): Promise<PkceCallbackResult> {
   const cb = extractPkceCallbackParams(params.search);
   if (!cb) return { status: 'none' };
+
+  const startEpoch = connectionEpoch;
+  const nowMs = params.nowMs ?? Date.now();
+  const authTimeoutMs = params.authTimeoutMs ?? BYO_AUTH_TIMEOUT_MS;
 
   // Strip `code` and `or_state` from the URL immediately before any async work.
   if (params.replaceUrl) {
@@ -334,15 +398,33 @@ export async function completeOpenRouterPkceCallback(params: {
   }
 
   let storedRaw: string | null = null;
+  let readFailed = false;
+  let removeFailed = false;
   try {
     storedRaw = params.storage.getItem(PKCE_SESSION_KEY);
+  } catch {
+    readFailed = true;
   } finally {
-    // Always delete verifier & state immediately — never leave PKCE material behind.
+    // Always delete verifier & state immediately — abort if deletion fails so verifier cannot linger.
     try {
       params.storage.removeItem(PKCE_SESSION_KEY);
     } catch {
-      // Ignore storage removal errors
+      removeFailed = true;
     }
+  }
+
+  if (readFailed) {
+    return {
+      status: 'error',
+      message: 'Could not read PKCE session state from sessionStorage — please reconnect.',
+    };
+  }
+
+  if (removeFailed) {
+    return {
+      status: 'error',
+      message: 'Could not clear transient PKCE verifier from sessionStorage — connection aborted for safety.',
+    };
   }
 
   if (!storedRaw) {
@@ -352,9 +434,13 @@ export async function completeOpenRouterPkceCallback(params: {
     };
   }
 
-  let stored: { verifier?: unknown; state?: unknown };
+  let stored: { verifier?: unknown; state?: unknown; createdAtMs?: unknown };
   try {
-    stored = JSON.parse(storedRaw) as { verifier?: unknown; state?: unknown };
+    stored = JSON.parse(storedRaw) as {
+      verifier?: unknown;
+      state?: unknown;
+      createdAtMs?: unknown;
+    };
   } catch {
     return { status: 'error', message: 'Corrupt PKCE session state — please reconnect.' };
   }
@@ -370,17 +456,35 @@ export async function completeOpenRouterPkceCallback(params: {
     };
   }
 
+  // Enforce PKCE state expiry (B-14): reject missing, non-finite, expired (>10m), or far-future (>1m).
+  if (
+    typeof stored.createdAtMs !== 'number' ||
+    !Number.isFinite(stored.createdAtMs) ||
+    nowMs - stored.createdAtMs > PKCE_MAX_AGE_MS ||
+    stored.createdAtMs - nowMs > PKCE_MAX_FUTURE_SKEW_MS
+  ) {
+    return {
+      status: 'error',
+      message: 'PKCE login session expired (older than 10 minutes) — please click Connect OpenRouter again.',
+    };
+  }
+
   const fetchImpl = params.fetchImpl ?? globalThis.fetch;
   try {
-    const exchangeRes = await fetchImpl(OPENROUTER_EXCHANGE_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code: cb.code,
-        code_verifier: stored.verifier,
-        code_challenge_method: 'S256',
-      }),
-    });
+    const exchangeRes = await fetchWithTimeout(
+      fetchImpl,
+      OPENROUTER_EXCHANGE_URL,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: cb.code,
+          code_verifier: stored.verifier,
+          code_challenge_method: 'S256',
+        }),
+      },
+      authTimeoutMs
+    );
 
     if (!exchangeRes.ok) {
       return {
@@ -400,15 +504,24 @@ export async function completeOpenRouterPkceCallback(params: {
     const apiKey = payload.key.trim();
     let keyInfo: OpenRouterKeyInfo;
     try {
-      keyInfo = await fetchOpenRouterKeyInfo(apiKey, fetchImpl);
+      keyInfo = await fetchOpenRouterKeyInfo(apiKey, fetchImpl, authTimeoutMs);
     } catch {
-      // If limit inspection fails, fail-loud by treating the key as uncapped so the user is warned!
+      // Fail-closed on key-limit inspection failure: mark limitStatus: 'unknown' so generation is blocked!
       keyInfo = {
         limit: null,
         limitRemaining: null,
         usage: 0,
         expiresAt: null,
         isUncapped: true,
+        limitStatus: 'unknown',
+      };
+    }
+
+    // Abort without storing if the user clicked Disconnect while this callback was in flight!
+    if (connectionEpoch !== startEpoch) {
+      return {
+        status: 'error',
+        message: 'OpenRouter connection was cancelled while completing login.',
       };
     }
 
@@ -469,18 +582,22 @@ export async function fetchVerifiedPricedModels(
     if (typeof m?.id !== 'string' || !m.id.trim()) continue;
     const rawPrompt = m.pricing?.prompt;
     const rawComp = m.pricing?.completion;
-    if (rawPrompt === undefined || rawPrompt === null || rawComp === undefined || rawComp === null) {
-      continue;
-    }
-    const promptUsdPerToken = Number(rawPrompt);
-    const completionUsdPerToken = Number(rawComp);
-    // Negative sentinel prices (e.g. "-1" for dynamic/unknown) MUST be rejected!
-    if (
-      !Number.isFinite(promptUsdPerToken) ||
-      !Number.isFinite(completionUsdPerToken) ||
-      promptUsdPerToken < 0 ||
-      completionUsdPerToken < 0
-    ) {
+    const parseStrictPrice = (raw: unknown): number | null => {
+      if (typeof raw === 'number') {
+        return Number.isFinite(raw) && raw >= 0 ? raw : null;
+      }
+      if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        // Reject empty/whitespace strings so Number("") !== 0!
+        if (!trimmed) return null;
+        const n = Number(trimmed);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      }
+      return null;
+    };
+    const promptUsdPerToken = parseStrictPrice(rawPrompt);
+    const completionUsdPerToken = parseStrictPrice(rawComp);
+    if (promptUsdPerToken === null || completionUsdPerToken === null) {
       continue;
     }
     verified.push({
@@ -494,10 +611,19 @@ export async function fetchVerifiedPricedModels(
   return verified;
 }
 
-/** Conservative worst-case input token estimate (accounts for code/accented tokens + framing). */
+/** Conservative worst-case input token estimate from a character count. */
 export function estimateConservativeInputTokens(charCount: number): number {
   const clean = Math.max(0, Math.floor(charCount));
-  return Math.ceil(clean / 3.2) + 250;
+  return Math.ceil(clean / 2.5) + 300;
+}
+
+/**
+ * Conservative worst-case input token estimate from full UTF-8 text (B-14):
+ * accounts for multi-byte UTF-8 scripts (CJK, accented French, math symbols) and code punctuation.
+ */
+export function estimateConservativeInputTokensFromText(text: string): number {
+  const utf8Bytes = new TextEncoder().encode(text).length;
+  return Math.ceil(Math.max(utf8Bytes / 2.0, text.length / 2.5)) + 300;
 }
 
 /** Compute explicit bounded `max_tokens` for a batch call (always sent, including reasoning). */
@@ -512,76 +638,108 @@ export function computeBoundedMaxTokens(questionsInBatch: number): number {
  *   `conservativeInputTokens * promptPrice + max_tokens * completionPrice`.
  */
 export function computeWorstCaseCallUsd(params: {
-  readonly promptChars: number;
+  readonly promptChars?: number;
+  readonly promptText?: string;
   readonly maxTokens: number;
   readonly model: PricedModel;
 }): number {
   if (!validateModelPricing(params.model)) {
     throw new Error('UNKNOWN_MODEL_PRICE: Model lacks verified finite prompt/completion pricing.');
   }
-  const inputTokens = estimateConservativeInputTokens(params.promptChars);
+  const inputTokens =
+    typeof params.promptText === 'string'
+      ? estimateConservativeInputTokensFromText(params.promptText)
+      : estimateConservativeInputTokens(params.promptChars ?? 0);
   return (
     inputTokens * params.model.promptUsdPerToken +
     params.maxTokens * params.model.completionUsdPerToken
   );
 }
 
-/** Pre-call worst-case budget ledger ensuring cumulative spend can never exceed the cap. */
+/**
+ * Pre-call worst-case budget ledger using exact integer nano-USD arithmetic (B-14):
+ *  - Zero floating-point drift on cap comparisons.
+ *  - Rejects duplicate active `callId`s so an in-flight reservation can never be overwritten.
+ *  - Persists cumulative spend across runs via `setCapUsd` without resetting committed spend.
+ */
 export class BudgetReservationLedger {
-  private committedUsd = 0;
-  private readonly pending = new Map<string, number>();
+  private capNano: number;
+  private committedNano = 0;
+  private readonly pendingNano = new Map<string, number>();
 
-  constructor(readonly capUsd: number) {
+  constructor(capUsd: number) {
     if (!Number.isFinite(capUsd) || capUsd <= 0) {
       throw new Error('Budget cap must be a positive finite USD amount.');
     }
+    this.capNano = Math.max(1, Math.floor(capUsd * NANO_USD_PER_USD));
   }
 
-  get reservedUsd(): number {
+  get capUsd(): number {
+    return this.capNano / NANO_USD_PER_USD;
+  }
+
+  setCapUsd(capUsd: number): void {
+    if (!Number.isFinite(capUsd) || capUsd <= 0) {
+      throw new Error('Budget cap must be a positive finite USD amount.');
+    }
+    this.capNano = Math.max(1, Math.floor(capUsd * NANO_USD_PER_USD));
+  }
+
+  private get reservedNano(): number {
     let sum = 0;
-    for (const v of this.pending.values()) sum += v;
+    for (const v of this.pendingNano.values()) sum += v;
     return sum;
   }
 
+  get reservedUsd(): number {
+    return this.reservedNano / NANO_USD_PER_USD;
+  }
+
   get spentUsd(): number {
-    return this.committedUsd;
+    return this.committedNano / NANO_USD_PER_USD;
   }
 
   get remainingUsd(): number {
-    return Math.max(0, this.capUsd - this.committedUsd - this.reservedUsd);
+    return Math.max(0, this.capNano - this.committedNano - this.reservedNano) / NANO_USD_PER_USD;
   }
 
   reserve(
     callId: string,
     worstCaseUsd: number
   ): { allowed: true } | { allowed: false; remainingUsd: number; requiredUsd: number } {
-    if (!Number.isFinite(worstCaseUsd) || worstCaseUsd < 0) {
+    if (
+      !callId ||
+      this.pendingNano.has(callId) ||
+      !Number.isFinite(worstCaseUsd) ||
+      worstCaseUsd < 0
+    ) {
       return { allowed: false, remainingUsd: this.remainingUsd, requiredUsd: worstCaseUsd };
     }
-    if (this.committedUsd + this.reservedUsd + worstCaseUsd > this.capUsd + 1e-9) {
+    const reqNano = Math.ceil(worstCaseUsd * NANO_USD_PER_USD);
+    if (this.committedNano + this.reservedNano + reqNano > this.capNano) {
       return {
         allowed: false,
         remainingUsd: this.remainingUsd,
         requiredUsd: worstCaseUsd,
       };
     }
-    this.pending.set(callId, worstCaseUsd);
+    this.pendingNano.set(callId, reqNano);
     return { allowed: true };
   }
 
   /**
    * Settle a completed call. If actual usage USD is reported (finite >= 0), commit
    * actual spend; otherwise keep the conservative worst-case reservation (e.g. on
-   * timeout/cancel where provider billing may still occur).
+   * timeout/cancel/missing usage.cost where provider billing may still occur).
    */
   settle(callId: string, actualUsd?: number): void {
-    const reserved = this.pending.get(callId) ?? 0;
-    this.pending.delete(callId);
-    const settled =
+    const reserved = this.pendingNano.get(callId) ?? 0;
+    this.pendingNano.delete(callId);
+    const settledNano =
       typeof actualUsd === 'number' && Number.isFinite(actualUsd) && actualUsd >= 0
-        ? actualUsd
+        ? Math.round(actualUsd * NANO_USD_PER_USD)
         : reserved;
-    this.committedUsd += settled;
+    this.committedNano += settledNano;
   }
 }
 
@@ -639,11 +797,19 @@ export function splitSourceIntoBatches(
   return batches;
 }
 
-/** Acquire a non-blocking Web Lock (`ifAvailable: true`) to prevent duplicate-tab billing. */
+/**
+ * Acquire a non-blocking Web Lock (`ifAvailable: true`) to prevent duplicate-tab billing.
+ * Fails closed in browser contexts when `navigator.locks` is unavailable (B-14).
+ */
 export async function withByoWebLock<T>(
   fn: () => Promise<T>,
   locksImpl?: WebLocksLike | null
-): Promise<{ acquired: true; value: T } | { acquired: false }> {
+): Promise<{ acquired: true; value: T } | { acquired: false; reason: 'busy' | 'unavailable' }> {
+  if (locksImpl === null) {
+    const value = await fn();
+    return { acquired: true, value };
+  }
+
   const locks =
     locksImpl !== undefined
       ? locksImpl
@@ -652,13 +818,17 @@ export async function withByoWebLock<T>(
         : null;
 
   if (!locks || typeof locks.request !== 'function') {
+    // In a browser environment, fail closed rather than allowing duplicate-tab billing!
+    if (typeof window !== 'undefined') {
+      return { acquired: false, reason: 'unavailable' };
+    }
     const value = await fn();
     return { acquired: true, value };
   }
 
   return locks.request(BYO_WEB_LOCK_NAME, { ifAvailable: true }, async (lock) => {
     if (!lock) {
-      return { acquired: false as const };
+      return { acquired: false as const, reason: 'busy' as const };
     }
     const value = await fn();
     return { acquired: true as const, value };
@@ -677,9 +847,11 @@ export interface ByoGenerationResult {
   readonly ok: boolean;
   readonly errorCode?:
     | 'NO_KEY'
+    | 'KEY_LIMIT_UNKNOWN'
     | 'UNKNOWN_MODEL_PRICE'
     | 'EMPTY_INPUT'
     | 'LOCKED_IN_ANOTHER_TAB'
+    | 'WEB_LOCKS_UNAVAILABLE'
     | 'BUDGET_CAP_EXCEEDED'
     | 'CALL_FAILED'
     | 'NO_VALID_QUESTIONS';
@@ -721,11 +893,13 @@ function mergeChapterNotesLocal(
  */
 export async function runByoGeneration(params: {
   readonly apiKey: string | null;
+  readonly keyInfo?: OpenRouterKeyInfo | null;
   readonly model: PricedModel;
   readonly authoringPrompt: string;
   readonly sourceText: string;
   readonly totalQuestions: number;
   readonly budgetCapUsd: number;
+  readonly ledger?: BudgetReservationLedger;
   readonly maxCalls?: number;
   readonly concurrency?: number;
   readonly timeoutMs?: number;
@@ -741,6 +915,27 @@ export async function runByoGeneration(params: {
       ok: false,
       errorCode: 'NO_KEY',
       message: 'Connect OpenRouter via PKCE first (key is kept in memory only).',
+      questions: [],
+      warnings: [],
+      callsAttempted: 0,
+      spentUsd: 0,
+      remainingUsd: params.budgetCapUsd,
+    };
+  }
+
+  const trimmedKey = params.apiKey.trim();
+  const effectiveKeyInfo =
+    params.keyInfo !== undefined
+      ? params.keyInfo
+      : inMemoryApiKey && inMemoryApiKey.trim() === trimmedKey
+        ? inMemoryKeyInfo
+        : null;
+  if (effectiveKeyInfo?.limitStatus === 'unknown') {
+    return {
+      ok: false,
+      errorCode: 'KEY_LIMIT_UNKNOWN',
+      message:
+        'Could not verify your OpenRouter key spending limit (/api/v1/key failed) — generation is blocked for safety. Disconnect and reconnect to retry.',
       questions: [],
       warnings: [],
       callsAttempted: 0,
@@ -793,7 +988,7 @@ export async function runByoGeneration(params: {
       0,
       maxCalls
     );
-    const ledger = new BudgetReservationLedger(params.budgetCapUsd);
+    const ledger = params.ledger ?? getOrCreateSessionLedger(trimmedKey, params.budgetCapUsd);
 
     const warnings: string[] = [];
     if (sanitized.truncated) {
@@ -807,6 +1002,7 @@ export async function runByoGeneration(params: {
     const mergedNotes: Record<string, string[]> = {};
     let completedBatches = 0;
     let callsAttempted = 0;
+    let reservationSeq = 0;
     let budgetBlocked = false;
     let lastErrorMessage: string | null = null;
 
@@ -821,27 +1017,36 @@ export async function runByoGeneration(params: {
       const userMessage = `${params.authoringPrompt}\n\n<course_notes>\n${batch.excerpt}\n</course_notes>`;
 
       const worstCaseUsd = computeWorstCaseCallUsd({
-        promptChars: systemMessage.length + userMessage.length,
+        promptText: `${systemMessage}\n${userMessage}`,
         maxTokens,
         model: params.model,
       });
 
-      const callId = `batch-${batch.batchIndex}`;
-      const reservation = ledger.reserve(callId, worstCaseUsd);
-      if (!reservation.allowed) {
-        budgetBlocked = true;
-        warnings.push(
-          `Stopped before batch #${batch.batchIndex + 1}: worst-case cost ($${worstCaseUsd.toFixed(4)}) exceeds remaining budget ($${reservation.remainingUsd.toFixed(4)}).`
-        );
-        return;
-      }
-
       let attempt = 0;
-      let settled = false;
       try {
         while (attempt <= BYO_MAX_RETRIES_429_503) {
           if (params.signal?.aborted) {
             lastErrorMessage = 'Generation cancelled by user (in-flight requests may still be billed).';
+            return;
+          }
+
+          // Reserve fresh worst-case budget per attempt BEFORE invoking fetch (B-14).
+          const callId = `batch-${batch.batchIndex}-att-${attempt}-${++reservationSeq}`;
+          const reservation = ledger.reserve(callId, worstCaseUsd);
+          if (!reservation.allowed) {
+            budgetBlocked = true;
+            warnings.push(
+              `Stopped before batch #${batch.batchIndex + 1} (attempt ${attempt + 1}): worst-case cost ($${worstCaseUsd.toFixed(4)}) exceeds remaining budget ($${reservation.remainingUsd.toFixed(4)}).`
+            );
+            return;
+          }
+
+          let attemptSettled = false;
+          if (params.signal?.aborted) {
+            // Cancelled before fetch was invoked -> settle at $0!
+            ledger.settle(callId, 0);
+            attemptSettled = true;
+            lastErrorMessage = 'Generation cancelled by user.';
             return;
           }
 
@@ -863,7 +1068,7 @@ export async function runByoGeneration(params: {
               signal: controller.signal,
               headers: {
                 'Content-Type': 'application/json',
-                Authorization: `Bearer ${params.apiKey!.trim()}`,
+                Authorization: `Bearer ${trimmedKey}`,
                 'HTTP-Referer':
                   typeof window !== 'undefined' && window.location?.origin
                     ? window.location.origin
@@ -885,6 +1090,9 @@ export async function runByoGeneration(params: {
               (res.status === 429 || res.status === 503) &&
               attempt < BYO_MAX_RETRIES_429_503
             ) {
+              // 429 rejected before execution ($0); 503 may have executed upstream -> conservative worst-case!
+              ledger.settle(callId, res.status === 429 ? 0 : undefined);
+              attemptSettled = true;
               attempt += 1;
               await sleepMs(retryDelayMs);
               continue;
@@ -893,10 +1101,14 @@ export async function runByoGeneration(params: {
             if (!res.ok) {
               lastErrorMessage = `OpenRouter returned HTTP ${res.status} on batch #${batch.batchIndex + 1}.`;
               warnings.push(lastErrorMessage);
-              // 4xx rejected before generation likely costs 0, except 402/5xx; keep conservative worst-case unless 400/401/402/403/429
-              const zeroBilled = res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429;
+              const zeroBilled =
+                res.status === 400 ||
+                res.status === 401 ||
+                res.status === 402 ||
+                res.status === 403 ||
+                res.status === 429;
               ledger.settle(callId, zeroBilled ? 0 : undefined);
-              settled = true;
+              attemptSettled = true;
               return;
             }
 
@@ -905,7 +1117,7 @@ export async function runByoGeneration(params: {
               lastErrorMessage = `Batch #${batch.batchIndex + 1} response exceeded safety size limit.`;
               warnings.push(lastErrorMessage);
               ledger.settle(callId);
-              settled = true;
+              attemptSettled = true;
               return;
             }
 
@@ -918,20 +1130,16 @@ export async function runByoGeneration(params: {
               };
             };
 
-            // Settle actual spend from usage if provided
-            let actualUsd: number | undefined;
-            if (typeof data.usage?.cost === 'number' && Number.isFinite(data.usage.cost) && data.usage.cost >= 0) {
-              actualUsd = data.usage.cost;
-            } else if (
-              typeof data.usage?.prompt_tokens === 'number' &&
-              typeof data.usage?.completion_tokens === 'number'
-            ) {
-              actualUsd =
-                data.usage.prompt_tokens * params.model.promptUsdPerToken +
-                data.usage.completion_tokens * params.model.completionUsdPerToken;
-            }
+            // Only settle below worst-case when OpenRouter reports an explicit finite `usage.cost` (B-14);
+            // omitting `usage.cost` keeps conservative worst-case (reasoning tokens / provider markup may exceed list price).
+            const actualUsd =
+              typeof data.usage?.cost === 'number' &&
+              Number.isFinite(data.usage.cost) &&
+              data.usage.cost >= 0
+                ? data.usage.cost
+                : undefined;
             ledger.settle(callId, actualUsd);
-            settled = true;
+            attemptSettled = true;
 
             const content = data.choices?.[0]?.message?.content;
             if (typeof content !== 'string' || content.trim().length === 0) {
@@ -984,17 +1192,17 @@ export async function runByoGeneration(params: {
             warnings.push(lastErrorMessage);
             // Keep conservative worst-case reservation on timeout/network failure
             ledger.settle(callId);
-            settled = true;
+            attemptSettled = true;
             return;
           } finally {
             clearTimeout(timer);
             params.signal?.removeEventListener('abort', onExternalAbort);
+            if (!attemptSettled) {
+              ledger.settle(callId);
+            }
           }
         }
       } finally {
-        if (!settled) {
-          ledger.settle(callId);
-        }
         completedBatches += 1;
         params.onProgress?.({
           completedBatches,
@@ -1020,7 +1228,8 @@ export async function runByoGeneration(params: {
         })()
       );
     }
-    await Promise.all(workers);
+    // Wait for ALL sibling workers to settle before releasing the Web Lock (B-14)!
+    await Promise.allSettled(workers);
 
     if (collectedQuestions.length === 0) {
       return {
@@ -1058,6 +1267,19 @@ export async function runByoGeneration(params: {
   }, params.locksImpl);
 
   if (!lockResult.acquired) {
+    if (lockResult.reason === 'unavailable') {
+      return {
+        ok: false,
+        errorCode: 'WEB_LOCKS_UNAVAILABLE',
+        message:
+          'Web Locks API is unavailable in this browser context — BYO generation is blocked to prevent duplicate-tab billing.',
+        questions: [],
+        warnings: [],
+        callsAttempted: 0,
+        spentUsd: 0,
+        remainingUsd: params.budgetCapUsd,
+      };
+    }
     return {
       ok: false,
       errorCode: 'LOCKED_IN_ANOTHER_TAB',

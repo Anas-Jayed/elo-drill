@@ -6,7 +6,9 @@ import {
   analyzePoolQuestions,
   exceedsStrictlyLongestDeckGate,
   getPoolQualityFlags,
+  hasCentralLengthCue,
   MAX_STRICTLY_LONGEST_KEY_PCT,
+  type CentralLengthCueSummary,
 } from '../src/utils/poolQuality';
 import type { PoolQuestion } from '../src/types/quiz';
 
@@ -16,6 +18,8 @@ export interface PoolQualityReport {
   skippedCount: number;
   errors: string[];
   warnings: string[];
+  /** NB-20 non-failing length-band advisories (short keys / central-length cue). */
+  advisories: string[];
   duplicateIds: string[];
   repairedEscapes: boolean;
   rawMarkupCount: number;
@@ -24,6 +28,10 @@ export interface PoolQualityReport {
   singleSelectCount: number;
   strictlyLongestKeyCount: number;
   strictlyLongestKeyPct: number;
+  /** NB-20: single-select items with a short (below 1/1.8 avg) correct option. */
+  shortKeyCount: number;
+  /** NB-20: closest-to-mean length cue census over single-select 4-option items. */
+  centralLengthCue: CentralLengthCueSummary;
   isWrappedObject: boolean;
   category?: string;
   chapterNotes?: Record<string, string[]>;
@@ -53,6 +61,12 @@ export interface PoolQualityReport {
 export interface StrictFailureOptions {
   /** Also fail when strictly-longest single-select rate exceeds 35% (automated pipeline gate). */
   enforceDeckLengthGate?: boolean;
+  /**
+   * Also fail on the NB-21 length-band advisories (shortKeyCount > 0 or a
+   * statistically significant central-length cue). Off by default: the
+   * advisories are informational unless `--length-policy=strict` is passed.
+   */
+  enforceLengthPolicy?: boolean;
 }
 
 export interface CommunityIndexEntry {
@@ -231,12 +245,28 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     warnings.push(`${quality.missingExplanationCount} question(s) have no custom explanation.`);
   }
 
+  // NB-20 length-band advisories: informational (non-failing) unless
+  // --length-policy=strict promotes them to gates via hasStrictFailure.
+  const advisories: string[] = [];
+  if ((quality.shortKeyCount ?? 0) > 0) {
+    advisories.push(
+      `${quality.shortKeyCount} single-select question(s) have a correct option much SHORTER than the distractor average (< 1/1.8 of it) — a short-key tell in the opposite direction of the length-bias gate.`
+    );
+  }
+  const cue = quality.centralLengthCue!;
+  if (cue.eligibleCount > 0 && hasCentralLengthCue(cue)) {
+    advisories.push(
+      `Central-length cue: correct option is closest to the mean option length in ${(cue.observedRate * 100).toFixed(1)}% (${cue.observedCredit.toFixed(1)}/${cue.eligibleCount}) of single-select items vs 25% baseline (excess ${cue.excessPct.toFixed(1)} pp, z=${cue.z.toFixed(2)}) — vary length rank across items rather than aiming for average length.`
+    );
+  }
+
   return {
     file: fileLabel,
     validCount: questions.length,
     skippedCount: parsed.skippedCount,
     errors: parsed.errors,
     warnings,
+    advisories,
     duplicateIds,
     repairedEscapes,
     rawMarkupCount,
@@ -245,6 +275,8 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     singleSelectCount: quality.singleSelectCount,
     strictlyLongestKeyCount: quality.strictlyLongestKeyCount,
     strictlyLongestKeyPct: quality.strictlyLongestKeyPct,
+    shortKeyCount: quality.shortKeyCount ?? 0,
+    centralLengthCue: quality.centralLengthCue!,
     isWrappedObject,
     ...(parsed.category ? { category: parsed.category } : {}),
     ...(parsed.chapterNotes ? { chapterNotes: parsed.chapterNotes } : {}),
@@ -318,6 +350,10 @@ export function formatReport(report: PoolQualityReport): string {
     lines.push('Warnings:');
     for (const w of report.warnings) lines.push(`  [WARN] ${w}`);
   }
+  if (report.advisories.length > 0) {
+    lines.push('Advisories (non-failing):');
+    for (const a of report.advisories) lines.push(`  [INFO] ${a}`);
+  }
   if (report.errors.length > 0) {
     lines.push('Errors:');
     for (const e of report.errors) lines.push(`  [ERR]  ${e}`);
@@ -339,7 +375,9 @@ export function hasStrictFailure(
     report.rawMarkupCount > 0 ||
     report.crossTopicConcepts.length > 0 ||
     report.singleIndexMultiSelectCount > 0 ||
-    (Boolean(options?.enforceDeckLengthGate) && exceedsStrictlyLongestDeckGate(report))
+    (Boolean(options?.enforceDeckLengthGate) && exceedsStrictlyLongestDeckGate(report)) ||
+    (Boolean(options?.enforceLengthPolicy) &&
+      (report.shortKeyCount > 0 || hasCentralLengthCue(report.centralLengthCue)))
   );
 }
 
@@ -419,11 +457,14 @@ function main(): void {
   const pipeline = args.includes('--pipeline');
   const fix = args.includes('--fix');
   const asJson = args.includes('--json');
+  // NB-21: promote the informational length-band advisories (short keys /
+  // central-length cue) to hard failures.
+  const lengthPolicyStrict = args.some((a) => a === '--length-policy=strict');
   const files = args.filter((a) => !a.startsWith('--'));
 
   if (files.length === 0) {
     console.error(
-      'Usage: npm run validate-pool -- <pool.json | community/index.json> [...] [--strict] [--pipeline] [--fix] [--json]'
+      'Usage: npm run validate-pool -- <pool.json | community/index.json> [...] [--strict] [--pipeline] [--length-policy=strict] [--fix] [--json]'
     );
     process.exit(2);
   }
@@ -463,8 +504,11 @@ function main(): void {
     }
 
     if (
-      strict || pipeline
-        ? hasStrictFailure(report, { enforceDeckLengthGate: pipeline })
+      strict || pipeline || lengthPolicyStrict
+        ? hasStrictFailure(report, {
+            enforceDeckLengthGate: pipeline,
+            enforceLengthPolicy: lengthPolicyStrict,
+          })
         : report.validCount === 0 || report.errors.length > 0
     ) {
       failed = true;

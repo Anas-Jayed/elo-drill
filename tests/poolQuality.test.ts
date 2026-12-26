@@ -325,3 +325,197 @@ test('B-02: isStrictlyLongestKey counts strict > only and exceedsStrictlyLongest
   assert.equal(exceedsStrictlyLongestDeckGate({ singleSelectCount: 10, strictlyLongestKeyPct: 40 }), true);
   assert.equal(exceedsStrictlyLongestDeckGate({ singleSelectCount: 8, strictlyLongestKeyPct: 50 }), false);
 });
+// ---------------------------------------------------------------------------
+// NB-21 length-band advisories (Track 2, Task 4)
+// ---------------------------------------------------------------------------
+
+import {
+  analyzeCentralLengthCue,
+  getLengthBandViolation,
+  hasCentralLengthCue,
+} from '../src/utils/poolQuality';
+import { hasStrictFailure } from '../scripts/validate-pool';
+
+test('getLengthBandViolation: long/short bands at the 1.8 ratio boundaries', () => {
+  const wrong = (len: number) => optionOfLength(len);
+  // Long band: correct 19 > 1.8 * avgWrong(10) = 18.
+  const longQ = makeQ({ options: [optionOfLength(19), wrong(10), wrong(10), wrong(10)], correctIndices: [0] });
+  assert.equal(getLengthBandViolation(longQ), 'long');
+  // Boundary: correct exactly 18 is NOT flagged (strict >).
+  const edgeLong = makeQ({ options: [optionOfLength(18), wrong(10), wrong(10), wrong(10)], correctIndices: [0] });
+  assert.equal(getLengthBandViolation(edgeLong), null);
+  // Short band: correct 9 < avgWrong(18)/1.8 = 10.
+  const shortQ = makeQ({ options: [optionOfLength(9), wrong(18), wrong(18), wrong(18)], correctIndices: [0] });
+  assert.equal(getLengthBandViolation(shortQ), 'short');
+  // Boundary: correct exactly 10 is NOT flagged.
+  const edgeShort = makeQ({ options: [optionOfLength(10), wrong(18), wrong(18), wrong(18)], correctIndices: [0] });
+  assert.equal(getLengthBandViolation(edgeShort), null);
+  // In-band and degenerate cases.
+  const mid = makeQ({ options: [optionOfLength(12), wrong(10), wrong(10), wrong(10)], correctIndices: [0] });
+  assert.equal(getLengthBandViolation(mid), null);
+  const multi = makeQ({ isMultiSelect: true, correctIndices: [0, 1], options: [optionOfLength(50), wrong(1), wrong(1), wrong(1)] });
+  assert.equal(getLengthBandViolation(multi), null);
+  const zeroWrong = makeQ({ options: [optionOfLength(10), '', '', ''], correctIndices: [0] });
+  assert.equal(getLengthBandViolation(zeroWrong), null);
+  // Custom ratios are honored.
+  assert.equal(getLengthBandViolation(mid, 1.1, 1 / 1.1), 'long');
+});
+
+test('analyzeCentralLengthCue: closest-to-mean integer distance, tie splitting, and baseline z', () => {
+  // Empty census is all-zero except the 25% baseline.
+  const empty = analyzeCentralLengthCue([]);
+  assert.deepEqual(empty, {
+    eligibleCount: 0,
+    observedCredit: 0,
+    observedRate: 0,
+    baselineRate: 0.25,
+    excessPct: 0,
+    z: 0,
+  });
+
+  // Unique closest to non-integer mean: lens [10, 21, 22, 40], sum 93 (mean 23.25)
+  // Exact integer distances |4*len - 93| = [53, 9, 5, 67] -> index 2 (len 22) is uniquely closest!
+  const closestNonExact = makeQ({
+    options: [optionOfLength(10), optionOfLength(21), optionOfLength(22), optionOfLength(40)],
+    correctIndices: [2],
+  });
+  const one = analyzeCentralLengthCue([closestNonExact]);
+  assert.equal(one.eligibleCount, 1);
+  assert.equal(one.observedCredit, 1);
+  assert.equal(one.observedRate, 1);
+  // z = (1 - 0.25) / sqrt(0.25*0.75/1) = 0.75 / 0.4330127...
+  assert.ok(Math.abs(one.z - 0.75 / Math.sqrt(0.1875)) < 1e-9);
+
+  // Non-closest option on the same tuple (index 0, len 10, d=53 > minD=5) gets 0 credit!
+  const notClosest = makeQ({
+    options: [optionOfLength(10), optionOfLength(21), optionOfLength(22), optionOfLength(40)],
+    correctIndices: [0],
+  });
+  assert.equal(analyzeCentralLengthCue([notClosest]).observedCredit, 0);
+
+  // Symmetric 2-way tie around mean: lens [10, 12, 14, 16], sum 52 (mean 13)
+  // Distances [12, 4, 4, 12] -> indices 1 and 2 tie at minDist 4 -> credit 1/2!
+  const symTied = makeQ({
+    options: [optionOfLength(10), optionOfLength(12), optionOfLength(14), optionOfLength(16)],
+    correctIndices: [1],
+  });
+  const halfSym = analyzeCentralLengthCue([symTied]);
+  assert.equal(halfSym.observedCredit, 0.5);
+  assert.equal(halfSym.observedRate, 0.5);
+
+  // Exact-mean 2-way tie: lens [10, 10, 9, 11], sum 40 -> indices 0 & 1 tie at d=0 -> credit 1/2.
+  const tied = makeQ({
+    options: [optionOfLength(10), optionOfLength(10), optionOfLength(9), optionOfLength(11)],
+    correctIndices: [0],
+  });
+  assert.equal(analyzeCentralLengthCue([tied]).observedCredit, 0.5);
+
+  // 3-way tie at minDist=1: lens [10, 9, 10, 10], sum 39 -> d=[1, 3, 1, 1];
+  // index 0 gets 1/3, index 1 (len 9) gets 0.
+  const threeWay = makeQ({
+    options: [optionOfLength(10), optionOfLength(9), optionOfLength(10), optionOfLength(10)],
+    correctIndices: [0],
+  });
+  assert.ok(Math.abs(analyzeCentralLengthCue([threeWay]).observedCredit - 1 / 3) < 1e-12);
+  assert.equal(analyzeCentralLengthCue([{ ...threeWay, correctIndices: [1] }]).observedCredit, 0);
+
+  // Multi-select and non-4-option items are ineligible.
+  const multi = makeQ({ isMultiSelect: true, correctIndices: [0], options: [optionOfLength(10), optionOfLength(9), optionOfLength(11), optionOfLength(6)] });
+  assert.equal(analyzeCentralLengthCue([multi]).eligibleCount, 0);
+});
+
+test('hasCentralLengthCue: count/excess/z thresholds with defaults and overrides', () => {
+  // 19 fully-central items: below minCount 20 -> false.
+  const centralQ = makeQ({
+    options: [optionOfLength(10), optionOfLength(9), optionOfLength(11), optionOfLength(6)],
+    correctIndices: [1],
+  });
+  const nineteen = analyzeCentralLengthCue(
+    Array.from({ length: 19 }, (_, i) => makeQ({ ...centralQ, id: `c${i}` }))
+  );
+  assert.equal(nineteen.eligibleCount, 19);
+  assert.equal(hasCentralLengthCue(nineteen), false);
+
+  // 20 fully-central items: rate 1.0, excess 75 pp, z ~ 7.75 -> true.
+  const twenty = analyzeCentralLengthCue(
+    Array.from({ length: 20 }, (_, i) => makeQ({ ...centralQ, id: `c${i}` }))
+  );
+  assert.equal(twenty.excessPct, 75);
+  assert.ok(twenty.z >= 2.33);
+  assert.equal(hasCentralLengthCue(twenty), true);
+
+  // 20 zero-credit items: excess is negative -> false even with count OK.
+  const plainQ = makeQ({ options: ['a', 'b', 'c', 'd'], correctIndices: [0] });
+  // makeQ defaults: lens [1,1,1,1] -> central with 4-way ties (credit 0.25 each).
+  const defaultCue = analyzeCentralLengthCue(
+    Array.from({ length: 20 }, (_, i) => makeQ({ id: `d${i}` }))
+  );
+  assert.equal(defaultCue.observedRate, 0.25);
+  assert.equal(defaultCue.excessPct, 0);
+  assert.equal(defaultCue.z, 0);
+  assert.equal(hasCentralLengthCue(defaultCue), false);
+
+  // Overrides are honored (loose thresholds on the 19-item census).
+  assert.equal(
+    hasCentralLengthCue(nineteen, { minCount: 10, minExcessPct: 15, minZ: 2.33 }),
+    true
+  );
+});
+
+test('analyzePoolQuestions exposes shortKeyCount and centralLengthCue', () => {
+  const pool = [
+    // One short-key item: correct 9 vs distractor avg 18 (< 18/1.8 = 10).
+    makeQ({ id: 'sk', options: [optionOfLength(9), optionOfLength(18), optionOfLength(18), optionOfLength(18)], correctIndices: [0] }),
+    // One plain in-band item.
+    makeQ({ id: 'ok', options: ['alpha', 'beta', 'gamma', 'delta'], correctIndices: [0] }),
+    // A multi-select must never count as short.
+    makeQ({ id: 'ms', isMultiSelect: true, correctIndices: [0, 1], options: [optionOfLength(2), optionOfLength(20), optionOfLength(20), optionOfLength(20)] }),
+  ];
+  const m = analyzePoolQuestions(pool);
+  assert.equal(m.shortKeyCount, 1);
+  assert.ok(m.centralLengthCue);
+  // 2 single-select 4-option items are eligible for the cue census.
+  assert.equal(m.centralLengthCue!.eligibleCount, 2);
+  // Existing metrics are untouched by the addition.
+  assert.equal(m.singleSelectCount, 2);
+});
+
+test('validate-pool: length advisories are informational unless length policy is strict', () => {
+  const pool = JSON.stringify([
+    {
+      id: 'sk1',
+      conceptId: 'csk',
+      topic: 'tp',
+      elo: 1000,
+      isMultiSelect: false,
+      question: 'Short-key item?',
+      codeSnippet: null,
+      options: ['x'.repeat(9), 'y'.repeat(18), 'y'.repeat(18), 'y'.repeat(18)],
+      correctIndices: [0],
+      explanation: 'Because.',
+    },
+    {
+      id: 'ok1',
+      conceptId: 'cok',
+      topic: 'tp',
+      elo: 1000,
+      isMultiSelect: false,
+      question: 'Plain item?',
+      codeSnippet: null,
+      options: ['alpha', 'beta', 'gamma', 'delta'],
+      correctIndices: [0],
+      explanation: 'Because.',
+    },
+  ]);
+  const report = analyzePoolText(pool, 'nb21.json');
+  assert.equal(report.errors.length, 0);
+  assert.equal(report.shortKeyCount, 1);
+  assert.equal(report.advisories.length, 1);
+  assert.match(report.advisories[0]!, /short/i);
+
+  // Default strict/pipeline modes do NOT fail on the advisory.
+  assert.equal(hasStrictFailure(report), false);
+  assert.equal(hasStrictFailure(report, { enforceDeckLengthGate: true }), false);
+  // --length-policy=strict promotes it to a hard failure.
+  assert.equal(hasStrictFailure(report, { enforceLengthPolicy: true }), true);
+});

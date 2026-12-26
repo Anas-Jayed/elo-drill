@@ -55,6 +55,22 @@ export interface LinkedCalibrationFit {
   readonly nll: number;
   readonly iterations: number;
   readonly converged: boolean;
+  /**
+   * `noData[i] === true` when item `i` accumulated ZERO total observations
+   * across every linked form (`totalN <= 0`). Unseen items carry no data
+   * information: their `b[i]` falls back to the supplied MAP prior
+   * (`priorB[i]`) or `0`, and their bootstrap SE must equal `priorSd`
+   * (never `0`).
+   */
+  readonly noData: boolean[];
+}
+
+/** Optional Gaussian MAP prior for `fitDifficultiesRestScoreEm` (B-09 NB fix). */
+export interface RestScoreEmpPrior {
+  /** Prior mean difficulty per global item index (natural logits). */
+  readonly priorB: readonly number[];
+  /** Prior SD (natural logits); must be finite and `> 0` to activate the prior. */
+  readonly priorSd: number;
 }
 
 export interface CountInvariantCheck {
@@ -69,6 +85,8 @@ export interface BootstrapCalibrationSummary {
   readonly ci95HighB: number[];
   /** Empirical-Bayes posterior-shrunk estimate given prior `N(priorB[i], priorSd^2)`. */
   readonly shrunkB: number[];
+  /** Number of bootstrap draws whose refit reported `converged === false` (diagnostics). */
+  readonly nonConvergedDraws: number;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -334,12 +352,14 @@ export function fitDifficultiesMarginalProportion(
   }
 
   const b = new Array<number>(numItems).fill(0);
+  const noData = new Array<boolean>(numItems).fill(false);
   const K = grid.nodes.length;
 
   for (let item = 0; item < numItems; item++) {
     const n = totalTrials[item];
     if (n <= 0) {
       b[item] = 0;
+      noData[item] = true;
       continue;
     }
     const c = clamp(itemGuessing[item], 0, 0.5);
@@ -372,7 +392,7 @@ export function fitDifficultiesMarginalProportion(
     b[item] = 0.5 * (lo + hi);
   }
 
-  return { b, nll: Number.NaN, iterations: 1, converged: true };
+  return { b, nll: Number.NaN, iterations: 1, converged: true, noData };
 }
 
 /**
@@ -757,6 +777,7 @@ export function fitDifficultiesCompositeLikelihood(
     nll: opt.nll,
     iterations: opt.iterations,
     converged: opt.converged,
+    noData: init.noData,
   };
 }
 
@@ -782,9 +803,40 @@ export function fitDifficultiesRestScoreEm(
   itemGuessing: readonly number[],
   grid: CalibrationGrid = buildCalibrationGrid(),
   bound = DEFAULT_B_BOUND,
-  maxIter = 30,
-  tol = 1e-6
+  maxIter = 300,
+  tol = 1e-6,
+  prior?: RestScoreEmpPrior
 ): LinkedCalibrationFit {
+  // B-09 input validation: unique formIds AND exact aggregate-count invariants
+  // for every supplied count table (impossible cells like (s=0, x=1) or
+  // (s=J, x=0), negative counts, or sum_i n(i,s,1) != s * N_s are hard errors).
+  const seenFormIds = new Set<string>();
+  for (const form of forms) {
+    if (seenFormIds.has(form.formId)) {
+      throw new Error(`Duplicate formId across linked forms: ${form.formId}`);
+    }
+    seenFormIds.add(form.formId);
+  }
+  for (const fc of formCountsList) {
+    const inv = validateFormCountInvariants(fc);
+    if (!inv.ok) {
+      throw new Error(
+        `Invalid aggregate counts for form ${fc.formId}: ${inv.errors.join('; ')}`
+      );
+    }
+  }
+
+  const hasPrior =
+    prior !== undefined &&
+    Number.isFinite(prior.priorSd) &&
+    prior.priorSd > 0 &&
+    Array.isArray(prior.priorB);
+  const priorSd = hasPrior ? prior!.priorSd : 0;
+  const priorVar = priorSd * priorSd;
+  /** Finite per-item prior mean, or `undefined` when that item has no prior. */
+  const priorMeanAt = (i: number): number | undefined =>
+    hasPrior && Number.isFinite(prior!.priorB[i]) ? prior!.priorB[i] : undefined;
+
   const init = fitDifficultiesMarginalProportion(forms, formCountsList, itemGuessing, grid, bound);
   let b = [...init.b];
   const K = grid.nodes.length;
@@ -821,7 +873,7 @@ export function fitDifficultiesRestScoreEm(
   let iterations = 0;
   let converged = false;
 
-  const evalItemQ = (itemIdx: number, bi: number, c: number): number => {
+  const evalItemQ = (itemIdx: number, bi: number, c: number, priorBi?: number): number => {
     const base = itemIdx * K;
     let qVal = 0;
     for (let k = 0; k < K; k++) {
@@ -831,9 +883,16 @@ export function fitDifficultiesRestScoreEm(
       const p = calibration3plProb(grid.nodes[k], bi, c);
       qVal += rk * Math.log(p) + (nk - rk) * Math.log(1 - p);
     }
+    // Gaussian log-prior `-(bi - priorBi)^2 / (2 * priorSd^2)` keeps boundary
+    // items (0/N, N/N, p_hat < c) at a finite MAP instead of slamming the box bound.
+    if (priorBi !== undefined) {
+      const dz = bi - priorBi;
+      qVal -= (dz * dz) / (2 * priorVar);
+    }
     return qVal;
   };
 
+  const noData = new Array<boolean>(M).fill(false);
   for (let iter = 1; iter <= maxIter; iter++) {
     iterations = iter;
     rMat.fill(0);
@@ -917,16 +976,25 @@ export function fitDifficultiesRestScoreEm(
       const base = i * K;
       let totalN = 0;
       for (let k = 0; k < K; k++) totalN += nMat[base + k];
+      const priorBi = priorMeanAt(i);
       if (totalN <= 0) {
-        nextB[i] = 0;
+        // Unseen item: fall back to the MAP prior mean (or 0) — NEVER clamp to
+        // +-bound, and flag it so bootstrap can use `priorSd` as the honest SE.
+        noData[i] = true;
+        nextB[i] = priorBi ?? 0;
         continue;
       }
       const c = clamp(itemGuessing[i], 0, 0.5);
       let bi = b[i];
-      let curQ = evalItemQ(i, bi, c);
+      let curQ = evalItemQ(i, bi, c, priorBi);
 
       for (let nt = 0; nt < 8; nt++) {
         let g = 0;
+        // Fisher-scoring EXPECTED curvature: per observation
+        // E[-d2 log L / db2] = dp^2 / (p (1 - p)), so
+        // h = -sum_k nk * dp^2 / (p (1 - p)) - 1/priorVar.
+        // Strictly negative — prevents Newton blowup on 3PL near the guessing
+        // floor `c` where the observed Hessian can turn positive.
         let h = 0;
         for (let k = 0; k < K; k++) {
           const nk = nMat[base + k];
@@ -936,10 +1004,13 @@ export function fitDifficultiesRestScoreEm(
           const p = clamp(c + (1 - c) * sig, 1e-12, 1 - 1e-12);
           const q = 1 - p;
           const dp = -(1 - c) * sig * (1 - sig);
-          const d2p = (1 - c) * sig * (1 - sig) * (1 - 2 * sig);
           const w1 = rk / p - (nk - rk) / q;
           g += w1 * dp;
-          h += w1 * d2p - (rk / (p * p) + (nk - rk) / (q * q)) * dp * dp;
+          h -= (nk * dp * dp) / (p * q);
+        }
+        if (priorBi !== undefined) {
+          g -= (bi - priorBi) / priorVar;
+          h -= 1 / priorVar;
         }
         if ((bi <= -bound && g < 0) || (bi >= bound && g > 0)) break;
         if (Math.abs(g) < 1e-9) break;
@@ -952,7 +1023,7 @@ export function fitDifficultiesRestScoreEm(
         for (let ls = 0; ls < 10; ls++) {
           const cand = clamp(bi + step, -bound, bound);
           if (cand === bi) break;
-          const candQ = evalItemQ(i, cand, c);
+          const candQ = evalItemQ(i, cand, c, priorBi);
           if (candQ >= curQ - 1e-12) {
             bi = cand;
             curQ = candQ;
@@ -1012,7 +1083,7 @@ export function fitDifficultiesRestScoreEm(
     }
   }
 
-  return { b, nll, iterations, converged };
+  return { b, nll, iterations, converged, noData };
 }
 
 /** Raw response block used ONLY by the offline simulation MML oracle (never stored in prod). */
@@ -1137,6 +1208,7 @@ export function fitDifficultiesOracleMml(
     nll: opt.nll,
     iterations: opt.iterations,
     converged: opt.converged,
+    noData: init.noData,
   };
 }
 
@@ -1243,7 +1315,24 @@ export function bootstrapCalibrationUncertainty(params: {
       : params.estimator === 'composite'
         ? fitDifficultiesCompositeLikelihood
         : fitDifficultiesMarginalProportion;
-  const pointFit = fitFn(params.forms, params.formCountsList, params.itemGuessing, grid);
+  // B-09 NB fix: the Rest-Score EM fitter consumes its Gaussian MAP prior
+  // INTERNALLY (the log-prior term is part of its own objective). Passing the
+  // prior both into the fitter AND applying a post-hoc inverse-variance
+  // shrinkage afterwards double-shrank every estimate, so for
+  // `'rest_score_em'` the shrunk estimate equals the already-MAP-shrunk fit.
+  const emPrior: RestScoreEmpPrior | undefined =
+    params.estimator === 'rest_score_em'
+      ? { priorB: params.priorB, priorSd: params.priorSd }
+      : undefined;
+  const fitWithPrior = (
+    forms: readonly LinkedFormSpec[],
+    counts: readonly FormAggregateCounts[]
+  ): LinkedCalibrationFit =>
+    emPrior !== undefined
+      ? fitDifficultiesRestScoreEm(forms, counts, params.itemGuessing, grid, DEFAULT_B_BOUND, 300, 1e-6, emPrior)
+      : fitFn(forms, counts, params.itemGuessing, grid);
+
+  const pointFit = fitWithPrior(params.forms, params.formCountsList);
   const pointB = pointFit.b;
   const numItems = pointB.length;
   const B = Math.max(10, Math.floor(params.bootstrapDraws ?? 80));
@@ -1252,6 +1341,7 @@ export function bootstrapCalibrationUncertainty(params: {
   // Use average blocks per form from observed data
   const countByForm = new Map(params.formCountsList.map((fc) => [fc.formId, fc]));
   const drawsByItem: number[][] = Array.from({ length: numItems }, () => new Array<number>(B));
+  let nonConvergedDraws = 0;
 
   for (let d = 0; d < B; d++) {
     const bootCounts: FormAggregateCounts[] = [];
@@ -1266,7 +1356,8 @@ export function bootstrapCalibrationUncertainty(params: {
       });
       bootCounts.push(sim.countsList[0]);
     }
-    const bootFit = fitFn(params.forms, bootCounts, params.itemGuessing, grid);
+    const bootFit = fitWithPrior(params.forms, bootCounts);
+    if (!bootFit.converged) nonConvergedDraws++;
     for (let i = 0; i < numItems; i++) {
       drawsByItem[i][d] = bootFit.b[i];
     }
@@ -1279,6 +1370,18 @@ export function bootstrapCalibrationUncertainty(params: {
   const priorVar = params.priorSd * params.priorSd;
 
   for (let i = 0; i < numItems; i++) {
+    // Unseen item (zero total observations): the empirical bootstrap of a
+    // no-data item is meaningless noise, so report the prior honestly —
+    // SE = priorSd, shrunk estimate = prior mean, CI = prior mean ± 1.96 SD.
+    if (pointFit.noData[i]) {
+      const priorMean = Number.isFinite(params.priorB[i]) ? params.priorB[i] : 0;
+      seB[i] = params.priorSd;
+      shrunkB[i] = priorMean;
+      ci95LowB[i] = priorMean - 1.96 * params.priorSd;
+      ci95HighB[i] = priorMean + 1.96 * params.priorSd;
+      continue;
+    }
+
     const arr = drawsByItem[i].sort((a, b) => a - b);
     let mean = 0;
     for (let d = 0; d < B; d++) mean += arr[d];
@@ -1295,11 +1398,137 @@ export function bootstrapCalibrationUncertainty(params: {
     ci95LowB[i] = arr[loIdx];
     ci95HighB[i] = arr[hiIdx];
 
-    // Empirical-Bayes Gaussian-Gaussian shrinkage: weight = priorVar / (priorVar + se^2)
-    const seVar = se * se;
-    const wData = priorVar / Math.max(1e-12, priorVar + seVar);
-    shrunkB[i] = wData * pointB[i] + (1 - wData) * (params.priorB[i] ?? 0);
+    if (emPrior !== undefined) {
+      // Rest-Score EM already maximized likelihood + Gaussian prior jointly:
+      // its point estimate IS the MAP estimate. Shrinking again would apply
+      // the prior twice (double shrinkage).
+      shrunkB[i] = pointB[i];
+    } else {
+      // Empirical-Bayes Gaussian-Gaussian shrinkage: weight = priorVar / (priorVar + se^2)
+      const seVar = se * se;
+      const wData = priorVar / Math.max(1e-12, priorVar + seVar);
+      shrunkB[i] = wData * pointB[i] + (1 - wData) * (params.priorB[i] ?? 0);
+    }
   }
 
-  return { pointB, seB, ci95LowB, ci95HighB, shrunkB };
+  return { pointB, seB, ci95LowB, ci95HighB, shrunkB, nonConvergedDraws };
+}
+
+/**
+ * B-09 NB fix — profile-likelihood credible interval for ONE item's difficulty.
+ *
+ * Given the item's aggregate rest-score counts (`nK[k]` trials, `rK[k]`
+ * correct at difficulty grid node `nodes[k]`), fixed guessing `c`, and a
+ * Gaussian prior `N(priorMean, priorSd^2)`, this scans a dense 401-point
+ * grid on b ∈ [-5, +5] natural logits, computes the exact log-posterior
+ *
+ *   log Q(b) = Σ_k [ rK_k·log p_k(b) + (nK_k − rK_k)·log(1 − p_k(b)) ]
+ *              − (b − priorMean)² / (2·priorSd²),
+ *
+ * with `p_k(b) = c + (1 − c)·sigmoid(nodes_k − b)`, then returns
+ * - `mapB`  — the grid MAP (argmax) estimate;
+ * - `lowB`, `highB` — the equal-tailed 95% credible interval endpoints
+ *   (α = 0.05 by default) obtained by inverting the normalized posterior CDF.
+ *
+ * Because the posterior is evaluated on a fixed grid with the prior included,
+ * extreme items (0/N correct, N/N correct, or p̂ < c) stay at a finite,
+ * prior-anchored MAP instead of slamming the ±bound box, and zero-data items
+ * collapse to the prior itself.
+ */
+export function profilePosteriorInterval(params: {
+  /** Total trials per difficulty node for this item (length = nodes.length). */
+  nK: readonly number[];
+  /** Correct responses per difficulty node (same length as nK). */
+  rK: readonly number[];
+  /** Fixed guessing parameter for this item. */
+  c: number;
+  /** Theta nodes of the quadrature grid (natural-logit ability scale). */
+  nodes: readonly number[];
+  /** Gaussian prior mean for b (natural logits). */
+  priorMean: number;
+  /** Gaussian prior SD for b; must be finite and > 0. */
+  priorSd: number;
+  /** Tail probability per side (default 0.05 → 95% interval). */
+  alpha?: number;
+}): { mapB: number; lowB: number; highB: number } {
+  const { nK, rK, c, nodes, priorMean, priorSd } = params;
+  const alpha = params.alpha ?? 0.05;
+  if (
+    !Number.isFinite(priorSd) ||
+    priorSd <= 0 ||
+    !Number.isFinite(priorMean) ||
+    nodes.length === 0 ||
+    nK.length !== nodes.length ||
+    rK.length !== nodes.length
+  ) {
+    throw new Error('profilePosteriorInterval: invalid inputs (prior/nK/rK/nodes mismatch)');
+  }
+  const cc = clamp(c, 0, 0.5);
+  const priorVar = priorSd * priorSd;
+
+  const N = 401;
+  const bMin = -5;
+  const bMax = 5;
+  const dB = (bMax - bMin) / (N - 1);
+
+  // log Q(b) on the grid
+  const logQ = new Float64Array(N);
+  let maxLogQ = -Infinity;
+  for (let j = 0; j < N; j++) {
+    const b = bMin + j * dB;
+    let lq = 0;
+    for (let k = 0; k < nodes.length; k++) {
+      const nk = nK[k];
+      if (nk <= 0) continue;
+      const rk = rK[k];
+      const p = clamp(cc + (1 - cc) * stableSigmoid(nodes[k] - b), 1e-12, 1 - 1e-12);
+      lq += rk * Math.log(p) + (nk - rk) * Math.log(1 - p);
+    }
+    const dz = b - priorMean;
+    lq -= (dz * dz) / (2 * priorVar);
+    logQ[j] = lq;
+    if (lq > maxLogQ) maxLogQ = lq;
+  }
+
+  // MAP = argmax
+  let mapIdx = 0;
+  for (let j = 1; j < N; j++) {
+    if (logQ[j] > logQ[mapIdx]) mapIdx = j;
+  }
+
+  // Normalized posterior weights (softmax with max subtraction for stability)
+  const w = new Float64Array(N);
+  let sum = 0;
+  for (let j = 0; j < N; j++) {
+    w[j] = Math.exp(logQ[j] - maxLogQ);
+    sum += w[j];
+  }
+  if (!(sum > 0)) {
+    // Degenerate (all -Inf): fall back to the prior itself.
+    const mapB = priorMean;
+    const half = 1.96 * priorSd;
+    return { mapB, lowB: mapB - half, highB: mapB + half };
+  }
+
+  // Equal-tailed interval by inverting the CDF on the grid.
+  const tail = alpha / 2;
+  let cum = 0;
+  let lowB = bMin;
+  let highB = bMin;
+  let foundLow = false;
+  for (let j = 0; j < N; j++) {
+    const b = bMin + j * dB;
+    cum += w[j] / sum;
+    if (!foundLow && cum >= tail) {
+      lowB = b;
+      foundLow = true;
+    }
+    if (cum > 1 - tail) {
+      highB = b;
+      break;
+    }
+    if (j === N - 1) highB = b;
+  }
+
+  return { mapB: bMin + mapIdx * dB, lowB, highB };
 }

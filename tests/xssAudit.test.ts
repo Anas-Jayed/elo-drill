@@ -55,47 +55,225 @@ const HOSTILE_PAYLOADS = [
   '<iframe src="javascript:alert(3)"></iframe>',
 ];
 
-function assertNoRawHtmlInjection(markup: string, context: string): void {
-  const lower = markup.toLowerCase();
-  assert.equal(lower.includes('<script'), false, `${context}: raw <script tag found`);
-  assert.equal(lower.includes('<img'), false, `${context}: raw <img tag found`);
-  assert.equal(lower.includes('<iframe'), false, `${context}: raw <iframe tag found`);
-  // Inspect every real HTML/SVG tag in the output:
-  // 1. No href/src/xlink:href attribute may carry javascript: or data:text/html.
-  // 2. Stripping quoted attribute values, no actual attribute NAME may be an on* event handler
-  //    (other than the static print button's onclick="window.print()" in cheat sheet HTML).
-  const tags = markup.match(/<[^>]+>/g) ?? [];
+const FORBIDDEN_HTML_TAGS = new Set([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'img',
+  'base',
+  'foreignobject',
+  'animate',
+  'set',
+  'use',
+  'math',
+]);
+
+const URI_ATTRIBUTES = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster', 'data']);
+
+interface ParsedHtmlTag {
+  readonly name: string;
+  readonly attrs: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+  readonly raw: string;
+}
+
+/** Decode HTML numeric & named entities relevant to URI scheme / attribute evasion. */
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#([0-9]+);?/g, (_, dec: string) => {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&colon;?/gi, ':')
+    .replace(/&tab;?/gi, '\t')
+    .replace(/&newline;?/gi, '\n')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&');
+}
+
+/**
+ * State-machine HTML/SVG opening-tag tokenizer (B-16).
+ * Properly handles `/` as an attribute separator (catching `<svg/onload=...>`, `<img/onerror=...>`)
+ * as well as quoted/unquoted attribute values so regex blind spots cannot slip through.
+ */
+function tokenizeOpeningHtmlTags(markup: string): ParsedHtmlTag[] {
+  const tags: ParsedHtmlTag[] = [];
+  const len = markup.length;
+  let i = 0;
+
+  while (i < len) {
+    const open = markup.indexOf('<', i);
+    if (open === -1) break;
+
+    // Skip HTML comments <!-- ... -->
+    if (markup.startsWith('<!--', open)) {
+      const endComment = markup.indexOf('-->', open + 4);
+      i = endComment === -1 ? len : endComment + 3;
+      continue;
+    }
+
+    // Skip closing tags </...> and doctypes/processing instructions <!...> / <?...>
+    const nextCh = markup[open + 1];
+    if (!nextCh || !/[A-Za-z]/.test(nextCh)) {
+      i = open + 1;
+      continue;
+    }
+
+    // Read tag name
+    let p = open + 1;
+    while (p < len && /[A-Za-z0-9:-]/.test(markup[p])) p += 1;
+    const tagName = markup.slice(open + 1, p).toLowerCase();
+
+    const attrs: Array<{ name: string; value: string }> = [];
+    while (p < len) {
+      // Both whitespace and `/` separate attributes in HTML5 (e.g. `<svg/onload=1>`)
+      while (p < len && /[\s/]/.test(markup[p])) p += 1;
+      if (p >= len || markup[p] === '>') {
+        if (p < len) p += 1;
+        break;
+      }
+
+      // Read attribute name
+      const nameStart = p;
+      while (p < len && !/[\s=/>"']/.test(markup[p])) p += 1;
+      const attrName = markup.slice(nameStart, p).toLowerCase();
+      if (!attrName) {
+        p += 1;
+        continue;
+      }
+
+      while (p < len && /\s/.test(markup[p])) p += 1;
+      let attrValue = '';
+      if (p < len && markup[p] === '=') {
+        p += 1;
+        while (p < len && /\s/.test(markup[p])) p += 1;
+        if (p < len && (markup[p] === '"' || markup[p] === "'")) {
+          const quote = markup[p];
+          p += 1;
+          const valStart = p;
+          while (p < len && markup[p] !== quote) p += 1;
+          attrValue = markup.slice(valStart, p);
+          if (p < len && markup[p] === quote) p += 1;
+        } else {
+          const valStart = p;
+          while (p < len && !/[\s>]/.test(markup[p])) p += 1;
+          attrValue = markup.slice(valStart, p);
+        }
+      }
+      attrs.push({ name: attrName, value: attrValue });
+    }
+
+    tags.push({ name: tagName, attrs, raw: markup.slice(open, p) });
+    i = p;
+  }
+
+  return tags;
+}
+
+function assertNoRawHtmlInjection(
+  markup: string,
+  context: string,
+  opts: { readonly allowSafeSvg?: boolean; readonly allowStaticPrintButton?: boolean } = {}
+): void {
+  const tags = tokenizeOpeningHtmlTags(markup);
   for (const tag of tags) {
     assert.equal(
-      /(?:^|\s)(?:href|src|xlink:href)\s*=\s*(?:"[^"]*(?:javascript|data:text\/html):[^"]*"|'[^']*(?:javascript|data:text\/html):[^']*'|[^\s>]*(?:javascript|data:text\/html):)/i.test(
-        tag
-      ),
+      FORBIDDEN_HTML_TAGS.has(tag.name),
       false,
-      `${context}: unsafe URI inside tag: ${tag}`
+      `${context}: forbidden <${tag.name}> tag found in ${tag.raw}`
     );
-    const tagWithoutQuotedValues = tag.replace(/"[^"]*"|'[^']*'/g, '""');
-    assert.equal(
-      /\son(?:error|load|mouseover|focus|animationstart)\s*=/i.test(tagWithoutQuotedValues),
-      false,
-      `${context}: injected event handler attribute inside tag: ${tag}`
-    );
+    if (tag.name === 'svg' && !opts.allowSafeSvg) {
+      assert.fail(`${context}: unexpected <svg> tag found in ${tag.raw}`);
+    }
+    if (tag.name === 'meta') {
+      const httpEquiv = tag.attrs.find((a) => a.name === 'http-equiv')?.value.toLowerCase();
+      assert.notEqual(httpEquiv, 'refresh', `${context}: meta refresh tag forbidden`);
+    }
+
+    for (const attr of tag.attrs) {
+      if (attr.name === 'srcdoc') {
+        assert.fail(`${context}: forbidden srcdoc attribute in ${tag.raw}`);
+      }
+      if (/^on[a-z]/.test(attr.name)) {
+        const isAllowedPrintBtn =
+          Boolean(opts.allowStaticPrintButton) &&
+          tag.name === 'button' &&
+          attr.name === 'onclick' &&
+          attr.value.trim() === 'window.print()';
+        assert.equal(
+          isAllowedPrintBtn,
+          true,
+          `${context}: injected event handler attribute "${attr.name}" inside tag: ${tag.raw}`
+        );
+      }
+      if (URI_ATTRIBUTES.has(attr.name)) {
+        const normalizedUri = decodeHtmlEntities(attr.value)
+          // Strip ASCII control chars & whitespace that browsers ignore inside URI schemes
+          .replace(/[\u0000-\u0020]+/g, '')
+          .toLowerCase();
+        assert.equal(
+          /^(?:javascript:|vbscript:|data:text\/html|data:image\/svg\+xml)/.test(normalizedUri),
+          false,
+          `${context}: unsafe URI "${attr.name}=${attr.value}" inside tag: ${tag.raw}`
+        );
+      }
+    }
   }
 }
 
-test('XSS Audit 1: static source scan finds zero HTML/JS injection sinks across src/', () => {
+test('XSS Audit 0 (B-16 negative self-test): assertNoRawHtmlInjection rejects every raw hostile payload including <svg/onload> and entity-encoded javascript:', () => {
+  const mustThrowPayloads = [
+    ...HOSTILE_PAYLOADS.filter((p) => p !== 'javascript:alert(1)'),
+    '<svg/onload=alert(1)>',
+    '<svg/onload="alert(1)">',
+    '<a href="javascript:alert(1)">click</a>',
+    '<a href="&#106;avascript:alert(1)">click</a>',
+    '<a href="java&#x09;script:alert(1)">click</a>',
+    '<div onclick=alert(1)>x</div>',
+    '<object data="javascript:alert(1)"></object>',
+    '<embed src="javascript:alert(1)">',
+    '<iframe srcdoc="<script>alert(1)</script>"></iframe>',
+    '<svg><foreignObject><div>hi</div></foreignObject></svg>',
+  ];
+  for (const payload of mustThrowPayloads) {
+    assert.throws(
+      () => assertNoRawHtmlInjection(payload, 'negative-self-test'),
+      `assertNoRawHtmlInjection MUST reject raw payload: ${payload}`
+    );
+  }
+  // Even with allowSafeSvg:true, <svg/onload=...> MUST still be rejected!
+  assert.throws(() =>
+    assertNoRawHtmlInjection('<svg/onload=alert(1)>', 'negative-svg-onload', { allowSafeSvg: true })
+  );
+});
+
+test('XSS Audit 1: static source scan finds zero HTML/JS injection sinks across src/ and index.html', () => {
   const srcRoot = new URL('../src', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+  const indexHtmlPath = new URL('../index.html', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   const files = walkSrcFiles(srcRoot);
   assert.ok(files.length > 20, 'expected to scan src/ TypeScript files');
 
   const forbiddenPatterns: Array<{ name: string; re: RegExp }> = [
     { name: 'dangerouslySetInnerHTML', re: /\bdangerouslySetInnerHTML\b/ },
     { name: '.innerHTML', re: /\.innerHTML\b/ },
+    { name: '["innerHTML"]', re: /\[\s*['"`]innerHTML['"`]\s*\]/ },
     { name: '.outerHTML', re: /\.outerHTML\b/ },
+    { name: '["outerHTML"]', re: /\[\s*['"`]outerHTML['"`]\s*\]/ },
     { name: 'insertAdjacentHTML', re: /\binsertAdjacentHTML\b/ },
-    { name: 'document.write', re: /\bdocument\.write\b/ },
+    { name: 'document.write/writeln', re: /\bdocument\.write(?:ln)?\b/ },
     { name: 'createContextualFragment', re: /\bcreateContextualFragment\b/ },
+    { name: 'setHTMLUnsafe', re: /\bsetHTMLUnsafe\b/ },
+    { name: 'srcDoc', re: /\bsrcDoc\b/i },
     { name: 'eval()', re: /\beval\s*\(/ },
-    { name: 'new Function', re: /\bnew\s+Function\s*\(/ },
+    { name: 'new Function / Function()', re: /\b(?:new\s+)?Function\s*\(/ },
+    { name: 'string setTimeout/setInterval', re: /\bset(?:Timeout|Interval)\s*\(\s*['"`]/ },
   ];
 
   const findings: string[] = [];
@@ -108,6 +286,23 @@ test('XSS Audit 1: static source scan finds zero HTML/JS injection sinks across 
     }
   }
   assert.deepEqual(findings, [], `Forbidden XSS sink(s) detected: ${findings.join(', ')}`);
+
+  // Audit root index.html: no inline scripts or inline on* handlers
+  const rootIndex = readFileSync(indexHtmlPath, 'utf8');
+  const indexTags = tokenizeOpeningHtmlTags(rootIndex);
+  for (const tag of indexTags) {
+    if (tag.name === 'script') {
+      const hasSrc = tag.attrs.some((a) => a.name === 'src' && a.value.trim().length > 0);
+      assert.equal(hasSrc, true, `index.html contains an inline <script> tag: ${tag.raw}`);
+    }
+    for (const attr of tag.attrs) {
+      assert.equal(
+        /^on[a-z]/.test(attr.name),
+        false,
+        `index.html contains inline event handler ${attr.name}: ${tag.raw}`
+      );
+    }
+  }
 });
 
 test('XSS Audit 2: runtime React rendering of FormatCodeText and QuestionCard escapes every deck field', () => {
@@ -136,20 +331,22 @@ test('XSS Audit 2: runtime React rendering of FormatCodeText and QuestionCard es
     ],
     glossary: {
       '<img src=x onerror=alert(1)>': HOSTILE_PAYLOADS[0],
+      'regex(.*+?^${}()|[]\\)': HOSTILE_PAYLOADS[1],
       UB: HOSTILE_PAYLOADS[2],
     },
     mnemonic: `Memo ${HOSTILE_PAYLOADS[1]}`,
   };
 
-  // Direct FormatCodeText SSR render
+  // Direct FormatCodeText SSR render (including hostile regex metacharacter glossary key)
   const formattedHtml = renderToStaticMarkup(
     React.createElement(FormatCodeText, {
-      text: `${HOSTILE_PAYLOADS.join(' ')} \`${HOSTILE_PAYLOADS[1]}\` UB`,
+      text: `${HOSTILE_PAYLOADS.join(' ')} \`${HOSTILE_PAYLOADS[1]}\` UB regex(.*+?^$\{}()|[]\\)`,
       glossary: hostileQuestion.glossary,
     })
   );
   assertNoRawHtmlInjection(formattedHtml, 'FormatCodeText');
   assert.ok(formattedHtml.includes('&lt;script&gt;'), 'payload should be escaped as visible text');
+  assert.ok(formattedHtml.includes('&lt;svg/onload='), 'svg/onload payload should be escaped as visible text');
 
   const rendered: RenderedQuestion = {
     source: hostileQuestion,
@@ -194,7 +391,10 @@ test('XSS Audit 2: runtime React rendering of FormatCodeText and QuestionCard es
       onHintRevealed: () => {},
     })
   );
-  assertNoRawHtmlInjection(preSubmitHtml, 'QuestionCard pre-submit');
+  assertNoRawHtmlInjection(preSubmitHtml, 'QuestionCard pre-submit', { allowSafeSvg: true });
+  assert.ok(preSubmitHtml.includes('&lt;script&gt;window.__xss=1&lt;/script&gt;'));
+  assert.ok(preSubmitHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(preSubmitHtml.includes('&lt;svg/onload='));
 
   // Post-submit QuestionCard SSR render (exposes explanation, optionExplanations, glossary, mnemonic, redemption)
   const postSubmitHtml = renderToStaticMarkup(
@@ -221,9 +421,14 @@ test('XSS Audit 2: runtime React rendering of FormatCodeText and QuestionCard es
       },
     })
   );
-  assertNoRawHtmlInjection(postSubmitHtml, 'QuestionCard post-submit');
+  assertNoRawHtmlInjection(postSubmitHtml, 'QuestionCard post-submit', { allowSafeSvg: true });
   assert.ok(postSubmitHtml.includes('data-testid="post-answer-mnemonic"'));
   assert.ok(postSubmitHtml.includes('data-testid="redemption-callout"'));
+  assert.ok(postSubmitHtml.includes('Memo '));
+  assert.ok(postSubmitHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(postSubmitHtml.includes('Expl '));
+  assert.ok(postSubmitHtml.includes('Opt0 '));
+  assert.ok(postSubmitHtml.includes('&lt;svg/onload='));
 });
 
 test('XSS Audit 3: exports, SVG share card, DeckPack attribution URLs, and community links neutralize hostile payloads', () => {
@@ -258,11 +463,25 @@ test('XSS Audit 3: exports, SVG share card, DeckPack attribution URLs, and commu
     },
     lang: 'en',
   });
-  assertNoRawHtmlInjection(cheatHtml, 'buildPrintableCheatSheetHtml');
+  assertNoRawHtmlInjection(cheatHtml, 'buildPrintableCheatSheetHtml', {
+    allowStaticPrintButton: true,
+  });
+  assert.ok(cheatHtml.includes('&lt;script&gt;window.__xss=1&lt;/script&gt;'));
 
-  // Anki TSV
-  const tsv = buildAnkiTsv([hostileQuestion], { lang: 'en', includeHint: true });
+  // Anki TSV (neutralizes HTML tags + raw tabs/newlines)
+  const tsv = buildAnkiTsv(
+    [
+      {
+        ...hostileQuestion,
+        question: `Line1\tCol2\n${HOSTILE_PAYLOADS[1]}`,
+      },
+    ],
+    { lang: 'en', includeHint: true }
+  );
   assertNoRawHtmlInjection(tsv, 'buildAnkiTsv');
+  const tsvDataLine = tsv.split('\n').find((line) => !line.startsWith('#') && line.trim().length > 0);
+  assert.ok(tsvDataLine, 'expected at least one Anki TSV data row');
+  assert.equal(tsvDataLine.split('\t').length, 3, 'Anki TSV row must keep exactly 3 tab-separated columns');
 
   // SVG ability card
   const examNow = computeExamReadinessPrediction(
@@ -294,7 +513,7 @@ test('XSS Audit 3: exports, SVG share card, DeckPack attribution URLs, and commu
     lang: 'en',
     shareUrl: `https://jayed.is-a.dev/elo-drill/${HOSTILE_PAYLOADS[2]}`,
   });
-  assertNoRawHtmlInjection(svg, 'buildAbilityCardSvg');
+  assertNoRawHtmlInjection(svg, 'buildAbilityCardSvg', { allowSafeSvg: true });
 
   // DeckPack v1 strips javascript: / data: attribution URLs
   const hostilePackJson = JSON.stringify({
@@ -338,11 +557,14 @@ test('XSS Audit 3: exports, SVG share card, DeckPack attribution URLs, and commu
   assert.ok(reportUrl.startsWith('https://github.com/Anas-Jayed/elo-drill/issues/new?'));
   assert.equal(reportUrl.includes('<script'), false);
 
-  // Community pool URLs reject javascript:, data:, external hosts, and traversal
+  // Community pool URLs reject javascript:, data:, external hosts, backslash-relative, userinfo, port mismatch, and traversal
   assert.equal(resolveSameOriginPoolUrl('javascript:alert(1)', '/'), null);
   assert.equal(resolveSameOriginPoolUrl('data:text/html,<h1>x</h1>', '/'), null);
   assert.equal(resolveSameOriginPoolUrl('https://evil.test/pool.json', '/'), null);
   assert.equal(resolveSameOriginPoolUrl('//evil.test/pool.json', '/'), null);
+  assert.equal(resolveSameOriginPoolUrl('/\\evil.test/pool.json', '/'), null);
+  assert.equal(resolveSameOriginPoolUrl('https://jayed.is-a.dev@evil.test/pool.json', '/'), null);
+  assert.equal(resolveSameOriginPoolUrl('http://jayed.is-a.dev:8080/pool.json', '/'), null);
   assert.equal(resolveSameOriginPoolUrl('../secret.json', '/'), null);
   assert.equal(buildSameOriginPoolShareUrl('../evil', 'https://jayed.is-a.dev/elo-drill/'), null);
   assert.equal(

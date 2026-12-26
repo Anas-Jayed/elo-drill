@@ -120,7 +120,7 @@ export function ByoGeneratePanel({
     for (const b of batches.length > 0 ? batches : [{ batchIndex: 0, questionCount: batchCount, excerpt: '' }]) {
       const maxTokens = computeBoundedMaxTokens(b.questionCount);
       worstCaseTotalUsd += computeWorstCaseCallUsd({
-        promptChars: authoringPrompt.length + b.excerpt.length + 300,
+        promptText: `${authoringPrompt}\n\n${b.excerpt}`,
         maxTokens,
         model: selectedModel,
       });
@@ -237,6 +237,7 @@ export function ByoGeneratePanel({
     try {
       const result = await runByoGeneration({
         apiKey,
+        keyInfo,
         model: selectedModel,
         authoringPrompt,
         sourceText: sanitizedPreview.text,
@@ -348,8 +349,21 @@ export function ByoGeneratePanel({
         </div>
       )}
 
-      {/* LOUD UNCAPPED KEY WARNING (Opus Round 4: warn loudly if limit === null) */}
-      {hasKey && keyInfo?.isUncapped && (
+      {/* LOUD UNCAPPED OR UNKNOWN-LIMIT KEY WARNING (Opus Round 4 / B-14) */}
+      {hasKey && keyInfo?.limitStatus === 'unknown' && (
+        <div
+          role="alert"
+          data-testid="byo-unknown-limit-warning"
+          className="flex items-start gap-2.5 rounded-lg border border-[#EF4444]/60 bg-[#2C1016] p-3 text-xs text-[#FECACA]"
+        >
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
+          <div className="space-y-1">
+            <p className="font-semibold text-[#FEE2E2]">{t.byoUnknownLimitTitle}</p>
+            <p className="text-[11px] leading-relaxed">{t.byoUnknownLimitBody}</p>
+          </div>
+        </div>
+      )}
+      {hasKey && keyInfo?.limitStatus === 'uncapped' && (
         <div
           role="alert"
           data-testid="byo-uncapped-warning"
@@ -378,9 +392,11 @@ export function ByoGeneratePanel({
           </div>
           {hasKey && keyInfo ? (
             <p className="font-mono text-[10.5px] text-[#94A3B8]">
-              {keyInfo.limit !== null
-                ? `Cap: $${keyInfo.limit.toFixed(2)} · Rem: $${(keyInfo.limitRemaining ?? 0).toFixed(2)}`
-                : 'Cap: UNLIMITED (null)'}
+              {keyInfo.limitStatus === 'unknown'
+                ? 'Cap: UNVERIFIED (blocked)'
+                : keyInfo.limit !== null
+                  ? `Cap: $${keyInfo.limit.toFixed(2)} · Rem: $${(keyInfo.limitRemaining ?? 0).toFixed(2)}`
+                  : 'Cap: UNLIMITED (null)'}
               {keyInfo.expiresAt ? ` · Exp: ${keyInfo.expiresAt.slice(0, 10)}` : ''}
             </p>
           ) : (
@@ -511,7 +527,12 @@ export function ByoGeneratePanel({
             )}
             <button
               type="button"
-              disabled={running || !hasKey || sanitizedPreview.text.length < 20}
+              disabled={
+                running ||
+                !hasKey ||
+                keyInfo?.limitStatus === 'unknown' ||
+                sanitizedPreview.text.length < 20
+              }
               onClick={() => void handleStartGeneration()}
               className="inline-flex items-center gap-1.5 rounded-md bg-[#10B981] px-4 py-1.5 text-xs font-semibold text-[#041410] transition-colors hover:bg-[#34D399] disabled:cursor-not-allowed disabled:bg-[#1E293B] disabled:text-[#64748B]"
             >

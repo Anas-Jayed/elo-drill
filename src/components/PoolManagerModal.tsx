@@ -406,7 +406,7 @@ export function PoolManagerModal({
     details: string[];
     fixPrompt?: string;
     /** Idea #5: per-file import sanity badges (success notices only). */
-    quality?: { name: string; metrics: PoolQualitySummary; isPrivate?: boolean }[];
+    quality?: { name: string; metrics: PoolQualitySummary; meta?: DeckPackMeta }[];
     /** Idea #7: rescue file download (restore failed AND rollback failed). */
     rescue?: { json: string; filename: string };
   } | null>(null);
@@ -484,7 +484,7 @@ export function PoolManagerModal({
     const linterWarnings: string[] = [];
     // Idea #5: one sanity-badge row per file, analyzed BEFORE merge/dedupe so
     // a good file can't hide a bad one in an aggregate.
-    const qualityRows: { name: string; metrics: PoolQualitySummary; isPrivate?: boolean }[] = [];
+    const qualityRows: { name: string; metrics: PoolQualitySummary; meta?: DeckPackMeta }[] = [];
 
     for (const file of files) {
       if (!file.name.toLowerCase().endsWith('.json') && file.type !== 'application/json') {
@@ -524,11 +524,10 @@ export function PoolManagerModal({
         linterWarnings.push(...lint.warnings.map((msg) => `${file.name} — ${msg}`));
 
         if (parsed.questions.length > 0) {
-          const importedPrivate = isDeckPrivate(parsed.deckPackMeta);
           qualityRows.push({
             name: file.name,
             metrics: analyzePoolQuestions(parsed.questions),
-            isPrivate: importedPrivate,
+            meta: parsed.deckPackMeta,
           });
           const resolvedCategory =
             importTargetCategory !== '__auto__'
@@ -658,7 +657,7 @@ export function PoolManagerModal({
       {
         name: label,
         metrics: analyzePoolQuestions(parsed.questions),
-        isPrivate: isDeckPrivate(parsed.deckPackMeta),
+        meta: parsed.deckPackMeta,
       },
     ];
 
@@ -857,7 +856,7 @@ export function PoolManagerModal({
             ...lint.warnings.slice(0, 4),
           ],
           quality: [
-            { name: item.name, metrics: analyzePoolQuestions(parsed.questions), isPrivate: false },
+            { name: item.name, metrics: analyzePoolQuestions(parsed.questions), meta: communityMeta },
           ],
         });
       } else {
@@ -877,7 +876,7 @@ export function PoolManagerModal({
             ...lint.warnings.slice(0, 4),
           ],
           quality: [
-            { name: item.name, metrics: analyzePoolQuestions(parsed.questions), isPrivate: false },
+            { name: item.name, metrics: analyzePoolQuestions(parsed.questions), meta: communityMeta },
           ],
         });
       }
@@ -1572,7 +1571,7 @@ export function PoolManagerModal({
                   {
                     name: title,
                     metrics: analyzePoolQuestions(questions),
-                    isPrivate: isDeckPrivate(meta),
+                    meta,
                   },
                 ],
               });
@@ -1705,12 +1704,10 @@ export function PoolManagerModal({
                 </button>
               )}
             </div>
-            {statusNotice.quality?.map(({ name, metrics: m, isPrivate }, i) => {
+            {statusNotice.quality?.map(({ name, metrics: m, meta }, i) => {
               const flags = getPoolQualityFlags(m);
               const warnings = getPoolQualityWarnings(m);
-              const reportGate = checkDeckFeatureGate('bug_report', {
-                shareable: !isPrivate,
-              });
+              const reportGate = checkDeckFeatureGate('bug_report', meta);
               const badgeClass = (warned: boolean) =>
                 `inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 ${
                   warned

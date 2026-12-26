@@ -1548,3 +1548,134 @@ test('computeExamReadinessPrediction outermost sigmaShift quadrature widens /20 
 function extractTopicsLocal(pool: PoolQuestion[]): string[] {
   return [...new Set(pool.map((q) => q.topic))];
 }
+
+// ---------------------------------------------------------------------------
+// B-11: 21-node Gaussian shift quadrature (Track 2, Task 3)
+// ---------------------------------------------------------------------------
+
+import { buildExamShiftQuadrature } from '../src/engine/psychometrics';
+
+function makeShiftTestPool(itemCount: number, elo: number, sd: number): PoolQuestion[] {
+  // Single-topic pool with `itemCount` twins spread around `elo` so the
+  // per-item posterior has the requested difficulty uncertainty sd.
+  return Array.from({ length: itemCount }, (_, i): PoolQuestion => ({
+    id: `t1-${i}`,
+    conceptId: `c1-${i}`,
+    topic: 'Topic A',
+    elo: elo + (i - (itemCount - 1) / 2) * sd * 10,
+    isMultiSelect: false,
+    question: `Q-${i}`,
+    codeSnippet: null,
+    options: ['a', 'b', 'c', 'd'],
+    correctIndices: [0],
+    explanation: 'e',
+  }));
+}
+
+test('buildExamShiftQuadrature: 21 nodes normalize to weights summing to 1 within 1e-9', () => {
+  const nodes21 = buildExamShiftQuadrature(0.5);
+  assert.equal(nodes21.length, 21);
+  const wSum = nodes21.reduce((s, n) => s + n.weight, 0);
+  assert.ok(Math.abs(wSum - 1) < 1e-9, `weight sum ${wSum}`);
+
+  // Symmetric grid on [-4, 4] sigma scaled to Elo: z_k * 0.5 * 200 = z_k * 100.
+  assert.ok(Math.abs(nodes21[0]!.deltaElo - -400) < 1e-9);
+  assert.ok(Math.abs(nodes21[10]!.deltaElo) < 1e-9); // center node at z=0
+  assert.ok(Math.abs(nodes21[20]!.deltaElo - 400) < 1e-9);
+  // Center node carries the largest weight (Gaussian kernel peak).
+  const wMax = Math.max(...nodes21.map((n) => n.weight));
+  assert.equal(nodes21[10]!.weight, wMax);
+
+  // Moment convergence: the normalized discrete measure must reproduce the
+  // standard normal moments E[Z]=0 and E[Z^2]=1. This catches truncation and
+  // weight-normalization errors that a 21-vs-41 node comparison (both grids
+  // span the same ±4 sigma window) structurally cannot see.
+  const m1 = nodes21.reduce((s, n) => s + (n.deltaElo / 100) * n.weight, 0);
+  const m2 = nodes21.reduce((s, n) => s + ((n.deltaElo / 100) ** 2) * n.weight, 0);
+  assert.ok(Math.abs(m1) < 1e-12, `first moment ${m1}`);
+  assert.ok(Math.abs(m2 - 1) < 1e-3, `second moment ${m2}`);
+
+  // Degenerate sigmaShift keeps the single-node exact path.
+  const zero = buildExamShiftQuadrature(0);
+  assert.equal(zero.length, 1);
+  assert.equal(zero[0]!.deltaElo, 0);
+  assert.equal(zero[0]!.weight, 1);
+});
+
+test('computeExamReadinessPrediction: PMF sums to 1 and 21-node matches 41-node within 1e-3', () => {
+  const pool = makeShiftTestPool(20, 1200, 0.15);
+  const prog = createInitialProgress(['Topic A']);
+  const base = { sigmaShift: 0.5, sigmaB: 0.15, nowMs: STEP4_NOW };
+
+  const r21 = computeExamReadinessPrediction(pool, prog, 0, base);
+  const r41 = computeExamReadinessPrediction(pool, prog, 0, {
+    ...base,
+    shiftQuadratureNodes: 41,
+  });
+
+  // PMF is a proper distribution.
+  const sum = r21.pmf.reduce((s, p) => s + p, 0);
+  assert.ok(Math.abs(sum - 1) < 1e-9, `pmf sum ${sum}`);
+
+  // 21-node vs 41-node convergence: per-bin delta < 1e-3.
+  assert.equal(r21.pmf.length, r41.pmf.length);
+  let maxDelta = 0;
+  for (let k = 0; k < r21.pmf.length; k++) {
+    maxDelta = Math.max(maxDelta, Math.abs(r21.pmf[k]! - r41.pmf[k]!));
+  }
+  assert.ok(maxDelta < 1e-3, `21 vs 41 node max delta ${maxDelta}`);
+});
+
+test('computeExamReadinessPrediction: 40-item exam with sigmaShift=0.5 PMF is smooth, spike-free', () => {
+  // The old 3-point Gauss-Hermite rule left three ISOLATED spikes at
+  // ±√3·σ·200 Elo (±173): side spikes at ~1/4 of the center height with
+  // near-zero neighbors. The 21-node grid must produce a smooth PMF whose
+  // modes are broad plateau shoulders, never isolated atoms.
+  const pool = makeShiftTestPool(40, 1200, 0.15);
+  const pred = computeExamReadinessPrediction(pool, createInitialProgress(['Topic A']), 0, {
+    nowMs: STEP4_NOW,
+    targetN: 40,
+    sigmaShift: 0.5,
+    sigmaB: 0.15,
+  });
+  const pmf = pred.pmf;
+  const maxP = Math.max(...pmf);
+  assert.ok(maxP > 0);
+  assert.ok(Math.abs(pmf.reduce((s, p) => s + p, 0) - 1) < 1e-9);
+
+  // Collect interior local maxima with non-negligible mass (> 1% of peak).
+  const peaks: number[] = [];
+  for (let k = 0; k < pmf.length; k++) {
+    const p = pmf[k]!;
+    if (p < 0.01 * maxP) continue;
+    const prev = k > 0 ? pmf[k - 1]! : -1;
+    const next = k < pmf.length - 1 ? pmf[k + 1]! : -1;
+    if (p >= prev && p > next) peaks.push(k);
+  }
+  assert.ok(peaks.length >= 1 && peaks.length <= 2, `expected 1-2 modes, got ${peaks.length}`);
+
+  // No mode is a spike: both neighbours of every mode carry >= 50% of its mass.
+  for (const k of peaks) {
+    const p = pmf[k]!;
+    const prev = k > 0 ? pmf[k - 1]! : 0;
+    const next = k < pmf.length - 1 ? pmf[k + 1]! : 0;
+    assert.ok(Math.min(prev, next) >= 0.5 * p, `spike at bin ${k}: ${prev} < ${next} vs ${p}`);
+  }
+
+  // All significant modes are broad shoulders of one distribution: the second
+  // mode (if any) reaches >= 90% of the tallest (isolated GH side-spikes sat
+  // at ~25% of the center because of the 1/6 vs 2/3 weight split).
+  const peakMasses = peaks.map((k) => pmf[k]!);
+  assert.ok(Math.min(...peakMasses) >= 0.9 * maxP);
+
+  // Bulk smoothness: inside the 5%-of-peak mass region no interior adjacent-bin
+  // jump exceeds 20% of the peak (a quadrature atom would punch a much bigger
+  // hole; boundary bins are excluded — support edges thin naturally).
+  for (let k = 1; k < pmf.length - 1; k++) {
+    if (pmf[k]! < 0.05 * maxP && pmf[k - 1]! < 0.05 * maxP) continue;
+    assert.ok(
+      Math.abs(pmf[k]! - pmf[k - 1]!) < 0.2 * maxP,
+      `adjacent jump at bin ${k}: ${Math.abs(pmf[k]! - pmf[k - 1]!)}`
+    );
+  }
+});

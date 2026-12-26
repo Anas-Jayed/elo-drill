@@ -67,14 +67,58 @@ try {
   process.exit(1);
 }
 
-// Verify strict production CSP meta tag is present in dist/index.html (Milestone 4).
+// Verify strict production CSP meta tag via exact directive parsing (B-16 / NB-21).
+function parseCspDirectives(cspContent) {
+  const directives = new Map();
+  for (const part of cspContent.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const tokens = trimmed.split(/\s+/);
+    const name = tokens[0].toLowerCase();
+    const value = tokens.slice(1).join(' ');
+    if (directives.has(name)) {
+      return { error: `duplicate CSP directive "${name}"` };
+    }
+    directives.set(name, value);
+  }
+  return { directives };
+}
+
 const indexHtml = await readFile(join(distDir, 'index.html'), 'utf8');
-if (
-  !indexHtml.includes('http-equiv="Content-Security-Policy"') ||
-  !indexHtml.includes("script-src 'self'") ||
-  !indexHtml.includes("connect-src 'self' https://openrouter.ai")
-) {
-  violations.push(`${join(distDir, 'index.html')}: missing or weakened production Content-Security-Policy meta tag`);
+const cspMatches = [
+  ...indexHtml.matchAll(
+    /<meta\b[^>]*http-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy')[^>]*content\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>/gi
+  ),
+];
+if (cspMatches.length !== 1) {
+  violations.push(
+    `${join(distDir, 'index.html')}: expected exactly 1 production Content-Security-Policy meta tag (found ${cspMatches.length})`
+  );
+} else {
+  const parsedCsp = parseCspDirectives(cspMatches[0][1] ?? cspMatches[0][2] ?? '');
+  if (parsedCsp.error) {
+    violations.push(`${join(distDir, 'index.html')}: invalid CSP (${parsedCsp.error})`);
+  } else {
+    const expectedExact = {
+      'default-src': "'self'",
+      'script-src': "'self'",
+      'style-src': "'self' 'unsafe-inline' https://fonts.googleapis.com",
+      'font-src': "'self' https://fonts.gstatic.com",
+      'img-src': "'self' data: blob:",
+      'connect-src': "'self' https://openrouter.ai",
+      'object-src': "'none'",
+      'base-uri': "'self'",
+      'form-action': "'none'",
+    };
+    for (const [dirName, expectedVal] of Object.entries(expectedExact)) {
+      const actualVal = parsedCsp.directives.get(dirName);
+      if (actualVal !== expectedVal) {
+        violations.push(
+          `${join(distDir, 'index.html')}: CSP "${dirName}" mismatch (expected "${expectedVal}", got "${actualVal ?? '<missing>'}")`
+        );
+      }
+    }
+  }
 }
 
 for await (const file of walk(distDir)) {

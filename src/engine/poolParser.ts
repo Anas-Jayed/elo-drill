@@ -213,6 +213,8 @@ export function repairInvalidEscapes(input: string): string {
   return out;
 }
 
+const FORBIDDEN_POOL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function validateQuestionItem(
   item: unknown,
   index: number
@@ -230,6 +232,12 @@ function validateQuestionItem(
     typeof rec.conceptId === 'string' && rec.conceptId.trim().length > 0
       ? rec.conceptId.trim()
       : id;
+
+  if (FORBIDDEN_POOL_KEYS.has(id) || FORBIDDEN_POOL_KEYS.has(conceptId)) {
+    return {
+      error: `Item #${index + 1}: "id" and "conceptId" cannot use forbidden prototype property names.`,
+    };
+  }
 
   const topic =
     typeof rec.topic === 'string' && rec.topic.trim().length > 0

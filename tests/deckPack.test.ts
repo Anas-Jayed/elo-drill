@@ -8,9 +8,12 @@ import test from 'node:test';
 import {
   buildDeckPackV1,
   buildQuestionProvenanceMap,
+  canPublish,
   checkDeckFeatureGate,
   DECKPACK_FORMAT,
   DECKPACK_FORMAT_VERSION,
+  getSharingBlockers,
+  isAllowedPublishableLicense,
   isDeckPrivate,
   isDeckPublishable,
   isValidDeckUuid,
@@ -298,4 +301,86 @@ test('Private deck feature gates block share_link, calibration, bug_report, exem
   const backupGate = checkDeckFeatureGate('local_backup', privMeta);
   assert.equal(backupGate.allowed, true);
   assert.match(backupGate.backupLabel ?? '', /Private/i);
+});
+
+test('B-15 fail-closed privacy: missing meta, unknown origin, non-allowlisted SPDX license, missing provenance, prototype keys, and same-deck downgrade preservation', () => {
+  // 1. Missing meta / missing shareable / unknown origin MUST fail closed on every non-backup feature
+  assert.equal(isDeckPrivate(null), true);
+  assert.equal(isDeckPrivate(undefined), true);
+  assert.equal(isDeckPrivate({}), true);
+  assert.equal(isDeckPrivate({ shareable: true }), true, 'missing origin must fail closed');
+  assert.equal(isDeckPrivate({ shareable: true, origin: 'unknown' }), true);
+  assert.equal(checkDeckFeatureGate('calibration', null).allowed, false);
+  assert.equal(checkDeckFeatureGate('calibration', { shareable: true, origin: 'unknown' }).allowed, false);
+  assert.equal(checkDeckFeatureGate('bug_report', undefined).allowed, false);
+  assert.equal(checkDeckFeatureGate('exemplar_prompt', { shareable: true }).allowed, false);
+  assert.equal(checkDeckFeatureGate('share_link', { shareable: true, origin: 'unknown', license: 'CC-BY-4.0' }).allowed, false);
+
+  // 2. SPDX license allowlist rejects UNLICENSED / proprietary strings
+  assert.equal(isAllowedPublishableLicense('CC-BY-4.0'), true);
+  assert.equal(isAllowedPublishableLicense('MIT'), true);
+  assert.equal(isAllowedPublishableLicense('UNLICENSED'), false);
+  assert.equal(isAllowedPublishableLicense('LicenseRef-Proprietary'), false);
+  assert.equal(isAllowedPublishableLicense('All-Rights-Reserved'), false);
+  assert.equal(
+    canPublish({ shareable: true, origin: 'manual', license: 'UNLICENSED' }),
+    false
+  );
+  assert.ok(
+    getSharingBlockers({ shareable: true, origin: 'manual', license: 'LicenseRef-Proprietary' }).length > 0
+  );
+
+  // 3. Missing provenance coverage for any question in the pool fails closed
+  const pubMeta = {
+    deckId: '11111111-1111-4111-8111-111111111111',
+    shareable: true,
+    license: 'CC-BY-4.0',
+    origin: 'community' as const,
+  };
+  const partialProv = buildQuestionProvenanceMap([SAMPLE_Q], pubMeta); // omits SAMPLE_Q_TWIN!
+  assert.equal(isDeckPrivate(pubMeta, partialProv, [SAMPLE_Q, SAMPLE_Q_TWIN]), true);
+  assert.equal(canPublish(pubMeta, partialProv, [SAMPLE_Q, SAMPLE_Q_TWIN]), false);
+  assert.equal(checkDeckFeatureGate('calibration', pubMeta, partialProv, [SAMPLE_Q, SAMPLE_Q_TWIN]).allowed, false);
+
+  // 4. buildDeckPackV1 downgrades unpublishable or partially-provenanced decks to shareable:false, license:null
+  const downgraded = buildDeckPackV1({
+    questions: [SAMPLE_Q, SAMPLE_Q_TWIN],
+    title: 'Partial Provenance Export',
+    meta: pubMeta,
+    provenance: partialProv,
+  });
+  assert.equal(downgraded.shareable, false);
+  assert.equal(downgraded.license, null);
+
+  const downgradedUnlicensed = buildDeckPackV1({
+    questions: [SAMPLE_Q],
+    title: 'Proprietary Export',
+    meta: { ...pubMeta, license: 'UNLICENSED' },
+  });
+  assert.equal(downgradedUnlicensed.shareable, false);
+  assert.equal(downgradedUnlicensed.license, null);
+
+  // 5. Same-deck update cannot promote a previously private/past-paper question to shareable:true
+  const sameDeckId = '33333333-3333-4333-8333-333333333333';
+  const sameDeckMerge = mergeQuestionPoolsWithProvenance({
+    existing: [SAMPLE_Q],
+    existingMeta: { deckId: sameDeckId, shareable: false, origin: 'past-paper' },
+    incoming: [{ ...SAMPLE_Q, question: 'Updated text' }],
+    incomingMeta: { deckId: sameDeckId, shareable: true, origin: 'manual' },
+  });
+  assert.equal(sameDeckMerge.mergedShareable, false);
+  assert.equal(sameDeckMerge.mergedOrigin, 'past-paper');
+  assert.equal(sameDeckMerge.provenance[SAMPLE_Q.id].shareable, false);
+  assert.equal(sameDeckMerge.provenance[SAMPLE_Q.id].origin, 'past-paper');
+
+  // 6. Prototype-pollution keys (__proto__, constructor, prototype) rejected by poolParser
+  const protoParsed = parseQuestionsJson(
+    JSON.stringify([
+      { ...SAMPLE_Q, id: '__proto__' },
+      { ...SAMPLE_Q, id: 'ok-1', conceptId: 'constructor' },
+      { ...SAMPLE_Q, id: 'prototype' },
+    ])
+  );
+  assert.equal(protoParsed.questions.length, 0);
+  assert.equal(protoParsed.errors.length, 3);
 });

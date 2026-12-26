@@ -24,6 +24,7 @@ import {
   type FormAggregateCounts,
   type LinkedFormSpec,
 } from './calibrationEstimator';
+import { estimateExpectedTimeMs } from './behaviorTelemetry';
 import { questionKey } from './mistakeNotebook';
 import { isRestoreBlocked } from './storage';
 
@@ -38,6 +39,39 @@ export const CALIBRATION_MIN_WAVE_BLOCKS = 20;
 export const CALIBRATION_MIN_DISTRACTOR_PUBLISH_COUNT = 5;
 /** Opus Round 4 guidance: 200 blocks/form (not 100) is the usable threshold for hard items (~1450 Elo). */
 export const CALIBRATION_USABLE_BLOCKS_HARD_ITEMS = 200;
+
+/**
+ * NB-19 rapid-response guard: a response is flagged `rapid` when it was
+ * submitted faster than `CALIBRATION_RAPID_TIME_RATIO` (15%) of the item's
+ * estimated solve time (`estimateExpectedTimeMs`). A block whose total rapid
+ * count REACHES `CALIBRATION_MAX_RAPID_PER_BLOCK` (3) is rejected by both
+ * the payload builder and the strict validator as suspected rapid-click
+ * gaming — admissible blocks carry at most 2 rapid responses.
+ */
+export const CALIBRATION_MAX_RAPID_PER_BLOCK = 3;
+export const CALIBRATION_RAPID_TIME_RATIO = 0.15;
+
+/**
+ * NB-20 replay-protection batch id: 22 URL-safe chars (`[A-Za-z0-9_-]{22}`,
+ * 132 bits of entropy) generated per completed block. The reference collector
+ * keeps a `seenBatches` set and rejects any second ingest of the same
+ * `batchId` (replay dedup). Optional on the wire for backward compatibility.
+ */
+export const CALIBRATION_BATCH_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+const BATCH_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+
+export function generateCalibrationBatchId(): string {
+  const bytes = new Uint8Array(22);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 22; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  // 256 % 64 === 0, so the modulo mapping is unbiased over the 64-char alphabet.
+  let out = '';
+  for (let i = 0; i < 22; i++) out += BATCH_ID_ALPHABET[bytes[i] % 64];
+  return out;
+}
 
 export const CALIBRATION_PREF_STORAGE_KEY = 'elo_drill_calibration_pref_v1';
 
@@ -62,6 +96,20 @@ export interface CalibrationBlockItemV1 {
    * OMITTED unless the student explicitly opted into `distractorOptIn`.
    */
   readonly selectedCanonicalIndex?: number;
+  /**
+   * NB-19 rapid-response flag: `1` when the response was submitted in under
+   * `CALIBRATION_RAPID_TIME_RATIO` (15%) of the item's expected solve time
+   * (or when the client explicitly flagged it). OMITTED when neither an
+   * explicit flag nor a usable `elapsedMs` was supplied.
+   */
+  readonly rapid?: 0 | 1;
+  /**
+   * NB-20 selection bitmask over the 4 canonical options (bit `i` = option
+   * `i` selected): `0` = skipped and `15` = rejected are reserved sentinels
+   * that the strict validator rejects; admissible values are `1..14`.
+   * OMITTED when no selection information is available.
+   */
+  readonly pickMask?: number;
 }
 
 export interface CalibrationBlockV1 {
@@ -81,6 +129,12 @@ export interface CalibrationBlockV1 {
   readonly items: readonly CalibrationBlockItemV1[];
   /** Optional classroom wave tag for higher-trust cohort calibration. */
   readonly classCode?: string;
+  /**
+   * NB-20 replay-protection id (`[A-Za-z0-9_-]{22}`), auto-generated per
+   * completed block. The reference collector rejects a repeated `batchId`.
+   * Optional on the wire for backward compatibility with pre-NB-20 payloads.
+   */
+  readonly batchId?: string;
 }
 
 export interface CalibrationFormSpec {
@@ -114,6 +168,18 @@ export interface CalibrationAnswerInput {
   readonly position: number;
   /** Selected canonical option indices (non-empty — skips are strictly rejected). */
   readonly selectedCanonicalIndices: readonly number[];
+  /**
+   * NB-19: wall-clock time in ms the student spent on this item (from block
+   * start to submission). When finite and >= 0, the payload builder derives
+   * `rapid = elapsedMs < CALIBRATION_RAPID_TIME_RATIO * expectedMs ? 1 : 0`.
+   * Optional; omitted elapsed times simply leave `rapid` unset on the item.
+   */
+  readonly elapsedMs?: number;
+  /**
+   * NB-19: explicit client-side rapid flag. Takes precedence over any
+   * `elapsedMs`-derived detection when present (`0` or `1`).
+   */
+  readonly rapid?: 0 | 1;
 }
 
 const CLASS_CODE_RE = /^[a-zA-Z0-9_-]{3,24}$/;
@@ -263,10 +329,20 @@ export function buildLinkedCalibrationForms(
   };
 }
 
+/**
+ * Set equality with duplicate tolerance: `[0, 0]` and `[0]` denote the same
+ * selection set. The previous length-first check wrongly accepted
+ * `[0, 0] === [0, 1]` (same length, every element of `a` present in `b`),
+ * which could mark a duplicated wrong selection as correct.
+ */
 function setsEqual(a: readonly number[], b: readonly number[]): boolean {
-  if (a.length !== b.length) return false;
+  const setA = new Set(a);
   const setB = new Set(b);
-  return a.every((v) => setB.has(v));
+  if (setA.size !== setB.size) return false;
+  for (const v of setA) {
+    if (!setB.has(v)) return false;
+  }
+  return true;
 }
 
 /**
@@ -301,7 +377,10 @@ export function buildCalibrationBlockPayload(params: {
     };
   }
 
-  const answerByPos = new Map<number, readonly number[]>();
+  const answerByPos = new Map<
+    number,
+    { sel: readonly number[]; elapsedMs?: number; rapid?: 0 | 1 }
+  >();
   for (const ans of params.answers) {
     if (!Number.isInteger(ans.position) || ans.position < 0 || ans.position >= CALIBRATION_FORM_LENGTH) {
       return { ok: false, error: `Invalid item position: ${ans.position}` };
@@ -316,7 +395,29 @@ export function buildCalibrationBlockPayload(params: {
     if (!uniqueSel.every((idx) => Number.isInteger(idx) && idx >= 0 && idx <= 3)) {
       return { ok: false, error: `Invalid option index at position ${ans.position}.` };
     }
-    answerByPos.set(ans.position, uniqueSel);
+    // NB-20: selecting ALL 4 options yields pickMask 15, the reserved
+    // "rejected" sentinel the strict validator refuses — degenerate all-select
+    // answers are rejected here instead of silently polluting the aggregate.
+    if (uniqueSel.length === 4) {
+      return {
+        ok: false,
+        error: `Selecting every option at position ${ans.position} is not a valid calibration answer (pickMask 15 is reserved).`,
+      };
+    }
+    if (ans.rapid !== undefined && ans.rapid !== 0 && ans.rapid !== 1) {
+      return { ok: false, error: `Invalid rapid flag at position ${ans.position}.` };
+    }
+    if (
+      ans.elapsedMs !== undefined &&
+      (!Number.isFinite(ans.elapsedMs) || ans.elapsedMs < 0)
+    ) {
+      return { ok: false, error: `Invalid elapsedMs at position ${ans.position}.` };
+    }
+    answerByPos.set(ans.position, {
+      sel: uniqueSel,
+      ...(ans.elapsedMs !== undefined ? { elapsedMs: ans.elapsedMs } : {}),
+      ...(ans.rapid !== undefined ? { rapid: ans.rapid } : {}),
+    });
   }
 
   if (answerByPos.size !== CALIBRATION_FORM_LENGTH) {
@@ -325,12 +426,28 @@ export function buildCalibrationBlockPayload(params: {
 
   const items: CalibrationBlockItemV1[] = [];
   let totalScore = 0;
+  let rapidCount = 0;
 
   for (let pos = 0; pos < CALIBRATION_FORM_LENGTH; pos++) {
     const q = params.form.questions[pos];
-    const sel = answerByPos.get(pos)!;
+    const { sel, elapsedMs, rapid } = answerByPos.get(pos)!;
     const isCorrect: 0 | 1 = setsEqual(sel, q.correctIndices) ? 1 : 0;
     totalScore += isCorrect;
+
+    // NB-19 rapid detection: an explicit client flag wins; otherwise derive it
+    // from elapsedMs vs 15% of the item's estimated solve time.
+    let rapidFlag: 0 | 1 | undefined;
+    if (rapid !== undefined) {
+      rapidFlag = rapid;
+    } else if (elapsedMs !== undefined) {
+      rapidFlag = elapsedMs < CALIBRATION_RAPID_TIME_RATIO * estimateExpectedTimeMs(q) ? 1 : 0;
+    }
+    if (rapidFlag === 1) rapidCount += 1;
+
+    // NB-20 selection bitmask over the 4 canonical options (bit i = option i).
+    let pickMask = 0;
+    for (const idx of sel) pickMask |= 1 << idx;
+
     const item: CalibrationBlockItemV1 = {
       position: pos,
       questionKey: params.form.questionKeys[pos],
@@ -338,8 +455,18 @@ export function buildCalibrationBlockPayload(params: {
       ...(params.consent.distractorOptIn && !q.isMultiSelect && sel.length === 1
         ? { selectedCanonicalIndex: sel[0] }
         : {}),
+      ...(rapidFlag !== undefined ? { rapid: rapidFlag } : {}),
+      pickMask,
     };
     items.push(item);
+  }
+
+  // NB-19: reject suspected rapid-click gaming BEFORE emitting a payload.
+  if (rapidCount >= CALIBRATION_MAX_RAPID_PER_BLOCK) {
+    return {
+      ok: false,
+      error: `Block rejected: ${rapidCount} rapid responses detected (limit: fewer than ${CALIBRATION_MAX_RAPID_PER_BLOCK}).`,
+    };
   }
 
   const classCode = sanitizeClassCode(params.consent.classCode);
@@ -354,6 +481,7 @@ export function buildCalibrationBlockPayload(params: {
     totalScore,
     items,
     ...(classCode ? { classCode } : {}),
+    batchId: generateCalibrationBatchId(),
   };
 
   return { ok: true, payload };
@@ -401,6 +529,34 @@ export function buildSampleCalibrationPayloadPreview(params: {
   };
 }
 
+/**
+ * NB-19/NB-20 strict allowlists: ONLY these top-level and per-item keys may
+ * appear in a wire payload. Anything else (e.g. `theta`, `elo`, `timestamp`,
+ * `userId`, `university`, `deckName`) is a hard rejection — the aggregate-only
+ * privacy contract must be structurally enforced, not conventionally assumed.
+ */
+const CALIBRATION_BLOCK_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
+  'format',
+  'formatVersion',
+  'deckId',
+  'formId',
+  'formHash',
+  'wave',
+  'itemCount',
+  'totalScore',
+  'items',
+  'classCode',
+  'batchId',
+]);
+const CALIBRATION_BLOCK_ITEM_KEYS: ReadonlySet<string> = new Set([
+  'position',
+  'questionKey',
+  'isCorrect',
+  'selectedCanonicalIndex',
+  'rapid',
+  'pickMask',
+]);
+
 /** Validate an incoming `CalibrationBlockV1` against a known `CalibrationFormSpec`. */
 export function validateCalibrationBlockPayload(
   payload: unknown,
@@ -410,6 +566,14 @@ export function validateCalibrationBlockPayload(
     return { ok: false, error: 'Payload must be an object.' };
   }
   const p = payload as Record<string, unknown>;
+
+  // Strict unknown-key allowlist (top level)
+  for (const key of Object.keys(p)) {
+    if (!CALIBRATION_BLOCK_TOP_LEVEL_KEYS.has(key)) {
+      return { ok: false, error: `Unknown top-level field "${key}" is not allowed in calibration payloads.` };
+    }
+  }
+
   if (p.format !== CALIBRATION_BLOCK_FORMAT) {
     return { ok: false, error: 'Unsupported calibration block format.' };
   }
@@ -437,12 +601,27 @@ export function validateCalibrationBlockPayload(
   if (p.classCode !== undefined && sanitizeClassCode(String(p.classCode)) !== p.classCode) {
     return { ok: false, error: 'Invalid classCode format.' };
   }
+  // NB-20: batchId is optional (pre-NB-20 payloads) but when present must be
+  // exactly 22 URL-safe chars.
+  if (p.batchId !== undefined && (typeof p.batchId !== 'string' || !CALIBRATION_BATCH_ID_RE.test(p.batchId))) {
+    return { ok: false, error: 'batchId must match [A-Za-z0-9_-]{22}.' };
+  }
 
   let computedScore = 0;
+  let rapidTotal = 0;
   for (let pos = 0; pos < CALIBRATION_FORM_LENGTH; pos++) {
     const it = p.items[pos] as Record<string, unknown> | undefined;
-    if (!it || typeof it !== 'object') {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) {
       return { ok: false, error: `Invalid item at position ${pos}.` };
+    }
+    // Strict unknown-key allowlist (per item)
+    for (const key of Object.keys(it)) {
+      if (!CALIBRATION_BLOCK_ITEM_KEYS.has(key)) {
+        return {
+          ok: false,
+          error: `Unknown item field "${key}" at position ${pos} is not allowed in calibration payloads.`,
+        };
+      }
     }
     if (it.position !== pos) {
       return { ok: false, error: `Item at index ${pos} has position ${String(it.position)}.` };
@@ -461,7 +640,52 @@ export function validateCalibrationBlockPayload(
     ) {
       return { ok: false, error: `Invalid selectedCanonicalIndex at position ${pos}.` };
     }
+    // NB-19: rapid flag must be exactly 0 or 1 when present.
+    if (it.rapid !== undefined && it.rapid !== 0 && it.rapid !== 1) {
+      return { ok: false, error: `rapid must be 0 or 1 at position ${pos}.` };
+    }
+    if (it.rapid === 1) rapidTotal += 1;
+    // B-09: pickMask must be an integer in 1..14 — 0 (skipped) and 15
+    // (reserved "rejected" sentinel) are hard rejections; when present it must
+    // also match `isCorrect` against the canonical form key and any single-select
+    // `selectedCanonicalIndex` so forged `isCorrect` claims are rejected.
+    if (it.pickMask !== undefined) {
+      if (
+        !Number.isInteger(it.pickMask) ||
+        (it.pickMask as number) < 1 ||
+        (it.pickMask as number) > 14
+      ) {
+        return { ok: false, error: `pickMask must be an integer in 1..14 at position ${pos}.` };
+      }
+      const q = expectedForm.questions[pos];
+      let expectedCorrectMask = 0;
+      for (const idx of q.correctIndices) expectedCorrectMask |= 1 << idx;
+      const derivedCorrect: 0 | 1 = it.pickMask === expectedCorrectMask ? 1 : 0;
+      if (it.isCorrect !== derivedCorrect) {
+        return {
+          ok: false,
+          error: `pickMask (${String(it.pickMask)}) disagrees with isCorrect (${String(it.isCorrect)}) at position ${pos}.`,
+        };
+      }
+      if (
+        it.selectedCanonicalIndex !== undefined &&
+        it.pickMask !== (1 << (it.selectedCanonicalIndex as number))
+      ) {
+        return {
+          ok: false,
+          error: `pickMask (${String(it.pickMask)}) disagrees with selectedCanonicalIndex at position ${pos}.`,
+        };
+      }
+    }
     computedScore += it.isCorrect;
+  }
+
+  // NB-19: reject suspected rapid-click gaming blocks.
+  if (rapidTotal >= CALIBRATION_MAX_RAPID_PER_BLOCK) {
+    return {
+      ok: false,
+      error: `Block rejected: ${rapidTotal} rapid responses detected (limit: fewer than ${CALIBRATION_MAX_RAPID_PER_BLOCK}).`,
+    };
   }
 
   if (p.totalScore !== computedScore) {
@@ -485,6 +709,8 @@ export class ReferenceAggregateCollector {
   private readonly formMap: Map<string, CalibrationFormSpec>;
   private readonly waveCounts = new Map<string, { counts: number[][][]; totalBlocks: number }>();
   private readonly waveOptionCounts = new Map<string, number[][]>();
+  /** NB-20: replay-protection — batchIds already folded into the aggregates. */
+  private readonly seenBatches = new Set<string>();
 
   constructor(forms: readonly CalibrationFormSpec[]) {
     this.formMap = new Map(forms.map((f) => [f.formId, f]));
@@ -506,6 +732,16 @@ export class ReferenceAggregateCollector {
     if (!validated.ok) return validated;
 
     const { block } = validated;
+
+    // NB-20 replay dedup: a batchId that was already folded in is rejected
+    // (the same block cannot be counted twice), BEFORE any aggregate mutation.
+    if (block.batchId !== undefined) {
+      if (this.seenBatches.has(block.batchId)) {
+        return { ok: false, error: `Duplicate batchId (replay rejected): ${block.batchId}` };
+      }
+      this.seenBatches.add(block.batchId);
+    }
+
     const key = this.waveKey(block.wave, block.formId, block.classCode);
     let bucket = this.waveCounts.get(key);
     if (!bucket) {

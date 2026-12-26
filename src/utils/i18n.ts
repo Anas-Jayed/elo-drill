@@ -513,6 +513,9 @@ export const UI_TEXT = {
     byoUncappedKeyTitle: 'Warning: Your OpenRouter key has NO spending limit (limit: null)!',
     byoUncappedKeyBody:
       'This key is uncapped on OpenRouter. Disconnect and reconnect with a spending limit, or set a limit in your OpenRouter dashboard before generating.',
+    byoUnknownLimitTitle: 'Blocked: Could not verify your OpenRouter key spending limit',
+    byoUnknownLimitBody:
+      'Checking /api/v1/key failed or timed out, so generation is blocked for your safety. Disconnect and reconnect OpenRouter to verify your cap.',
     byoModelLabel: 'Model (verified price)',
     byoRefreshPricesBtn: 'Refresh live prices',
     byoNoVerifiedModelsMsg: 'No models with verified finite pricing returned by OpenRouter.',
@@ -1023,6 +1026,9 @@ export const UI_TEXT = {
     byoUncappedKeyTitle: 'Attention : votre clé OpenRouter n’a AUCUN plafond de dépense (limit: null) !',
     byoUncappedKeyBody:
       'Cette clé est illimitée côté OpenRouter. Déconnectez-vous et reconnectez-vous avec un plafond, ou limitez-la dans votre tableau de bord OpenRouter avant de générer.',
+    byoUnknownLimitTitle: 'Bloqué : impossible de vérifier le plafond de votre clé OpenRouter',
+    byoUnknownLimitBody:
+      'La vérification /api/v1/key a échoué ou expiré : la génération est bloquée par sécurité. Déconnectez puis reconnectez OpenRouter pour vérifier votre plafond.',
     byoModelLabel: 'Modèle (tarif vérifié)',
     byoRefreshPricesBtn: 'Actualiser les tarifs',
     byoNoVerifiedModelsMsg: 'Aucun modèle au tarif vérifié renvoyé par OpenRouter.',

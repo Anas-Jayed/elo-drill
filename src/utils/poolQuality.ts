@@ -33,6 +33,16 @@ export interface PoolQualityMetrics extends PoolQualitySummary {
   singleSelectCount: number;
   strictlyLongestKeyCount: number;
   strictlyLongestKeyPct: number;
+  /**
+   * NB-20 length-band advisories (optional so older metrics consumers keep
+   * compiling; always populated by `analyzePoolQuestions`):
+   * - `shortKeyCount`: single-select items whose correct option is BELOW
+   *   1/1.8 of the distractor average length (a short-key tell).
+   * - `centralLengthCue`: closest-to-mean option-length census over
+   *   single-select 4-option items.
+   */
+  shortKeyCount?: number;
+  centralLengthCue?: CentralLengthCueSummary;
   elo: {
     min: number;
     max: number;
@@ -88,6 +98,116 @@ export function exceedsStrictlyLongestDeckGate(
   );
 }
 
+// ---------------------------------------------------------------------------
+// Length-band advisories (Track 2, Task 4 — NB-20)
+// ---------------------------------------------------------------------------
+
+/** A single-select item whose correct option falls outside the 1/1.8..1.8 length band. */
+export type LengthBandViolation = 'long' | 'short';
+
+/**
+ * Classify a single-select item's correct-option length against the distractor
+ * average (trimmed char lengths): `'long'` when correctLen > avgWrong·maxRatio,
+ * `'short'` when correctLen < avgWrong·minRatio, else null. Multi-select and
+ * non-single-answer items are always null (no well-defined "correct length").
+ * Empty distractor averages are null too — ratios against zero are meaningless.
+ */
+export function getLengthBandViolation(
+  q: PoolQuestion,
+  maxRatio = LENGTH_BIAS_RATIO,
+  minRatio = 1 / LENGTH_BIAS_RATIO
+): LengthBandViolation | null {
+  if (q.isMultiSelect || q.correctIndices.length !== 1) return null;
+  const correctIndex = q.correctIndices[0];
+  const correctLen = (q.options[correctIndex] ?? '').trim().length;
+  const wrongLens = q.options
+    .filter((_, idx) => idx !== correctIndex)
+    .map((o) => (o ?? '').trim().length);
+  const avgWrong = wrongLens.reduce((a, b) => a + b, 0) / Math.max(1, wrongLens.length);
+  if (avgWrong <= 0) return null;
+  if (correctLen > avgWrong * maxRatio) return 'long';
+  if (correctLen < avgWrong * minRatio) return 'short';
+  return null;
+}
+
+/**
+ * "Central length cue" census (NB-20): how often the correct option of a
+ * 4-option single-select item is CLOSEST to the mean option length using
+ * exact integer distances `d_j = |n·len_j − Σlen|`, a subtle authoring tell
+ * beyond the coarse strictly-longest gate (Opus `fsg-esc-06`). Ties at the
+ * minimum distance split fractional credit (`1 / ties`), giving an exact
+ * `1 / n = 0.25` chance baseline under uniform random option placement.
+ */
+export interface CentralLengthCueSummary {
+  /** Single-select 4-option items inspected (the cue-eligible population). */
+  eligibleCount: number;
+  /** Fractional sum of per-item central-length credits. */
+  observedCredit: number;
+  /** observedCredit / eligibleCount (0 for an empty census). */
+  observedRate: number;
+  /** Chance baseline: a random option is closest to the mean with prob. 1/4. */
+  baselineRate: number;
+  /** (observedRate − baselineRate) · 100, in percentage points (0 when eligibleCount = 0). */
+  excessPct: number;
+  /** One-proportion z vs. the baseline; 0 when eligibleCount = 0. */
+  z: number;
+}
+
+export const CENTRAL_LENGTH_BASELINE_RATE = 0.25;
+
+export function analyzeCentralLengthCue(
+  questions: readonly PoolQuestion[]
+): CentralLengthCueSummary {
+  let eligibleCount = 0;
+  let observedCredit = 0;
+  for (const q of questions) {
+    if (q.isMultiSelect || q.correctIndices.length !== 1 || q.options.length !== 4) continue;
+    const correctIndex = q.correctIndices[0];
+    const lens = q.options.map((o) => (o ?? '').trim().length);
+    const sumLen = lens.reduce((a, b) => a + b, 0);
+    const n = lens.length;
+    const dists = lens.map((l) => Math.abs(n * l - sumLen));
+    const minDist = Math.min(...dists);
+    eligibleCount += 1;
+    if (dists[correctIndex] === minDist) {
+      const ties = dists.filter((d) => d === minDist).length;
+      observedCredit += 1 / ties;
+    }
+  }
+  const observedRate = eligibleCount > 0 ? observedCredit / eligibleCount : 0;
+  const baselineRate = CENTRAL_LENGTH_BASELINE_RATE;
+  return {
+    eligibleCount,
+    observedCredit,
+    observedRate,
+    baselineRate,
+    excessPct: eligibleCount > 0 ? (observedRate - baselineRate) * 100 : 0,
+    z:
+      eligibleCount > 0
+        ? (observedRate - baselineRate) /
+          Math.sqrt((baselineRate * (1 - baselineRate)) / eligibleCount)
+        : 0,
+  };
+}
+
+/**
+ * True when a pool's central-length-cue census is statistically meaningful:
+ * enough eligible items (default >= 20), a real excess over the 25% baseline
+ * (default >= 15 pp) and a >= 2.33 z (one-sided 99%). Advisory-only by
+ * default; `--length-policy=strict` in validate-pool.ts turns it into a gate.
+ */
+export function hasCentralLengthCue(
+  summary: CentralLengthCueSummary,
+  opts: { minCount?: number; minExcessPct?: number; minZ?: number } = {}
+): boolean {
+  const { minCount = 20, minExcessPct = 15, minZ = 2.33 } = opts;
+  return (
+    summary.eligibleCount >= minCount &&
+    summary.excessPct >= minExcessPct &&
+    summary.z >= minZ
+  );
+}
+
 /** Pure, browser-safe analysis of already parsed questions. */
 export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetrics {
   const questionCount = questions.length;
@@ -100,6 +220,7 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
   let singleIndexMultiSelectCount = 0;
   let singleSelectCount = 0;
   let strictlyLongestKeyCount = 0;
+  let shortKeyCount = 0;
   let eloMin = questionCount > 0 ? Infinity : 0;
   let eloMax = questionCount > 0 ? -Infinity : 0;
   let eloSum = 0;
@@ -125,6 +246,7 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
     } else if (q.correctIndices.length === 1) {
       singleSelectCount += 1;
       if (isStrictlyLongestKey(q)) strictlyLongestKeyCount += 1;
+      if (getLengthBandViolation(q) === 'short') shortKeyCount += 1;
     }
 
     if (q.elo < eloMin) eloMin = q.elo;
@@ -174,6 +296,8 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
       singleSelectCount > 0
         ? Math.round((strictlyLongestKeyCount / singleSelectCount) * 1000) / 10
         : 0,
+    shortKeyCount,
+    centralLengthCue: analyzeCentralLengthCue(questions),
     lengthBiasedCount,
     missingExplanationCount: questionCount - withCustomExplanation,
     avgExpectedTimeSec:

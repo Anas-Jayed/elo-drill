@@ -43,6 +43,43 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`E2E assertion failed: ${msg}`);
 }
 
+function parseCspDirectives(cspContent) {
+  const directives = new Map();
+  for (const part of String(cspContent ?? '').split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const tokens = trimmed.split(/\s+/);
+    const name = tokens[0].toLowerCase();
+    assert(!directives.has(name), `Duplicate CSP directive "${name}"`);
+    directives.set(name, tokens.slice(1).join(' '));
+  }
+  return directives;
+}
+
+function attachPageGuards(page, baseUrl, label, collectors) {
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') collectors.consoleErrors.push(`[${label}] ${msg.text()}`);
+  });
+  page.on('pageerror', (err) => collectors.pageErrors.push(`[${label}] ${String(err)}`));
+  page.on('dialog', (dialog) => {
+    collectors.unexpectedDialogs.push(`[${label}] ${dialog.type()}: ${dialog.message()}`);
+    void dialog.dismiss();
+  });
+  page.on('request', (req) => {
+    const u = req.url();
+    if (
+      !u.startsWith(baseUrl) &&
+      !u.startsWith('https://fonts.googleapis.com') &&
+      !u.startsWith('https://fonts.gstatic.com') &&
+      !u.startsWith('https://openrouter.ai') &&
+      !u.startsWith('data:') &&
+      !u.startsWith('blob:')
+    ) {
+      collectors.unexpectedExternal.push(`[${label}] ${u}`);
+    }
+  });
+}
+
 function startDistServer(distDir) {
   if (!fs.existsSync(path.join(distDir, 'index.html'))) {
     throw new Error('dist/index.html not found — run `npm run build` before `npm run test:e2e`.');
@@ -101,48 +138,46 @@ async function main() {
   }
 
   let browser;
+  let desktopContext;
+  let traceSaved = false;
   try {
     browser = await chromium.launch(launchOpts);
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    const page = await context.newPage();
+    desktopContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await desktopContext.tracing.start({ screenshots: true, snapshots: true });
+    const page = await desktopContext.newPage();
 
-    const consoleErrors = [];
-    const pageErrors = [];
-    const unexpectedExternal = [];
-
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(String(err)));
-    page.on('request', (req) => {
-      const u = req.url();
-      if (
-        !u.startsWith(baseUrl) &&
-        !u.startsWith('https://fonts.googleapis.com') &&
-        !u.startsWith('https://fonts.gstatic.com') &&
-        !u.startsWith('https://openrouter.ai') &&
-        !u.startsWith('data:') &&
-        !u.startsWith('blob:')
-      ) {
-        unexpectedExternal.push(u);
-      }
-    });
+    const collectors = {
+      consoleErrors: [],
+      pageErrors: [],
+      unexpectedExternal: [],
+      unexpectedDialogs: [],
+    };
+    attachPageGuards(page, baseUrl, 'desktop', collectors);
 
     await page.addInitScript(() => {
       window.localStorage.setItem('elo_drill_lang_v1', 'en');
     });
 
-    // 1. Production CSP meta check
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    // 1. Production CSP exact directive check (B-16 / NB-21)
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Paste JSON' }).waitFor({ state: 'visible' });
+    const cspCount = await page.locator('meta[http-equiv="Content-Security-Policy"]').count();
+    assert(cspCount === 1, `Expected exactly 1 CSP meta tag, found ${cspCount}`);
     const csp = await page
       .locator('meta[http-equiv="Content-Security-Policy"]')
       .getAttribute('content');
+    const cspMap = parseCspDirectives(csp);
+    assert(cspMap.get('default-src') === "'self'", `Unexpected default-src: ${cspMap.get('default-src')}`);
+    assert(cspMap.get('script-src') === "'self'", `Unexpected script-src: ${cspMap.get('script-src')}`);
     assert(
-      Boolean(csp && csp.includes("script-src 'self'") && csp.includes("connect-src 'self' https://openrouter.ai")),
-      `Unexpected CSP meta: ${csp}`
+      cspMap.get('connect-src') === "'self' https://openrouter.ai",
+      `Unexpected connect-src: ${cspMap.get('connect-src')}`
     );
+    assert(cspMap.get('object-src') === "'none'", `Unexpected object-src: ${cspMap.get('object-src')}`);
+    assert(cspMap.get('base-uri') === "'self'", `Unexpected base-uri: ${cspMap.get('base-uri')}`);
+    assert(cspMap.get('form-action') === "'none'", `Unexpected form-action: ${cspMap.get('form-action')}`);
 
-    // 2. Hostile private DeckPack v1 import + 0 XSS execution
+    // 2. Hostile private DeckPack v1 import + 0 XSS execution + visible rendered check
     const privateDeck = {
       format: 'elo-drill/deckpack',
       formatVersion: 1,
@@ -164,7 +199,7 @@ async function main() {
           topic: 'Pointers <img src=x onerror=window.__xss=2>',
           elo: 1200,
           isMultiSelect: false,
-          question: 'What does `*p++` yield? <script>window.__xss=3</script>',
+          question: 'What does `*p++` yield? <script>window.__xss=3</script> "><svg/onload=window.__xss=7>',
           codeSnippet: 'int x = *p++; /* </pre><script>window.__xss=4</script> */',
           options: [
             'Old value then moves p',
@@ -173,7 +208,7 @@ async function main() {
             'Undefined behavior',
           ],
           correctIndices: [0],
-          explanation: 'Postfix ++ advances p after returning old value.',
+          explanation: 'Postfix ++ advances p after returning old value. <svg/onload=window.__xss=8>',
           hint: 'Check postfix precedence.',
           mnemonic: 'Star-p-plus-plus: read old, step next! <img src=x onerror=window.__xss=6>',
         },
@@ -196,14 +231,20 @@ async function main() {
     await page.getByRole('button', { name: 'Paste JSON' }).click();
     await page.locator('textarea').first().fill(JSON.stringify(privateDeck));
     await page.getByRole('button', { name: 'Import Deck' }).click();
-    await page.waitForTimeout(300);
+    await page.getByRole('button', { name: 'Submit' }).waitFor({ state: 'visible' });
 
+    const renderedTextAfterImport = await page.locator('body').innerText();
+    assert(
+      renderedTextAfterImport.includes('Pointers <img src=x onerror=window.__xss=2>'),
+      'Hostile topic text was not visibly rendered as escaped text after import'
+    );
     assert((await page.evaluate(() => window.__xss ?? null)) === null, 'XSS payload executed on import');
 
     // 3. Redemption + mnemonic + exam_sim suppression
     assert((await page.locator('[data-testid="post-answer-mnemonic"]').count()) === 0, 'Mnemonic leaked pre-submit');
     assert((await page.locator('[data-testid="redemption-callout"]').count()) === 0, 'Redemption leaked pre-submit');
 
+    // Non-rushed answer requires >= 2.5s active elapsed time by design
     await page.waitForTimeout(2600);
     await page
       .locator('button', { hasText: 'Increments *p' })
@@ -211,14 +252,15 @@ async function main() {
       .first()
       .click();
     await page.getByRole('button', { name: 'Submit' }).click();
-    await page.waitForTimeout(250);
+    await page.locator('[data-testid="post-answer-mnemonic"]').waitFor({ state: 'visible' });
 
     assert((await page.locator('[data-testid="post-answer-mnemonic"]').count()) === 1, 'Expected post-answer mnemonic');
     assert((await page.locator('[data-testid="redemption-callout"]').count()) === 0, 'Redemption shown on wrong answer');
     assert((await page.evaluate(() => window.__xss ?? null)) === null, 'XSS executed after submit');
 
     await page.getByRole('button', { name: 'Next Question' }).click();
-    await page.waitForTimeout(2800);
+    await page.getByRole('button', { name: 'Submit' }).waitFor({ state: 'visible' });
+    await page.waitForTimeout(2700);
     assert((await page.locator('[data-testid="redemption-callout"]').count()) === 0, 'Redemption leaked pre-submit on twin');
 
     await page
@@ -227,7 +269,7 @@ async function main() {
       .first()
       .click();
     await page.getByRole('button', { name: 'Submit' }).click();
-    await page.waitForTimeout(300);
+    await page.locator('[data-testid="redemption-callout"]').waitFor({ state: 'visible' });
 
     assert((await page.locator('[data-testid="redemption-callout"]').count()) === 1, 'Missing Redemption on twin recovery');
     const redemptionText = await page.locator('[data-testid="redemption-callout"]').innerText();
@@ -235,45 +277,48 @@ async function main() {
 
     // exam_sim disables both Redemption & Mnemonic
     await page.getByRole('button', { name: 'Mock /20' }).click();
-    await page.waitForTimeout(2800);
+    await page.getByRole('button', { name: 'Submit' }).waitFor({ state: 'visible' });
+    await page.waitForTimeout(2700);
     await page
       .locator('button', { hasText: 'Old value then moves p' })
       .or(page.locator('button', { hasText: '(*p)++' }))
       .first()
       .click();
     await page.getByRole('button', { name: 'Submit' }).click();
-    await page.waitForTimeout(250);
+    await page.getByRole('button', { name: 'Next Question' }).waitFor({ state: 'visible' });
     assert((await page.locator('[data-testid="redemption-callout"]').count()) === 0, 'Redemption not disabled in exam_sim');
     assert((await page.locator('[data-testid="post-answer-mnemonic"]').count()) === 0, 'Mnemonic not disabled in exam_sim');
 
     // 4. Saved Decks private badge & calibration blocked on private deck
     await page.getByRole('button', { name: 'Main Menu' }).click();
-    await page.waitForTimeout(250);
+    await page.locator('button', { hasText: 'Saved (' }).waitFor({ state: 'visible' });
     await page.locator('button', { hasText: 'Saved (' }).click();
-    await page.waitForTimeout(200);
+    await page.locator('text=Private · Not shareable').first().waitFor({ state: 'visible' });
     assert((await page.locator('text=Private · Not shareable').count()) >= 1, 'Missing Private badge');
     assert((await page.locator('text=Local Private Backup').count()) >= 1, 'Missing Local Private Backup button');
 
     await page.getByRole('button', { name: 'Calibration' }).click();
     await page.getByRole('button', { name: 'Continue to Step 2' }).click();
     await page.getByRole('button', { name: 'Enable Calibration (ON)' }).click();
+    await page.locator('text=shareable: false').first().waitFor({ state: 'visible' });
     assert((await page.locator('text=shareable: false').count()) >= 1, 'Private deck was not blocked from calibration');
     await page.getByRole('button', { name: 'Close' }).click();
 
     // 5. Community 182Q pool Calibration opt-in + exact payload preview + OFF toggle
     await page.getByRole('button', { name: 'Community' }).click();
-    await page.waitForTimeout(300);
     const seCard = page
       .locator('div')
       .filter({ hasText: 'Software Engineering' })
       .filter({ has: page.getByRole('button', { name: 'Load', exact: true }) })
       .last();
+    await seCard.getByRole('button', { name: 'Load', exact: true }).waitFor({ state: 'visible' });
     await seCard.getByRole('button', { name: 'Load', exact: true }).click();
-    await page.waitForTimeout(400);
+    await page.locator('button', { hasText: 'Calibration: ON' }).waitFor({ state: 'visible' });
 
     assert((await page.locator('button', { hasText: 'Calibration: ON' }).count()) === 1, 'Missing Calibration: ON pill');
     await page.locator('button', { hasText: 'Calibration: ON' }).click();
     await page.getByRole('button', { name: 'Show exact payload' }).click();
+    await page.locator('text=CalibrationBlockV1').first().waitFor({ state: 'visible' });
     assert((await page.locator('text=CalibrationBlockV1').count()) >= 1, 'Missing CalibrationBlockV1 preview');
     assert((await page.locator('text=NullCloudPort').count()) >= 1, 'Missing NullCloudPort notice');
     await page.getByRole('button', { name: 'Turn Calibration OFF' }).click();
@@ -313,8 +358,8 @@ async function main() {
         })
       );
     });
-    await page.goto(`${baseUrl}?code=or_e2e_code&or_state=st_e2e_ok`, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(500);
+    await page.goto(`${baseUrl}?code=or_e2e_code&or_state=st_e2e_ok`, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-testid="byo-uncapped-warning"]').waitFor({ state: 'visible' });
 
     assert(!page.url().includes('code=') && !page.url().includes('or_state='), `PKCE URL not stripped: ${page.url()}`);
     const storageCheck = await page.evaluate((secret) => ({
@@ -326,34 +371,113 @@ async function main() {
     assert(!storageCheck.inSession && !storageCheck.inLocal, 'BYO key leaked to Web Storage');
     assert((await page.locator('[data-testid="byo-uncapped-warning"]').count()) === 1, 'Missing uncapped key warning');
 
-    // 7. Mobile viewport (390x844): 0 horizontal overflow + Scratchpad pill does not overlap <h1>
-    const mobilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
-    mobilePage.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(`[mobile] ${msg.text()}`);
+    // Reload MUST wipe RAM-only key (not persisted in Web Storage or IndexedDB)
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Main Menu' }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Main Menu' }).click();
+    await page.getByRole('button', { name: 'BYO API' }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'BYO API' }).click();
+    await page.getByRole('button', { name: 'Connect OpenRouter (PKCE)' }).waitFor({ state: 'visible' });
+    assert(
+      (await page.locator('[data-testid="byo-uncapped-warning"]').count()) === 0,
+      'RAM-only BYO key survived page reload!'
+    );
+
+    // 7. Real XSS DOM + execution check with bypassCSP: true (B-16)
+    const noCspContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      bypassCSP: true,
     });
-    mobilePage.on('pageerror', (err) => pageErrors.push(`[mobile] ${err}`));
-    await mobilePage.goto(`${baseUrl}?pool=unistra-l2-c-systemes-fr`, { waitUntil: 'networkidle' });
-    await mobilePage.waitForTimeout(500);
+    const noCspPage = await noCspContext.newPage();
+    attachPageGuards(noCspPage, baseUrl, 'bypass-csp', collectors);
+    await noCspPage.addInitScript(() => {
+      window.localStorage.setItem('elo_drill_lang_v1', 'en');
+    });
+    await noCspPage.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await noCspPage.getByRole('button', { name: 'Paste JSON' }).waitFor({ state: 'visible' });
+    await noCspPage.getByRole('button', { name: 'Paste JSON' }).click();
+    await noCspPage.locator('textarea').first().fill(JSON.stringify(privateDeck));
+    await noCspPage.getByRole('button', { name: 'Import Deck' }).click();
+    await noCspPage.getByRole('button', { name: 'Submit' }).waitFor({ state: 'visible' });
+    await noCspPage
+      .locator('button', { hasText: 'Old value then moves p' })
+      .or(noCspPage.locator('button', { hasText: '(*p)++' }))
+      .first()
+      .click();
+    await noCspPage.getByRole('button', { name: 'Submit' }).click();
+    await noCspPage.locator('[data-testid="post-answer-mnemonic"]').waitFor({ state: 'visible' });
+
+    const domXssCheck = await noCspPage.evaluate(() => ({
+      xssGlobal: window.__xss ?? null,
+      dangerousNodes: document.querySelectorAll(
+        'script:not([src]), iframe, object, embed, img[src="x"], svg[onload]'
+      ).length,
+      bodyTextHasEscapedTopic: document.body.innerText.includes('<img src=x onerror=window.__xss=2>'),
+    }));
+    assert(domXssCheck.xssGlobal === null, 'XSS executed with bypassCSP: true');
+    assert(
+      domXssCheck.dangerousNodes === 0,
+      `Found ${domXssCheck.dangerousNodes} dangerous DOM node(s) with bypassCSP: true`
+    );
+    assert(domXssCheck.bodyTextHasEscapedTopic, 'Hostile text missing in bypassCSP DOM check');
+    await noCspContext.close();
+
+    // 8. Dedicated mobile viewport context (390x844, isMobile, hasTouch): 0 horizontal overflow & no Scratchpad overlap
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const mobilePage = await mobileContext.newPage();
+    attachPageGuards(mobilePage, baseUrl, 'mobile', collectors);
+    await mobilePage.goto(`${baseUrl}?pool=unistra-l2-c-systemes-fr`, { waitUntil: 'domcontentloaded' });
+    await mobilePage.locator('h1').first().waitFor({ state: 'visible' });
+    await mobilePage.locator('[data-testid="scratchpad-toggle"]').waitFor({ state: 'visible' });
+    await mobilePage.evaluate(() => document.fonts.ready);
 
     const mobileMetrics = await mobilePage.evaluate(() => {
       const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
       const h1 = document.querySelector('h1')?.getBoundingClientRect();
-      const padBtn = document.querySelector('button[title*="(B)"]')?.getBoundingClientRect();
+      const padBtn = document.querySelector('[data-testid="scratchpad-toggle"]')?.getBoundingClientRect();
+      const h1Visible = Boolean(h1 && h1.width > 0 && h1.height > 0);
+      const padVisible = Boolean(padBtn && padBtn.width > 0 && padBtn.height > 0);
       const overlapsH1 = Boolean(
-        h1 &&
-          padBtn &&
+        h1Visible &&
+          padVisible &&
           !(padBtn.right <= h1.left || padBtn.left >= h1.right || padBtn.bottom <= h1.top || padBtn.top >= h1.bottom)
       );
-      return { overflow, overlapsH1 };
+      return { overflow, h1Visible, padVisible, overlapsH1 };
     });
+    assert(mobileMetrics.h1Visible, 'Mobile question heading <h1> not visible');
+    assert(mobileMetrics.padVisible, 'Mobile Scratchpad toggle button not visible');
     assert(mobileMetrics.overflow <= 2, `Mobile horizontal overflow: ${mobileMetrics.overflow}px`);
     assert(!mobileMetrics.overlapsH1, 'Mobile Scratchpad button overlaps question heading <h1>');
+    await mobileContext.close();
 
-    assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join('; ')}`);
-    assert(pageErrors.length === 0, `Page errors: ${pageErrors.join('; ')}`);
-    assert(unexpectedExternal.length === 0, `Unexpected external requests: ${unexpectedExternal.join('; ')}`);
+    assert(collectors.unexpectedDialogs.length === 0, `Unexpected dialogs: ${collectors.unexpectedDialogs.join('; ')}`);
+    assert(collectors.consoleErrors.length === 0, `Console errors: ${collectors.consoleErrors.join('; ')}`);
+    assert(collectors.pageErrors.length === 0, `Page errors: ${collectors.pageErrors.join('; ')}`);
+    assert(
+      collectors.unexpectedExternal.length === 0,
+      `Unexpected external requests: ${collectors.unexpectedExternal.join('; ')}`
+    );
 
-    console.log('E2E SMOKE PASSED (7/7 checks, 0 console/page/network errors, mobile overflow=0px)');
+    await desktopContext.tracing.stop();
+    traceSaved = true;
+    console.log('E2E SMOKE PASSED (8/8 checks incl. bypassCSP XSS + mobile touch, 0 errors/dialogs/leaks)');
+  } catch (err) {
+    if (desktopContext && !traceSaved) {
+      const traceDir = path.join(REPO_ROOT, 'test-results');
+      fs.mkdirSync(traceDir, { recursive: true });
+      const tracePath = path.join(traceDir, 'e2e-failure-trace.zip');
+      try {
+        await desktopContext.tracing.stop({ path: tracePath });
+        console.error(`Saved Playwright failure trace to ${tracePath}`);
+      } catch {
+        // Ignore tracing stop errors
+      }
+    }
+    throw err;
   } finally {
     if (browser) await browser.close();
     server.close();
