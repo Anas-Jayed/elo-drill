@@ -4,7 +4,7 @@
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-jayed.is--a.dev%2Felo--drill-38BDF8.svg)](https://jayed.is-a.dev/elo-drill/)
 [![Demo FR: C & Systèmes](https://img.shields.io/badge/D%C3%A9mo%20L2%20FR-Syst%C3%A8mes%20%26%20C-10B981.svg)](https://jayed.is-a.dev/elo-drill/?pool=unistra-l2-c-systemes-fr)
-[![Status: v1.0.0-rc.1 Review](https://img.shields.io/badge/v1.0.0--rc.1-Open%20for%20Human%20Review-F59E0B.svg)](#to-be-reviewed--v10-human-review-checklist)
+[![Status: v1.0.0-rc.1 Review](https://img.shields.io/badge/v1.0.0--rc.1-Open%20for%20Review-F59E0B.svg)](#to-be-reviewed--v10-review-checklist)
 [![CI](https://github.com/Anas-Jayed/elo-drill/actions/workflows/ci.yml/badge.svg)](https://github.com/Anas-Jayed/elo-drill/actions/workflows/ci.yml)
 [![Code License: MIT](https://img.shields.io/badge/Code-MIT-blue.svg)](./LICENSE)
 [![Decks License: CC BY 4.0](https://img.shields.io/badge/Starter%20Decks-CC%20BY%204.0-lightgrey.svg)](./public/community/LICENSE-DECKS.md)
@@ -130,9 +130,9 @@ ELO Drill grew iteratively through five concrete engineering phases, verified by
 
 ---
 
-## To Be Reviewed — v1.0 Human Review Checklist
+## To Be Reviewed — v1.0 Review Checklist
 
-> **Current status (`v1.0.0-rc.1`):** Automated checks pass (`443/443` unit/XSS/offline tests, `8/8` Playwright E2E smoke tests, `check-dist`, and strict community pool validation). We are now conducting a **manual human review** before locking final `v1.0.0`. Tick items off as each file and invariant is verified by hand.
+> **Current status (`v1.0.0-rc.1`):** Automated checks pass (`443/443` unit/XSS/offline tests, `8/8` Playwright E2E smoke tests, `check-dist`, and strict community pool validation). We are now conducting a **manual code review** before locking final `v1.0.0`. Tick items off as each file and invariant is verified.
 
 ### Track 1 — Data Safety, Storage & Crash Recovery *(Highest Priority)*
 - [ ] [`src/engine/storage.ts`](./src/engine/storage.ts) — Verify `pickProgress` newest-wins hydration (no cross-deck bleed) and `persistDeckSwitch` abort-on-quota ordering.
@@ -159,7 +159,7 @@ ELO Drill grew iteratively through five concrete engineering phases, verified by
 
 ---
 
-## Human Code Review Guide (Risk-Ordered)
+## Code Review Guide (Risk-Ordered)
 
 If you are auditing or contributing to ELO Drill for the first time, read the codebase in **risk order** (highest user-impact invariants first):
 
