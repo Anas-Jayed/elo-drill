@@ -6,10 +6,16 @@ import {
   type ConceptStatus,
   type DifficultyMode,
   type PersistedPool,
+  type PoolQuestion,
   type SavedDeck,
   type TopicStats,
   type UserProgress,
 } from '../types/quiz';
+import {
+  createInitialProgress,
+  extractTopics,
+  syncProgressWithPool,
+} from './adaptiveEngine';
 import { isValidLogPosterior, summarizeEapPosterior } from './psychometrics';
 import { validateMistakeStore, type MistakeStore } from './mistakeNotebook';
 
@@ -625,3 +631,134 @@ export const DATA_STORAGE_KEYS = {
   subjectCategories: SUBJECT_CATEGORIES_KEY,
   mistakes: MISTAKES_STORAGE_KEY,
 } as const;
+
+// ---------------------------------------------------------------------------
+// Quota-safe hydration & deck-switch persistence (Opus 5.6 v1 audit Fixes 4-5)
+// ---------------------------------------------------------------------------
+
+/**
+ * Reconcile per-deck progress and global progress on startup hydration.
+ *
+ * When a `QuotaExceededError` prevents `saveDeckProgress` from persisting the
+ * latest answer while `savePersistedProgress` still succeeds, `globalRaw`
+ * strictly extends `deckRaw`'s `answerHistory`. Prefer `global` ONLY when:
+ * - `deck` has history and its last entry appears strictly before the end of
+ *   `global`'s history, OR
+ * - `deck` has no history yet, `global` has at least one answer for this pool,
+ *   AND every raw entry in `globalRaw` belongs to `questions` (preventing
+ *   cross-deck progress leakage).
+ */
+export function pickProgress(
+  deckRaw: UserProgress | null,
+  globalRaw: UserProgress | null,
+  questions: PoolQuestion[]
+): UserProgress | null {
+  const deck = deckRaw ? syncProgressWithPool(deckRaw, questions) : null;
+  const global = globalRaw ? syncProgressWithPool(globalRaw, questions) : null;
+  if (!deck || !global) return deck ?? global;
+
+  const d = deck.answerHistory;
+  const g = global.answerHistory;
+  if (d.length === 0) {
+    const rawGlobalLen = Array.isArray(globalRaw?.answerHistory)
+      ? globalRaw.answerHistory.length
+      : 0;
+    const allInPool = g.length === rawGlobalLen;
+    return g.length > 0 && allInPool ? global : deck;
+  }
+  const at = g.findIndex((e) => e.id === d[d.length - 1].id);
+  return at >= 0 && at < g.length - 1 ? global : deck;
+}
+
+export interface DeckSwitchPersistenceInput {
+  outgoingDeckId: string | null;
+  outgoingHasQuestions: boolean;
+  outgoingProgress: UserProgress;
+  incomingPool: PersistedPool;
+  resolveTargetDeckId: () => string;
+}
+
+export interface DeckSwitchPersistenceResult {
+  ok: boolean;
+  targetDeckId?: string;
+  nextProgress?: UserProgress;
+  storageWarning?: string;
+  abortedAt?: 'flush' | 'pool';
+}
+
+/**
+ * Quota-safe persistence transaction for switching active decks.
+ *
+ * Ordering guarantees:
+ * 1. Flush outgoing deck progress first; if that write fails, abort BEFORE
+ *    mutating `savedDecks`, `pool`, `activeDeckId`, or global `progress`.
+ * 2. Persist the incoming active pool; if that write fails, abort BEFORE
+ *    calling `saveActiveDeckId` or overwriting global `progress`, leaving the
+ *    previous deck active and intact on reload.
+ * 3. Write `activeDeckId` immediately after the incoming pool write succeeds,
+ *    then persist global and per-deck progress for the incoming deck.
+ */
+export function persistDeckSwitch(
+  input: DeckSwitchPersistenceInput
+): DeckSwitchPersistenceResult {
+  if (input.outgoingDeckId && input.outgoingHasQuestions) {
+    const flushRes = saveDeckProgress(input.outgoingDeckId, input.outgoingProgress);
+    if (!flushRes.ok) {
+      return {
+        ok: false,
+        abortedAt: 'flush',
+        ...(isRestoreBlocked()
+          ? {}
+          : {
+              storageWarning:
+                flushRes.error ??
+                'Could not save current deck progress (browser storage full). Deck switch cancelled to protect your progress.',
+            }),
+      };
+    }
+  }
+
+  const targetDeckId = input.resolveTargetDeckId();
+  const restored = loadDeckProgress(targetDeckId);
+  const nextProgress = restored
+    ? syncProgressWithPool(restored, input.incomingPool.questions)
+    : createInitialProgress(extractTopics(input.incomingPool.questions));
+
+  const poolRes = savePersistedPool(input.incomingPool);
+  if (!poolRes.ok) {
+    return {
+      ok: false,
+      abortedAt: 'pool',
+      ...(isRestoreBlocked()
+        ? {}
+        : {
+            storageWarning:
+              poolRes.error ??
+              'Could not save incoming deck (browser storage full). Previous deck kept active.',
+          }),
+    };
+  }
+
+  saveActiveDeckId(targetDeckId);
+  const progressRes = savePersistedProgress(nextProgress);
+  const deckSaveRes = saveDeckProgress(targetDeckId, nextProgress);
+
+  const warnings: string[] = [];
+  if (!progressRes.ok && !isRestoreBlocked()) {
+    warnings.push(
+      progressRes.error ?? 'Could not persist active progress (browser storage full).'
+    );
+  }
+  if (!deckSaveRes.ok && !isRestoreBlocked()) {
+    warnings.push(
+      deckSaveRes.error ?? 'Could not persist deck progress (browser storage full).'
+    );
+  }
+
+  return {
+    ok: true,
+    targetDeckId,
+    nextProgress,
+    ...(warnings.length > 0 ? { storageWarning: warnings[0] } : {}),
+  };
+}

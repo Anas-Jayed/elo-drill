@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="ELO Drill single-question adaptive loop and derived readiness forecasts">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070B14" />
+      <stop offset="100%" stop-color="#0D1424" />
+    </linearGradient>
+    <marker id="arr-sky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38BDF8" />
+    </marker>
+    <marker id="arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#10B981" />
+    </marker>
+    <marker id="arr-am" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#F59E0B" />
+    </marker>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .h1 { font-size: 16px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 11px; fill: #94A3B8; }
+      .step { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; }
+      .card-title { font-size: 12.5px; font-weight: 700; fill: #F1F5F9; }
+      .card-line { font-size: 10.5px; fill: #94A3B8; }
+      .fn { font-size: 10px; fill: #7DD3FC; }
+    </style>
+  </defs>
+
+  <rect width="960" height="360" rx="16" fill="url(#bg2)" stroke="#1E293B" stroke-width="1.5" />
+
+  <text x="28" y="34" class="sans h1">The Adaptive Loop — One Question Cycle in Pure TypeScript</text>
+  <text x="28" y="51" class="sans sub">Mental model for code review: state flows around one deterministic loop, and all forecasts are derived read-only views</text>
+
+  <!-- Step 1: State -->
+  <rect x="28" y="74" width="204" height="118" rx="12" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.55" />
+  <text x="42" y="95" class="mono step" fill="#38BDF8">STEP 1 · STATE</text>
+  <text x="42" y="114" class="sans card-title">Pool + UserProgress</text>
+  <text x="42" y="133" class="sans card-line">• 41-node log-posterior / topic</text>
+  <text x="42" y="149" class="sans card-line">• FSRS-6 S, D, R / concept</text>
+  <text x="42" y="165" class="sans card-line">• Retry queue &amp; twin cooldowns</text>
+  <text x="42" y="182" class="mono fn">storage.ts · schedulerVersion</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="232" y1="133" x2="264" y2="133" stroke="#38BDF8" stroke-width="2" marker-end="url(#arr-sky)" />
+
+  <!-- Step 2: Select -->
+  <rect x="268" y="74" width="204" height="118" rx="12" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.55" />
+  <text x="282" y="95" class="mono step" fill="#38BDF8">STEP 2 · SELECT (2-10 ms)</text>
+  <text x="282" y="114" class="sans card-title">Information-Gain CAT</text>
+  <text x="282" y="133" class="sans card-line">• Posterior MI / KL / MMI info</text>
+  <text x="282" y="149" class="sans card-line">• Twin spacing &amp; 12h separation</text>
+  <text x="282" y="165" class="sans card-line">• FSRS-6 due / J-X exam gain</text>
+  <text x="282" y="182" class="mono fn">selectNextQuestion()</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="472" y1="133" x2="504" y2="133" stroke="#38BDF8" stroke-width="2" marker-end="url(#arr-sky)" />
+
+  <!-- Step 3: Interact -->
+  <rect x="508" y="74" width="204" height="118" rx="12" fill="#0F172A" stroke="#A78BFA" stroke-opacity="0.55" />
+  <text x="522" y="95" class="mono step" fill="#C4B5FD">STEP 3 · INTERACT</text>
+  <text x="522" y="114" class="sans card-title">Answer + Telemetry</text>
+  <text x="522" y="133" class="sans card-line">• Fisher-Yates shuffled options</text>
+  <text x="522" y="149" class="sans card-line">• Active time, blurs, hover dwell</text>
+  <text x="522" y="165" class="sans card-line">• Optional CBM confidence</text>
+  <text x="522" y="182" class="mono fn">useQuestionTelemetry.ts</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="712" y1="133" x2="744" y2="133" stroke="#10B981" stroke-width="2" marker-end="url(#arr-em)" />
+
+  <!-- Step 4: Update -->
+  <rect x="748" y="74" width="184" height="118" rx="12" fill="#0B1F1C" stroke="#10B981" stroke-opacity="0.6" />
+  <text x="762" y="95" class="mono step" fill="#34D399">STEP 4 · UPDATE</text>
+  <text x="762" y="114" class="sans card-title">Bayesian + FSRS-6</text>
+  <text x="762" y="133" class="sans card-line">• Idle variance diffusion</text>
+  <text x="762" y="149" class="sans card-line">• Stage-A RTE weights</text>
+  <text x="762" y="165" class="sans card-line">• 3PL-IRT EAP &amp; FSRS-6</text>
+  <text x="762" y="182" class="mono fn">applyAnswerToProgress()</text>
+
+  <!-- Loopback Persist arrow: Step 4 bottom -> Step 1 bottom -->
+  <path d="M 840 192 L 840 226 L 130 226 L 130 195" fill="none" stroke="#10B981" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr-em)" />
+  <rect x="370" y="213" width="220" height="24" rx="12" fill="#0B1F1C" stroke="#10B981" stroke-opacity="0.5" />
+  <text x="480" y="229" text-anchor="middle" class="mono step" fill="#6EE7B7">PERSIST TO LOCALSTORAGE</text>
+
+  <!-- Branch down to Derived Read-Only Views -->
+  <line x1="840" y1="226" x2="840" y2="258" stroke="#F59E0B" stroke-width="1.75" marker-end="url(#arr-am)" />
+  <line x1="480" y1="237" x2="480" y2="258" stroke="#F59E0B" stroke-width="1.75" marker-end="url(#arr-am)" />
+  <line x1="130" y1="226" x2="130" y2="258" stroke="#F59E0B" stroke-width="1.75" marker-end="url(#arr-am)" />
+
+  <!-- Derived Read-Only Panels -->
+  <rect x="28" y="262" width="292" height="74" rx="10" fill="#17141F" stroke="#F59E0B" stroke-opacity="0.45" />
+  <text x="42" y="283" class="mono step" fill="#FCD34D">DERIVED VIEW · /20 FORECAST</text>
+  <text x="42" y="301" class="sans card-title">Blueprint-Weighted Exam PMF</text>
+  <text x="42" y="318" class="sans card-line">21-node shift quadrature · Today / +7d / J-X</text>
+
+  <rect x="334" y="262" width="292" height="74" rx="10" fill="#17141F" stroke="#F59E0B" stroke-opacity="0.45" />
+  <text x="348" y="283" class="mono step" fill="#FCD34D">DERIVED VIEW · COURSE MAP</text>
+  <text x="348" y="301" class="sans card-title">FSRS-6 Shields &amp; Recaps</text>
+  <text x="348" y="318" class="sans card-line">Per-chapter retrievability · 1-click Stabilize</text>
+
+  <rect x="640" y="262" width="292" height="74" rx="10" fill="#17141F" stroke="#F59E0B" stroke-opacity="0.45" />
+  <text x="654" y="283" class="mono step" fill="#FCD34D">DERIVED VIEW · DIAGNOSTICS</text>
+  <text x="654" y="301" class="sans card-title">Analytics, Notebook &amp; Exports</text>
+  <text x="654" y="318" class="sans card-line">ECE &amp; Brier · Mistake Notebook · Anki / SVG</text>
+</svg>

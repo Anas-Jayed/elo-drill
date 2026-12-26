@@ -6,6 +6,7 @@ import {
   normalizeGlossary,
   splitTextWithGlossary,
 } from '../src/utils/glossary';
+import { findBareTokens } from '../src/utils/formatCodeText';
 
 test('normalizeGlossary trims entries, skips invalid values, and enforces term cap', () => {
   assert.equal(normalizeGlossary(null), null);
@@ -82,4 +83,32 @@ test('parseQuestionsJson preserves valid glossary maps and ignores malformed one
   assert.deepEqual(parsed.questions[0].glossary, {
     ACID: 'Atomicité, Cohérence, Isolation, Durabilité',
   });
+});
+
+test('findBareTokens matches flags and Makefile vars without regex lookbehind (Safari < 16.4 safe)', () => {
+  assert.deepEqual(
+    findBareTokens('Compile with -O2 -Wall and --std=c17 using $@$< %.o .PHONY'),
+    [
+      { index: 13, token: '-O2' },
+      { index: 17, token: '-Wall' },
+      { index: 27, token: '--std=c17' },
+      { index: 43, token: '$@' },
+      { index: 45, token: '$<' },
+      { index: 48, token: '%.o' },
+      { index: 52, token: '.PHONY' },
+    ]
+  );
+
+  // Blocked previous characters & negative numbers stay plain text
+  assert.deepEqual(findBareTokens('x-y -1 -5 foo.PHONY'), []);
+  // Adjacent valid token after blocked prefix still matches (preserves exact legacy behavior)
+  assert.deepEqual(findBareTokens('a--foo foo.PHONY .PHONY'), [
+    { index: 2, token: '-foo' },
+    { index: 17, token: '.PHONY' },
+  ]);
+  // Adjacent Makefile automatic vars are NOT swallowed by boundary checks
+  assert.deepEqual(findBareTokens('$@$<'), [
+    { index: 0, token: '$@' },
+    { index: 2, token: '$<' },
+  ]);
 });

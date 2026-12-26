@@ -176,6 +176,7 @@ interface PoolManagerModalProps {
     deckPackMeta?: DeckPackMeta,
     questionProvenance?: QuestionProvenanceMap
   ) => {
+    ok?: boolean;
     storageWarning?: string;
   };
   onDeleteSavedDeck: (deckId: string) => void;
@@ -524,11 +525,6 @@ export function PoolManagerModal({
         linterWarnings.push(...lint.warnings.map((msg) => `${file.name} — ${msg}`));
 
         if (parsed.questions.length > 0) {
-          qualityRows.push({
-            name: file.name,
-            metrics: analyzePoolQuestions(parsed.questions),
-            meta: parsed.deckPackMeta,
-          });
           const resolvedCategory =
             importTargetCategory !== '__auto__'
               ? importTargetCategory
@@ -545,9 +541,23 @@ export function PoolManagerModal({
               resolvedCategory,
               parsed.deckPackMeta
             );
+            if (res.ok === false) {
+              allErrors.push(`${file.name} — ${res.storageWarning ?? t.importFailedTitle}`);
+              continue;
+            }
+            qualityRows.push({
+              name: file.name,
+              metrics: analyzePoolQuestions(parsed.questions),
+              meta: parsed.deckPackMeta,
+            });
             totalAdded += parsed.questions.length;
             if (res.storageWarning) storageWarning = res.storageWarning;
           } else {
+            qualityRows.push({
+              name: file.name,
+              metrics: analyzePoolQuestions(parsed.questions),
+              meta: parsed.deckPackMeta,
+            });
             const res = onImportQuestions(
               parsed.questions,
               file.name,
@@ -671,6 +681,14 @@ export function PoolManagerModal({
         resolvedCategory,
         parsed.deckPackMeta
       );
+      if (res.ok === false) {
+        setStatusNotice({
+          kind: 'error',
+          title: t.pasteFailedTitle,
+          details: [res.storageWarning ?? t.importFailedTitle],
+        });
+        return;
+      }
       if (res.storageWarning) details.push(res.storageWarning);
       if (parsed.errors.length > 0) details.push(...parsed.errors.slice(0, 5));
       if (lint.warnings.length > 0) details.push(...lint.warnings.slice(0, 5));
@@ -848,6 +866,14 @@ export function PoolManagerModal({
           undefined,
           communityMeta
         );
+        if (resLoad.ok === false) {
+          setStatusNotice({
+            kind: 'error',
+            title: t.importFailedTitle,
+            details: resLoad.storageWarning ? [resLoad.storageWarning] : [],
+          });
+          return;
+        }
         setStatusNotice({
           kind: 'success',
           title: t.loadedPoolSuccess(item.name, parsed.questions.length),
@@ -1417,6 +1443,14 @@ export function PoolManagerModal({
                                 deck.deckPackMeta,
                                 deck.questionProvenance
                               );
+                              if (res.ok === false) {
+                                setStatusNotice({
+                                  kind: 'error',
+                                  title: t.importFailedTitle,
+                                  details: res.storageWarning ? [res.storageWarning] : [],
+                                });
+                                return;
+                              }
                               setStatusNotice({
                                 kind: 'success',
                                 title: t.loadedPoolSuccess(deck.name, deck.questions.length),
@@ -1563,6 +1597,14 @@ export function PoolManagerModal({
             pkceNotice={pkceNotice}
             onImportGeneratedDeck={(questions, title, notes, meta) => {
               const res = onLoadDeck(questions, title, true, undefined, notes, undefined, meta);
+              if (res.ok === false) {
+                setStatusNotice({
+                  kind: 'error',
+                  title: t.importFailedTitle,
+                  details: res.storageWarning ? [res.storageWarning] : [],
+                });
+                return;
+              }
               setStatusNotice({
                 kind: 'success',
                 title: t.loadedPoolSuccess(title, questions.length),

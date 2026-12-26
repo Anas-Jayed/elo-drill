@@ -1,5 +1,9 @@
 import { Code2, GraduationCap, Infinity as InfinityIcon, Zap } from 'lucide-react';
 import { motion } from 'motion/react';
+import {
+  useLiveActiveSeconds,
+  type ActiveSecondsSubscriber,
+} from '../hooks/useQuestionTelemetry';
 import type { StudySessionMode } from '../types/quiz';
 import { UI_TEXT, type Lang } from '../utils/i18n';
 
@@ -7,19 +11,60 @@ export interface ActiveSessionBarState {
   mode: StudySessionMode;
   targetCount: number;
   results: boolean[];
-  liveSeconds: number;
+  /** Optional static fallback seconds (prefer live subscription props below). */
+  liveSeconds?: number;
   parSeconds: number | null;
 }
 
 interface SessionModeBarProps {
   session: ActiveSessionBarState;
+  subscribeActiveSeconds?: ActiveSecondsSubscriber;
+  getActiveSeconds?: () => number;
   hasCodeQuestions: boolean;
   onSelectMode: (mode: StudySessionMode) => void;
   lang: Lang;
 }
 
+function CodeBlitzParBar({
+  parSeconds,
+  subscribeActiveSeconds,
+  getActiveSeconds,
+  fallbackSeconds,
+  label,
+}: {
+  parSeconds: number;
+  subscribeActiveSeconds?: ActiveSecondsSubscriber;
+  getActiveSeconds?: () => number;
+  fallbackSeconds: number;
+  label: string;
+}) {
+  const liveSeconds = useLiveActiveSeconds(
+    subscribeActiveSeconds,
+    getActiveSeconds,
+    fallbackSeconds
+  );
+  const parPct = Math.min(100, Math.round((liveSeconds / parSeconds) * 100));
+  return (
+    <div className="mt-2 flex items-center gap-2.5 px-1">
+      <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
+        {label}
+      </span>
+      <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#182130]">
+        <div
+          className={`h-full rounded-full transition-all duration-500 ${
+            parPct >= 100 ? 'bg-[#F59E0B]' : 'bg-[#38BDF8]'
+          }`}
+          style={{ width: `${parPct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function SessionModeBar({
   session,
+  subscribeActiveSeconds,
+  getActiveSeconds,
   hasCodeQuestions,
   onSelectMode,
   lang,
@@ -33,10 +78,8 @@ export function SessionModeBar({
   ];
 
   const isBounded = session.mode !== 'free';
-  const parPct =
-    session.mode === 'code_blitz' && session.parSeconds && session.parSeconds > 0
-      ? Math.min(100, Math.round((session.liveSeconds / session.parSeconds) * 100))
-      : null;
+  const showParBar =
+    session.mode === 'code_blitz' && session.parSeconds !== null && session.parSeconds > 0;
 
   return (
     <div className="mx-auto mb-5 w-full max-w-3xl">
@@ -105,21 +148,15 @@ export function SessionModeBar({
         )}
       </div>
 
-      {/* Subtle Par Time pacing bar in Code Blitz mode (calm guide, never punitive) */}
-      {parPct !== null && session.parSeconds && (
-        <div className="mt-2 flex items-center gap-2.5 px-1">
-          <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
-            {t.parTimeLabel(session.parSeconds)}
-          </span>
-          <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#182130]">
-            <div
-              className={`h-full rounded-full transition-all duration-500 ${
-                parPct >= 100 ? 'bg-[#F59E0B]' : 'bg-[#38BDF8]'
-              }`}
-              style={{ width: `${parPct}%` }}
-            />
-          </div>
-        </div>
+      {/* Subtle Par Time pacing bar in Code Blitz mode (leaf component isolates 1s ticks) */}
+      {showParBar && session.parSeconds && (
+        <CodeBlitzParBar
+          parSeconds={session.parSeconds}
+          subscribeActiveSeconds={subscribeActiveSeconds}
+          getActiveSeconds={getActiveSeconds}
+          fallbackSeconds={session.liveSeconds ?? 0}
+          label={t.parTimeLabel(session.parSeconds)}
+        />
       )}
     </div>
   );

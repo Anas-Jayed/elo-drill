@@ -22,6 +22,10 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { getDifficultyTier } from '../engine/behaviorTelemetry';
 import type { FlagReason } from '../engine/flaggedQuestions';
+import {
+  useLiveActiveSeconds,
+  type ActiveSecondsSubscriber,
+} from '../hooks/useQuestionTelemetry';
 import type {
   BehavioralState,
   DifficultyTier,
@@ -62,8 +66,11 @@ interface QuestionCardProps {
   onFlagQuestion?: (reason: FlagReason, note?: string) => void;
   isFlagged?: boolean;
   lang: Lang;
-  /** Live focused-active seconds for this question instance. */
-  liveActiveSeconds: number;
+  /** Optional static focused-active seconds fallback (tests / SSR). */
+  liveActiveSeconds?: number;
+  /** Leaf-level 1s active-time subscription (prevents full App/QuestionCard re-renders). */
+  subscribeActiveSeconds?: ActiveSecondsSubscriber;
+  getActiveSeconds?: () => number;
   onOptionHoverStart: (idx: number) => void;
   onOptionHoverEnd: (idx: number) => void;
   /** Telemetry snapshot captured at submit time (null before submitting). */
@@ -94,6 +101,32 @@ interface BehaviorMeta {
   classes: string;
 }
 
+function LiveActiveClock({
+  subscribeActiveSeconds,
+  getActiveSeconds,
+  fallbackSeconds,
+}: {
+  subscribeActiveSeconds?: ActiveSecondsSubscriber;
+  getActiveSeconds?: () => number;
+  fallbackSeconds: number;
+}) {
+  const seconds = useLiveActiveSeconds(
+    subscribeActiveSeconds,
+    getActiveSeconds,
+    fallbackSeconds
+  );
+  if (seconds <= 0) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1 font-mono text-[11px] text-[#475569] tabular-nums"
+      title="Focused active time on this question"
+    >
+      <Clock className="h-3 w-3" />
+      {seconds}s
+    </span>
+  );
+}
+
 export function QuestionCard({
   rendered,
   questionNumber,
@@ -107,7 +140,9 @@ export function QuestionCard({
   onFlagQuestion,
   isFlagged = false,
   lang,
-  liveActiveSeconds,
+  liveActiveSeconds = 0,
+  subscribeActiveSeconds,
+  getActiveSeconds,
   onOptionHoverStart,
   onOptionHoverEnd,
   telemetry,
@@ -372,14 +407,12 @@ export function QuestionCard({
         </div>
 
         <div className="flex items-center gap-3">
-          {!submitted && liveActiveSeconds > 0 && (
-            <span
-              className="inline-flex items-center gap-1 font-mono text-[11px] text-[#475569] tabular-nums"
-              title="Focused active time on this question"
-            >
-              <Clock className="h-3 w-3" />
-              {liveActiveSeconds}s
-            </span>
+          {!submitted && (
+            <LiveActiveClock
+              subscribeActiveSeconds={subscribeActiveSeconds}
+              getActiveSeconds={getActiveSeconds}
+              fallbackSeconds={liveActiveSeconds}
+            />
           )}
           {/* Prominent Multi-Select Badge matching the exam ♣ convention */}
           {isMultiSelect ? (

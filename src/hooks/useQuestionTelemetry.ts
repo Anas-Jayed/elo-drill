@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { QuestionTelemetry } from '../types/quiz';
 
 /**
@@ -6,9 +6,10 @@ import type { QuestionTelemetry } from '../types/quiz';
  *
  * Tracks focused active time, wall time, tab blurs, idle gaps, time to first
  * interaction, per-option hover dwell, hover switches, and selection changes
- * for the currently displayed question. All state lives in a mutable ref so
- * the 500ms live-display tick never re-renders parents, and the whole record
- * resets cleanly whenever `instanceKey` changes.
+ * for the currently displayed question. All state lives in mutable refs and
+ * live display seconds are published via a tiny external-store subscription so
+ * the 500ms tick re-renders ONLY leaf timer displays, never `App` or
+ * `QuestionCard`. The whole record resets cleanly whenever `instanceKey` changes.
  */
 
 const IDLE_GAP_THRESHOLD_MS = 8_000;
@@ -17,14 +18,38 @@ const MAX_ACTIVE_MS = 3_600_000;
 const MAX_WALL_MS = 7_200_000;
 const TICK_MS = 500;
 
+export type ActiveSecondsSubscriber = (listener: () => void) => () => void;
+
 export interface QuestionTelemetryHandle {
-  /** Live focused-active seconds for display (updates every 500ms). */
-  liveActiveSeconds: number;
+  /** Read the current focused-active seconds without subscribing the caller to re-renders. */
+  getActiveSeconds: () => number;
+  /** Subscribe a leaf display component (via `useLiveActiveSeconds`) to 1s display ticks. */
+  subscribeActiveSeconds: ActiveSecondsSubscriber;
   onOptionHoverStart: (idx: number) => void;
   onOptionHoverEnd: (idx: number) => void;
   recordSelectionChange: () => void;
   /** Flush active hovers/segments and return a complete, NaN-free snapshot. */
   getSnapshot: () => QuestionTelemetry;
+}
+
+const NOOP_SUBSCRIBE: ActiveSecondsSubscriber = () => () => {};
+
+/**
+ * Subscribe a tiny leaf component to focused-active seconds without re-rendering
+ * parent components (`App`, `QuestionCard`, `TopEloBar`). Falls back cleanly to
+ * a static `fallbackSeconds` value for tests / SSR renders.
+ */
+export function useLiveActiveSeconds(
+  subscribe?: ActiveSecondsSubscriber,
+  getSnapshot?: () => number,
+  fallbackSeconds = 0
+): number {
+  const safeSubscribe = subscribe ?? NOOP_SUBSCRIBE;
+  const safeGetSnapshot = useCallback(
+    () => (getSnapshot ? getSnapshot() : fallbackSeconds),
+    [getSnapshot, fallbackSeconds]
+  );
+  return useSyncExternalStore(safeSubscribe, safeGetSnapshot, safeGetSnapshot);
 }
 
 interface TelemetryState {
@@ -81,7 +106,25 @@ export function useQuestionTelemetry(
 ): QuestionTelemetryHandle {
   const stateRef = useRef<TelemetryState>(createState());
   const isActiveRef = useRef<boolean>(isActive);
-  const [liveActiveSeconds, setLiveActiveSeconds] = useState<number>(0);
+  const activeSecondsRef = useRef<number>(0);
+  const listenersRef = useRef<Set<() => void>>(new Set());
+
+  const publishActiveSeconds = useCallback((nextSeconds: number): void => {
+    if (activeSecondsRef.current === nextSeconds) return;
+    activeSecondsRef.current = nextSeconds;
+    for (const listener of listenersRef.current) {
+      listener();
+    }
+  }, []);
+
+  const getActiveSeconds = useCallback((): number => activeSecondsRef.current, []);
+
+  const subscribeActiveSeconds = useCallback<ActiveSecondsSubscriber>((listener) => {
+    listenersRef.current.add(listener);
+    return () => {
+      listenersRef.current.delete(listener);
+    };
+  }, []);
 
   const isDocumentActive = useCallback(
     (): boolean =>
@@ -125,9 +168,9 @@ export function useQuestionTelemetry(
   // Clean reset whenever the question instance changes.
   useEffect(() => {
     stateRef.current = createState();
-    setLiveActiveSeconds(0);
+    publishActiveSeconds(0);
     syncActiveSegment();
-  }, [instanceKey, syncActiveSegment]);
+  }, [instanceKey, publishActiveSeconds, syncActiveSegment]);
 
   // Re-sync the active segment when the caller toggles isActive.
   useEffect(() => {
@@ -198,10 +241,10 @@ export function useQuestionTelemetry(
       const openSegmentMs =
         s.segmentStart !== null ? Math.max(0, now - s.segmentStart) : 0;
       const secs = Math.floor((s.activeMs + openSegmentMs) / 1000);
-      setLiveActiveSeconds((prev) => (prev === secs ? prev : secs));
+      publishActiveSeconds(secs);
     }, TICK_MS);
     return () => window.clearInterval(id);
-  }, [instanceKey]);
+  }, [instanceKey, publishActiveSeconds]);
 
   const onOptionHoverStart = useCallback(
     (idx: number): void => {
@@ -291,11 +334,22 @@ export function useQuestionTelemetry(
     };
   }, [flushHover, syncActiveSegment]);
 
-  return {
-    liveActiveSeconds,
-    onOptionHoverStart,
-    onOptionHoverEnd,
-    recordSelectionChange,
-    getSnapshot,
-  };
+  return useMemo(
+    () => ({
+      getActiveSeconds,
+      subscribeActiveSeconds,
+      onOptionHoverStart,
+      onOptionHoverEnd,
+      recordSelectionChange,
+      getSnapshot,
+    }),
+    [
+      getActiveSeconds,
+      subscribeActiveSeconds,
+      onOptionHoverStart,
+      onOptionHoverEnd,
+      recordSelectionChange,
+      getSnapshot,
+    ]
+  );
 }

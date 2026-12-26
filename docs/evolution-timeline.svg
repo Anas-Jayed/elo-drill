@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" role="img" aria-label="ELO Drill evolution timeline across five engineering phases">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070B14" />
+      <stop offset="100%" stop-color="#0D1424" />
+    </linearGradient>
+    <linearGradient id="rail" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#A78BFA" />
+    </linearGradient>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .h1 { font-size: 16px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 11px; fill: #94A3B8; }
+      .tag { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; }
+      .ct { font-size: 12px; font-weight: 700; fill: #F1F5F9; }
+      .cl { font-size: 10px; fill: #94A3B8; }
+    </style>
+  </defs>
+
+  <rect width="960" height="300" rx="16" fill="url(#bg3)" stroke="#1E293B" stroke-width="1.5" />
+
+  <text x="28" y="34" class="sans h1">Project Evolution — How ELO Drill Grew to v1</text>
+  <text x="28" y="51" class="sans sub">Five iterative phases from a simple Elo quiz prototype to an offline-verified 3PL-IRT + FSRS-6 platform</text>
+
+  <!-- Timeline rail -->
+  <line x1="60" y1="88" x2="900" y2="88" stroke="url(#rail)" stroke-width="3" stroke-linecap="round" />
+
+  <!-- Nodes -->
+  <circle cx="116" cy="88" r="9" fill="#070B14" stroke="#38BDF8" stroke-width="3" />
+  <circle cx="298" cy="88" r="9" fill="#070B14" stroke="#38BDF8" stroke-width="3" />
+  <circle cx="480" cy="88" r="9" fill="#070B14" stroke="#10B981" stroke-width="3" />
+  <circle cx="662" cy="88" r="9" fill="#070B14" stroke="#F59E0B" stroke-width="3" />
+  <circle cx="844" cy="88" r="9" fill="#070B14" stroke="#A78BFA" stroke-width="3" />
+
+  <!-- Phase 1 -->
+  <rect x="28" y="112" width="176" height="162" rx="10" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.4" />
+  <text x="40" y="132" class="mono tag" fill="#38BDF8">PHASE 1</text>
+  <text x="40" y="150" class="sans ct">Prototype &amp; CLI</text>
+  <text x="40" y="170" class="sans cl">• Classic Elo MCQ drill</text>
+  <text x="40" y="186" class="sans cl">• FSRS-5 memory shields</text>
+  <text x="40" y="202" class="sans cl">• ASSISTments neural KT</text>
+  <text x="40" y="218" class="sans cl">  benchmark (offline ref)</text>
+  <text x="40" y="234" class="sans cl">• validate-pool &amp; CI</text>
+  <text x="40" y="258" class="mono cl" fill="#64748B">e7b6baf → ef8514b</text>
+
+  <!-- Phase 2 -->
+  <rect x="210" y="112" width="176" height="162" rx="10" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.4" />
+  <text x="222" y="132" class="mono tag" fill="#38BDF8">PHASE 2</text>
+  <text x="222" y="150" class="sans ct">Psychometric Core v2</text>
+  <text x="222" y="170" class="sans cl">• 41-node 3PL-IRT EAP</text>
+  <text x="222" y="186" class="sans cl">• FSRS-6 (21 parameters)</text>
+  <text x="222" y="202" class="sans cl">• KL / MMI CAT selection</text>
+  <text x="222" y="218" class="sans cl">• Blueprint /20 exam PMF</text>
+  <text x="222" y="234" class="sans cl">• RTE Focus, τ &amp; SRT</text>
+  <text x="222" y="258" class="mono cl" fill="#64748B">be49610 → 1254aae</text>
+
+  <!-- Phase 3 -->
+  <rect x="392" y="112" width="176" height="162" rx="10" fill="#0F172A" stroke="#10B981" stroke-opacity="0.45" />
+  <text x="404" y="132" class="mono tag" fill="#34D399">PHASE 3</text>
+  <text x="404" y="150" class="sans ct">Study UX &amp; Backups</text>
+  <text x="404" y="170" class="sans cl">• Course Map &amp; J-X timer</text>
+  <text x="404" y="186" class="sans cl">• Permanent Mistake store</text>
+  <text x="404" y="202" class="sans cl">• Frozen Mock /20 &amp; CBM</text>
+  <text x="404" y="218" class="sans cl">• Atomic v2 backup + crash</text>
+  <text x="404" y="234" class="sans cl">  marker &amp; SHA-256 pins</text>
+  <text x="404" y="258" class="mono cl" fill="#64748B">9ac2335 → 9eff09d</text>
+
+  <!-- Phase 4 -->
+  <rect x="574" y="112" width="176" height="162" rx="10" fill="#0F172A" stroke="#F59E0B" stroke-opacity="0.45" />
+  <text x="586" y="132" class="mono tag" fill="#FCD34D">PHASE 4</text>
+  <text x="586" y="150" class="sans ct">Privacy &amp; BYO Security</text>
+  <text x="586" y="170" class="sans cl">• DeckPack v1 provenance</text>
+  <text x="586" y="186" class="sans cl">• shareable:false guards</text>
+  <text x="586" y="202" class="sans cl">• OpenRouter PKCE BYO</text>
+  <text x="586" y="218" class="sans cl">• 9-directive CSP + XSS</text>
+  <text x="586" y="234" class="sans cl">• Zero-network CI gate</text>
+  <text x="586" y="258" class="mono cl" fill="#64748B">72a7713 → 8b09a6e</text>
+
+  <!-- Phase 5 -->
+  <rect x="756" y="112" width="176" height="162" rx="10" fill="#0F172A" stroke="#A78BFA" stroke-opacity="0.5" />
+  <text x="768" y="132" class="mono tag" fill="#C4B5FD">PHASE 5 · v1</text>
+  <text x="768" y="150" class="sans ct">Calibration &amp; Polish</text>
+  <text x="768" y="170" class="sans cl">• 500-rep MAP Rest-Score</text>
+  <text x="768" y="186" class="sans cl">• 21-node shift quadrature</text>
+  <text x="768" y="202" class="sans cl">• Cue &amp; EN/FR IWF lints</text>
+  <text x="768" y="218" class="sans cl">• Playwright E2E + GIF</text>
+  <text x="768" y="234" class="sans cl">• Safari + perf hardening</text>
+  <text x="768" y="258" class="mono cl" fill="#64748B">cd5fd71 → v1.0</text>
+</svg>

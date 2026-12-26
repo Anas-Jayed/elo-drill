@@ -113,6 +113,7 @@ import {
   clearPersistedPool,
   clearPersistedProgress,
   deleteDeckProgress,
+  isRestoreBlocked,
   loadActiveDeckId,
   loadAllDeckProgressSummaries,
   loadDeckProgress,
@@ -121,6 +122,8 @@ import {
   loadPersistedProgress,
   loadSavedDecks,
   loadSubjectCategories,
+  persistDeckSwitch,
+  pickProgress,
   saveActiveDeckId,
   saveDeckProgress,
   saveMistakes,
@@ -326,10 +329,10 @@ function loadInitialState(): {
 
   const topics = extractTopics(persistedPool.questions);
   const deckProg = activeDeckId ? loadDeckProgress(activeDeckId) : null;
-  const persistedProgress = deckProg ?? loadPersistedProgress();
-  const progress = persistedProgress
-    ? syncProgressWithPool(persistedProgress, persistedPool.questions)
-    : createInitialProgress(topics);
+  const globalProg = loadPersistedProgress();
+  const progress =
+    pickProgress(deckProg, globalProg, persistedPool.questions) ??
+    createInitialProgress(topics);
 
   const flagged = loadFlaggedQuestions();
   const initialSelectable = filterUnflaggedPool(persistedPool.questions, flagged).activePool;
@@ -568,10 +571,18 @@ export default function App() {
   useEffect(() => {
     if (pool.length > 0) {
       const globalRes = savePersistedProgress(progress);
-      if (!globalRes.ok && globalRes.error) setStorageWarning(globalRes.error);
+      if (!globalRes.ok && !isRestoreBlocked()) {
+        setStorageWarning(
+          globalRes.error ?? 'Could not persist progress (browser storage full).'
+        );
+      }
       if (activeDeckId) {
         const deckRes = saveDeckProgress(activeDeckId, progress);
-        if (!deckRes.ok && deckRes.error) setStorageWarning(deckRes.error);
+        if (!deckRes.ok && !isRestoreBlocked()) {
+          setStorageWarning(
+            deckRes.error ?? 'Could not persist deck progress (browser storage full).'
+          );
+        }
       }
     }
   }, [activeDeckId, pool.length, progress]);
@@ -876,22 +887,12 @@ export default function App() {
       incomingMeta?: DeckPackMeta,
       incomingProvenance?: QuestionProvenanceMap
     ) => {
-      if (activeDeckId && pool.length > 0) {
-        const res = saveDeckProgress(activeDeckId, progress);
-        if (!res.ok && res.error) setStorageWarning(res.error);
-      }
-
       const knownDeck = knownDeckId ? savedDecks.find((d) => d.id === knownDeckId) : undefined;
       const resolvedMeta: DeckPackMeta | undefined = incomingMeta ?? knownDeck?.deckPackMeta;
       const resolvedProv: QuestionProvenanceMap | undefined =
         incomingProvenance ??
         knownDeck?.questionProvenance ??
         (resolvedMeta ? buildQuestionProvenanceMap(incoming, resolvedMeta) : undefined);
-
-      const targetDeckId = persistAsDeck
-        ? upsertSavedDeck(incoming, deckName, incomingNotes, category, resolvedMeta, resolvedProv)
-        : (knownDeckId ??
-          upsertSavedDeck(incoming, deckName, incomingNotes, category, resolvedMeta, resolvedProv));
 
       const nextSources: ImportedSourceMeta[] = [
         {
@@ -902,23 +903,33 @@ export default function App() {
         },
       ];
 
-      const restored = loadDeckProgress(targetDeckId);
-      const nextProgress = restored
-        ? syncProgressWithPool(restored, incoming)
-        : createInitialProgress(extractTopics(incoming));
-
-      const saveResult = savePersistedPool({
-        questions: incoming,
-        sources: nextSources,
-        ...(incomingNotes ? { chapterNotes: incomingNotes } : {}),
-        ...(resolvedMeta ? { deckPackMeta: resolvedMeta } : {}),
-        ...(resolvedProv ? { questionProvenance: resolvedProv } : {}),
+      const switchRes = persistDeckSwitch({
+        outgoingDeckId: activeDeckId,
+        outgoingHasQuestions: pool.length > 0,
+        outgoingProgress: progress,
+        incomingPool: {
+          questions: incoming,
+          sources: nextSources,
+          ...(incomingNotes ? { chapterNotes: incomingNotes } : {}),
+          ...(resolvedMeta ? { deckPackMeta: resolvedMeta } : {}),
+          ...(resolvedProv ? { questionProvenance: resolvedProv } : {}),
+        },
+        resolveTargetDeckId: () =>
+          persistAsDeck
+            ? upsertSavedDeck(incoming, deckName, incomingNotes, category, resolvedMeta, resolvedProv)
+            : (knownDeckId ??
+              upsertSavedDeck(incoming, deckName, incomingNotes, category, resolvedMeta, resolvedProv)),
       });
-      const progressRes = savePersistedProgress(nextProgress);
-      if (!progressRes.ok && progressRes.error) setStorageWarning(progressRes.error);
-      const deckSaveRes = saveDeckProgress(targetDeckId, nextProgress);
-      if (!deckSaveRes.ok && deckSaveRes.error) setStorageWarning(deckSaveRes.error);
-      saveActiveDeckId(targetDeckId);
+
+      if (switchRes.storageWarning) setStorageWarning(switchRes.storageWarning);
+      if (!switchRes.ok || !switchRes.targetDeckId || !switchRes.nextProgress) {
+        return {
+          ok: false,
+          storageWarning: switchRes.storageWarning,
+        };
+      }
+
+      const { targetDeckId, nextProgress } = switchRes;
 
       setActiveDeckId(targetDeckId);
       setPool(incoming);
@@ -946,10 +957,8 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'instant' });
 
       return {
-        storageWarning:
-          saveResult.ok && progressRes.ok
-            ? undefined
-            : (saveResult.error ?? progressRes.error),
+        ok: true,
+        storageWarning: switchRes.storageWarning,
       };
     },
     [activeDeckId, flaggedStore, pool.length, progress, savedDecks, upsertSavedDeck]
@@ -1726,6 +1735,20 @@ export default function App() {
     const activeDeck = savedDecks.find((d) => d.id === activeDeckId);
     return activeDeck?.name ?? sources[0]?.name ?? 'ELO Drill';
   }, [savedDecks, activeDeckId, sources]);
+  const debriefAbilityCardData = useMemo(() => {
+    if (!session.completedSummary) return undefined;
+    return {
+      poolTitle: activePoolTitle,
+      examNow: computeExamReadinessPrediction(pool, progress, 0),
+      examIn7d: computeExamReadinessPrediction(pool, progress, 7),
+      chapters: computeChapterOverviews(pool, progress),
+      totalAnswered: progress.totalAnswered,
+      shareUrl:
+        typeof window !== 'undefined'
+          ? `${window.location.origin}${window.location.pathname}`
+          : undefined,
+    };
+  }, [session.completedSummary, activePoolTitle, pool, progress]);
   const parSeconds =
     currentQuestion?.expectedTimeMs && session.mode === 'code_blitz'
       ? Math.max(
@@ -1883,17 +1906,7 @@ export default function App() {
             <SessionDebriefCard
               summary={session.completedSummary}
               lang={lang}
-              abilityCardData={{
-                poolTitle: activePoolTitle,
-                examNow: computeExamReadinessPrediction(pool, progress, 0),
-                examIn7d: computeExamReadinessPrediction(pool, progress, 7),
-                chapters: computeChapterOverviews(pool, progress),
-                totalAnswered: progress.totalAnswered,
-                shareUrl:
-                  typeof window !== 'undefined'
-                    ? `${window.location.origin}${window.location.pathname}`
-                    : undefined,
-              }}
+              abilityCardData={debriefAbilityCardData}
               onDrillMissedTopic={handleDrillTopic}
               onRetrySession={() => handleStartSessionMode(session.completedSummary!.mode)}
               onBackAdaptive={() => handleStartSessionMode('free')}
@@ -1907,9 +1920,10 @@ export default function App() {
                   mode: session.mode,
                   targetCount: session.targetCount,
                   results: session.results,
-                  liveSeconds: telemetry.liveActiveSeconds,
                   parSeconds,
                 }}
+                subscribeActiveSeconds={telemetry.subscribeActiveSeconds}
+                getActiveSeconds={telemetry.getActiveSeconds}
                 hasCodeQuestions={hasCodeQuestions}
                 onSelectMode={(m) => handleStartSessionMode(m)}
                 lang={lang}
@@ -1930,7 +1944,8 @@ export default function App() {
                 onFlagQuestion={handleFlagCurrentQuestion}
                 isFlagged={isQuestionFlagged(flaggedStore, currentQuestion.source)}
                 lang={lang}
-                liveActiveSeconds={telemetry.liveActiveSeconds}
+                subscribeActiveSeconds={telemetry.subscribeActiveSeconds}
+                getActiveSeconds={telemetry.getActiveSeconds}
                 onOptionHoverStart={telemetry.onOptionHoverStart}
                 onOptionHoverEnd={telemetry.onOptionHoverEnd}
                 telemetry={lastTelemetry}

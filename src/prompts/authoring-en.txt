@@ -27,7 +27,7 @@ Spread values; avoid tier edges (1074/1075, 1259/1260).
 
 OPTIONS AND ANSWERS
 - options: exactly 4 distinct, non-equivalent strings. Each distractor reflects one specific, realistic mistake and is clearly wrong according to the notes.
-- No length bias: the correct option is never longer, more detailed or more hedged than the distractors; keep all 4 similar in length and grammar.
+- No length bias: keep all 4 options similar in length, detail and grammar; let the correct option be longest about as often as any other option (~25%) rather than always longest or never longest.
 - Options are shuffled on screen: never mention letters, positions, other options, or "all/none of the above", anywhere.
 - Single-select: exactly 1 correct, isMultiSelect false. Multi-select: exactly 2 or 3 correct (never 4), isMultiSelect true, and the question ends with "Select all that apply." Use multi-select for about 1 question in 4, only where several statements are naturally true.
 - correctIndices: 0-based positions in options, ascending, no duplicates.

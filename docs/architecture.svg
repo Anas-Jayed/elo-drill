@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" width="960" height="460" role="img" aria-label="ELO Drill system architecture: authoring inputs, validation and privacy gate, pure-TypeScript psychometric core, and client UI and atomic storage">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070B14" />
+      <stop offset="100%" stop-color="#0D1424" />
+    </linearGradient>
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38BDF8" />
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#10B981" />
+    </marker>
+    <marker id="arrow-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#A78BFA" />
+    </marker>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 16px; font-weight: 700; fill: #F8FAFC; }
+      .subtitle { font-size: 11px; fill: #94A3B8; }
+      .layer-label { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; }
+      .box-title { font-size: 12px; font-weight: 700; fill: #F1F5F9; }
+      .box-sub { font-size: 10.5px; fill: #94A3B8; }
+      .badge { font-size: 9.5px; font-weight: 600; }
+    </style>
+  </defs>
+
+  <rect width="960" height="460" rx="16" fill="url(#bg)" stroke="#1E293B" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text x="28" y="34" class="sans title">ELO Drill — Static Browser-Only System Architecture</text>
+  <text x="28" y="51" class="sans subtitle">Zero backend · Zero accounts · Zero runtime network calls (NullCloudPort CI-enforced) · Optional client-only OpenRouter PKCE BYO</text>
+  <rect x="766" y="18" width="166" height="24" rx="12" fill="#0B253A" stroke="#38BDF8" stroke-opacity="0.45" />
+  <text x="849" y="34" text-anchor="middle" class="mono badge" fill="#7DD3FC">MIT Code · CC BY 4.0 Decks</text>
+
+  <!-- Layer 1: Authoring & Inputs -->
+  <text x="28" y="80" class="mono layer-label" fill="#38BDF8">1. AUTHORING &amp; DECK INPUTS (DECOUPLED FROM RUNTIME)</text>
+
+  <rect x="28" y="89" width="212" height="62" rx="10" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.45" />
+  <text x="42" y="110" class="sans box-title">Modular Prompt Builder</text>
+  <text x="42" y="126" class="sans box-sub">EN/FR ?raw fragments · 7 toggles</text>
+  <text x="42" y="140" class="mono box-sub">src/prompts/ · 0 € copy/paste</text>
+
+  <rect x="256" y="89" width="212" height="62" rx="10" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.45" />
+  <text x="270" y="110" class="sans box-title">OpenRouter BYO-API (Opt-In)</text>
+  <text x="270" y="126" class="sans box-sub">PKCE RAM-only key · spend ledger</text>
+  <text x="270" y="140" class="mono box-sub">openRouterByo.ts · Web Lock + CSP</text>
+
+  <rect x="484" y="89" width="212" height="62" rx="10" fill="#0F172A" stroke="#10B981" stroke-opacity="0.45" />
+  <text x="498" y="110" class="sans box-title">Starter Packs (286 Qs)</text>
+  <text x="498" y="126" class="sans box-sub">4 L2 CS packs · 100% twins</text>
+  <text x="498" y="140" class="mono box-sub">public/community/ · ?pool=&lt;id&gt;</text>
+
+  <rect x="712" y="89" width="220" height="62" rx="10" fill="#0F172A" stroke="#F59E0B" stroke-opacity="0.5" />
+  <text x="726" y="110" class="sans box-title">Private Past-Paper Mode</text>
+  <text x="726" y="126" class="sans box-sub">Local-only · shareable: false</text>
+  <text x="726" y="140" class="mono box-sub">DeckPack v1 · zero upload</text>
+
+  <!-- Connectors 1 -> 2 -->
+  <line x1="134" y1="151" x2="134" y2="177" stroke="#38BDF8" stroke-width="1.5" marker-end="url(#arrow-cyan)" />
+  <line x1="362" y1="151" x2="362" y2="177" stroke="#38BDF8" stroke-width="1.5" marker-end="url(#arrow-cyan)" />
+  <line x1="590" y1="151" x2="590" y2="177" stroke="#10B981" stroke-width="1.5" marker-end="url(#arrow-emerald)" />
+  <line x1="822" y1="151" x2="822" y2="177" stroke="#38BDF8" stroke-width="1.5" marker-end="url(#arrow-cyan)" />
+
+  <!-- Layer 2: Validation, Privacy & Security Gate -->
+  <rect x="28" y="180" width="904" height="58" rx="10" fill="#111C30" stroke="#38BDF8" stroke-opacity="0.35" />
+  <text x="42" y="199" class="mono layer-label" fill="#7DD3FC">2. PARSER, VALIDATOR &amp; SECURITY BOUNDARY</text>
+  <text x="42" y="216" class="sans box-sub">poolParser.ts + questionRules.ts (shared schema) · deckPack.ts (fail-closed SPDX &amp; provenance) · poolQuality.ts / validate-pool.ts (length, cue &amp; EN/FR IWF)</text>
+  <text x="42" y="230" class="mono box-sub">XSS-safe text rendering (xssAudit.test.ts) · 9-directive &lt;meta&gt; CSP (check-dist.mjs) · CloudPort / NullCloudPort offline gate (offlineGate.test.ts)</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="480" y1="238" x2="480" y2="262" stroke="#10B981" stroke-width="1.75" marker-end="url(#arrow-emerald)" />
+
+  <!-- Layer 3: Pure-TS Psychometric & Memory Core -->
+  <text x="28" y="260" class="mono layer-label" fill="#34D399">3. PURE-TYPESCRIPT PSYCHOMETRIC &amp; MEMORY ENGINE (src/engine/ · &lt;10 ms)</text>
+
+  <rect x="28" y="268" width="212" height="72" rx="10" fill="#0B1F1C" stroke="#10B981" stroke-opacity="0.5" />
+  <text x="42" y="289" class="sans box-title">3PL-IRT Bayesian EAP</text>
+  <text x="42" y="305" class="sans box-sub">41-node grid · c=0.25 / 0.10</text>
+  <text x="42" y="319" class="sans box-sub">KL / Posterior MI / MMI · sigmaB</text>
+  <text x="42" y="333" class="mono box-sub">psychometrics.ts</text>
+
+  <rect x="256" y="268" width="212" height="72" rx="10" fill="#0B1F1C" stroke="#10B981" stroke-opacity="0.5" />
+  <text x="270" y="289" class="sans box-title">FSRS-6 &amp; Exam Forecast</text>
+  <text x="270" y="305" class="sans box-sub">21-param power-law memory</text>
+  <text x="270" y="319" class="sans box-sub">21-node Gaussian shift /20 PMF</text>
+  <text x="270" y="333" class="mono box-sub">fsrs.ts · schedulerVersion</text>
+
+  <rect x="484" y="268" width="212" height="72" rx="10" fill="#0B1F1C" stroke="#10B981" stroke-opacity="0.5" />
+  <text x="498" y="289" class="sans box-title">Behavioral Telemetry</text>
+  <text x="498" y="305" class="sans box-sub">RTE Focus · lognormal speed τ</text>
+  <text x="498" y="319" class="sans box-sub">Signed Residual Time (SRT)</text>
+  <text x="498" y="333" class="mono box-sub">behaviorTelemetry.ts</text>
+
+  <rect x="712" y="268" width="220" height="72" rx="10" fill="#17132A" stroke="#A78BFA" stroke-opacity="0.55" />
+  <text x="726" y="289" class="sans box-title">Aggregate Calibration</text>
+  <text x="726" y="305" class="sans box-sub">MAP Rest-Score EM · 500-rep gate</text>
+  <text x="726" y="319" class="sans box-sub">2-step opt-in · zero person rows</text>
+  <text x="726" y="333" class="mono box-sub">calibrationEstimator.ts</text>
+
+  <!-- Connectors 3 -> 4 -->
+  <line x1="250" y1="340" x2="250" y2="365" stroke="#A78BFA" stroke-width="1.5" marker-end="url(#arrow-violet)" />
+  <line x1="710" y1="340" x2="710" y2="365" stroke="#A78BFA" stroke-width="1.5" marker-end="url(#arrow-violet)" />
+
+  <!-- Layer 4: Client UI & Crash-Safe Storage -->
+  <rect x="28" y="368" width="444" height="72" rx="10" fill="#0F172A" stroke="#A78BFA" stroke-opacity="0.45" />
+  <text x="42" y="388" class="mono layer-label" fill="#C4B5FD">4A. REACT 19 + TAILWIND UI (LAZY-SPLIT PANELS)</text>
+  <text x="42" y="406" class="sans box-sub">Adaptive · Sprint 10 · Code Blitz · Mock /20 · Scratchpad (B)</text>
+  <text x="42" y="422" class="sans box-sub">Course Map (J-X countdown) · Analytics · History · CBM · Glossary</text>
+  <text x="42" y="434" class="mono box-sub">Keyboard-first (1-4, Enter, S, M, A, H, B) · Bilingual EN/FR</text>
+
+  <rect x="488" y="368" width="444" height="72" rx="10" fill="#0F172A" stroke="#F59E0B" stroke-opacity="0.45" />
+  <text x="502" y="388" class="mono layer-label" fill="#FCD34D">4B. LOCAL STORAGE, BACKUPS &amp; EXPORTS</text>
+  <text x="502" y="406" class="sans box-sub">Atomic v2 backup/restore with rollback &amp; crash marker (backup.ts)</text>
+  <text x="502" y="422" class="sans box-sub">Permanent Mistake Notebook + local Flagged Questions</text>
+  <text x="502" y="434" class="mono box-sub">Anki TSV · Printable Cheat Sheet · SVG/PNG /20 Ability Card</text>
+</svg>

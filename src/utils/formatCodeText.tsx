@@ -6,8 +6,30 @@ const INLINE_CODE_CLASS =
 
 // Fallback matcher for bare CLI flags / Makefile automatic vars when backticks are omitted.
 // Single-dash flags must start with a letter so negative numbers (-1, -5) stay plain text.
+// Deliberately avoids regex lookbehind (`(?<!...)`) because Safari < 16.4 throws a
+// parse-time SyntaxError on lookbehind literals in the main bundle.
 const BARE_TOKEN_REGEX =
-  /(?<![A-Za-z0-9_`])(-[A-Za-z][A-Za-z0-9_=-]*|--[a-zA-Z0-9-]+(?:=[a-zA-Z0-9._/-]+)?|\$[@<^?*]|%\.[a-z]+|\.[A-Z_]{3,})(?![A-Za-z0-9_`])/g;
+  /(?:-[A-Za-z][A-Za-z0-9_=-]*|--[a-zA-Z0-9-]+(?:=[a-zA-Z0-9._/-]+)?|\$[@<^?*]|%\.[a-z]+|\.[A-Z_]{3,})(?![A-Za-z0-9_`])/g;
+const BLOCKED_PREV_CHAR = /[A-Za-z0-9_`]/;
+
+/**
+ * Locate bare CLI/Makefile tokens without regex lookbehind while preserving
+ * adjacent-token matches (e.g. `$@$<`) and skipping tokens preceded by
+ * `[A-Za-z0-9_\`]`.
+ */
+export function findBareTokens(text: string): Array<{ index: number; token: string }> {
+  const re = new RegExp(BARE_TOKEN_REGEX.source, 'g');
+  const out: Array<{ index: number; token: string }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > 0 && BLOCKED_PREV_CHAR.test(text[m.index - 1])) {
+      re.lastIndex = m.index + 1;
+      continue;
+    }
+    out.push({ index: m.index, token: m[0] });
+  }
+  return out;
+}
 
 function GlossaryTerm({
   label,
@@ -94,36 +116,33 @@ function renderPlainWithBareTokens(
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  BARE_TOKEN_REGEX.lastIndex = 0;
 
-  while ((match = BARE_TOKEN_REGEX.exec(segment)) !== null) {
-    if (match.index > lastIndex) {
+  for (const { index, token } of findBareTokens(segment)) {
+    if (index > lastIndex) {
       nodes.push(
         ...renderTextWithGlossary(
-          segment.slice(lastIndex, match.index),
-          `${keyPrefix}-s-${match.index}`,
+          segment.slice(lastIndex, index),
+          `${keyPrefix}-s-${index}`,
           glossary
         )
       );
     }
-    const token = match[0];
     const def = glossary?.[token];
     nodes.push(
       def ? (
         <GlossaryTerm
-          key={`${keyPrefix}-b-${match.index}`}
+          key={`${keyPrefix}-b-${index}`}
           label={token}
           definition={def}
           isCode
         />
       ) : (
-        <code key={`${keyPrefix}-b-${match.index}`} className={INLINE_CODE_CLASS}>
+        <code key={`${keyPrefix}-b-${index}`} className={INLINE_CODE_CLASS}>
           {token}
         </code>
       )
     );
-    lastIndex = match.index + token.length;
+    lastIndex = index + token.length;
   }
 
   if (lastIndex < segment.length) {

@@ -27,7 +27,7 @@ Varie les valeurs et évite les bornes (1074/1075, 1259/1260).
 
 PROPOSITIONS ET RÉPONSES
 - options : exactement 4 propositions distinctes et non équivalentes. Chaque distracteur correspond à une erreur précise et réaliste, et reste clairement faux d’après le cours.
-- Pas de biais de longueur : la bonne réponse n’est jamais plus longue, plus détaillée ni plus nuancée que les distracteurs ; les 4 propositions ont une longueur et une construction comparables.
+- Pas de biais de longueur : garde les 4 propositions comparables en longueur, niveau de détail et construction ; la bonne réponse peut être la plus longue à peu près aussi souvent que les autres (~25 %), sans l’être systématiquement ni jamais.
 - Les propositions sont mélangées à l’écran : jamais de lettres, de positions, de renvoi aux autres propositions ni de « toutes/aucune des réponses ci-dessus », nulle part.
 - Choix unique : exactement 1 bonne réponse, isMultiSelect false. Choix multiple : exactement 2 ou 3 bonnes réponses (jamais 4), isMultiSelect true, et la question se termine par « Cochez toutes les réponses correctes. » Environ 1 question sur 4, seulement si plusieurs affirmations sont naturellement vraies.
 - correctIndices : positions (à partir de 0) dans options, ordre croissant, sans doublon.

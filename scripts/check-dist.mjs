@@ -139,6 +139,11 @@ for await (const file of walk(distDir)) {
   if (text.includes('sourceMappingURL=data:')) {
     violations.push(`${file}: inline source map (sourceMappingURL=data:)`);
   }
+  // Safari < 16.4 throws a parse-time SyntaxError on JS regex lookbehind literals
+  // (`(?<=...)` / `(?<!...)`). Ban them across all shipped JS chunks.
+  if (file.endsWith('.js') && /\(\?<[=!]/.test(text)) {
+    violations.push(`${file}: regex lookbehind literal found (breaks Safari < 16.4)`);
+  }
   const matched = [];
   for (const re of STALE_REGEXES) {
     const m = text.match(re);
@@ -158,5 +163,5 @@ if (violations.length > 0) {
 }
 
 console.log(
-  `check-dist PASSED — ${filesScanned} file(s) scanned, 0 stale-term matches, 0 source maps.`,
+  `check-dist PASSED — ${filesScanned} file(s) scanned, 0 stale-term matches, 0 source maps, 0 JS lookbehinds.`,
 );
