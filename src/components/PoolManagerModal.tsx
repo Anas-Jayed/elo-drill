@@ -361,6 +361,8 @@ export function PoolManagerModal({
     setBatchCountInput(String(normalized));
   };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileImportActionRef = useRef<'isolated' | 'merge'>('isolated');
+  const pasteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<'community' | 'saved' | 'upload' | 'paste' | 'byo'>(
     initialTab ?? (savedDecks.length > 0 ? 'saved' : 'community')
@@ -371,12 +373,12 @@ export function PoolManagerModal({
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('__all__');
   const [newCategoryInput, setNewCategoryInput] = useState('');
   const [importTargetCategory, setImportTargetCategory] = useState<string>('__auto__');
-  const [importMode, setImportMode] = useState<'isolated' | 'merge'>('isolated');
   const [communityPools, setCommunityPools] = useState<CommunityPoolMeta[]>([]);
   const [communityLoading, setCommunityLoading] = useState<boolean>(false);
   const [busyCommunityId, setBusyCommunityId] = useState<string | null>(null);
   const [copiedPoolLinkId, setCopiedPoolLinkId] = useState<string | null>(null);
   const [pasteText, setPasteText] = useState('');
+  const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
 
   // Fetch the community index exactly once per mount — never refetch on
   // open/close or mode toggles.
@@ -461,6 +463,38 @@ export function PoolManagerModal({
     );
   }, [savedDecks, selectedCategoryFilter]);
 
+  const activeDeckLabel = useMemo(() => {
+    const match = savedDecks.find((d) => d.id === activeDeckId);
+    const raw = (match?.name || sources[0]?.name?.replace(/\.json$/i, '') || '').trim();
+    if (!raw) return null;
+    return raw.length > 24 ? `${raw.slice(0, 23).trimEnd()}…` : raw;
+  }, [activeDeckId, savedDecks, sources]);
+
+  const activePoolSeeds = useMemo(() => {
+    const seeds = new Set<string>();
+    for (const q of pool) {
+      const m = /^b\d{2}-([a-z0-9]{3})-/i.exec(q.id);
+      if (m) seeds.add(m[1].toLowerCase());
+    }
+    return seeds;
+  }, [pool]);
+
+  const looksLikeFollowUpBatch = useMemo(() => {
+    if (pool.length === 0 || activePoolSeeds.size === 0 || pasteText.trim().length < 20) {
+      return false;
+    }
+    const re = /"b\d{2}-([a-z0-9]{3})-/gi;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(pasteText)) !== null) {
+      if (activePoolSeeds.has(match[1].toLowerCase())) return true;
+    }
+    return false;
+  }, [activePoolSeeds, pasteText, pool.length]);
+
+  const addToActiveLabel = activeDeckLabel
+    ? t.addToActiveDeckBtn(activeDeckLabel)
+    : t.addToActiveDeckFallback;
+
   const handleAddSubjectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newCategoryInput.trim();
@@ -471,7 +505,10 @@ export function PoolManagerModal({
 
   if (mode === 'modal' && !isOpen) return null;
 
-  const handleFiles = async (fileList: FileList | File[]) => {
+  const handleFiles = async (
+    fileList: FileList | File[],
+    modeOverride: 'isolated' | 'merge' = 'isolated'
+  ) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
@@ -531,7 +568,7 @@ export function PoolManagerModal({
               : resolveMatchingCategory(parsed.category, categories);
           if (resolvedCategory) lastRoutedCategory = resolvedCategory;
 
-          if (importMode === 'isolated' || pool.length === 0) {
+          if (modeOverride === 'isolated' || pool.length === 0) {
             const res = onLoadDeck(
               parsed.questions,
               file.name,
@@ -616,8 +653,12 @@ export function PoolManagerModal({
     }
   };
 
-  const handlePasteImport = () => {
-    if (pasteText.trim().startsWith('ELO_DRILL_DONE')) {
+  const handlePasteImport = (
+    action: 'isolated' | 'merge' = 'isolated',
+    rawOverride?: string
+  ) => {
+    const raw = rawOverride ?? pasteText;
+    if (raw.trim().startsWith('ELO_DRILL_DONE')) {
       setStatusNotice({
         kind: 'success',
         title: t.courseFullyCoveredTitle,
@@ -626,7 +667,7 @@ export function PoolManagerModal({
       setPasteText('');
       return;
     }
-    const parsed = parseQuestionsJson(pasteText);
+    const parsed = parseQuestionsJson(raw);
     // Idea #8: pool linter — blocking findings (shared canonical rules with
     // backup.ts) fail the paste; quality findings are warnings only.
     const lint = lintParsedPool(parsed);
@@ -671,7 +712,7 @@ export function PoolManagerModal({
       },
     ];
 
-    if (importMode === 'isolated' || pool.length === 0) {
+    if (action === 'isolated' || pool.length === 0) {
       const res = onLoadDeck(
         parsed.questions,
         label,
@@ -718,6 +759,30 @@ export function PoolManagerModal({
       });
     }
     setPasteText('');
+  };
+
+  const handlePasteFromClipboard = async () => {
+    setClipboardNotice(null);
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      setClipboardNotice(t.clipboardDeniedMsg);
+      pasteTextareaRef.current?.focus();
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        setClipboardNotice(t.clipboardEmptyMsg);
+        pasteTextareaRef.current?.focus();
+        return;
+      }
+      setPasteText(text);
+      if (pool.length === 0) {
+        handlePasteImport('isolated', text);
+      }
+    } catch {
+      setClipboardNotice(t.clipboardDeniedMsg);
+      pasteTextareaRef.current?.focus();
+    }
   };
 
   const handleCopySchema = async () => {
@@ -1503,7 +1568,7 @@ export function PoolManagerModal({
           </div>
         ) : activeTab === 'upload' ? (
           <div className="space-y-3">
-            {/* Subject routing + Elo isolation controls */}
+            {/* Subject routing control */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1B2434] bg-[#090D15] px-3 py-2 text-xs">
               <label className="flex items-center gap-2 text-[#94A3B8]">
                 <span>{t.targetSubjectLabel}:</span>
@@ -1520,32 +1585,6 @@ export function PoolManagerModal({
                   ))}
                 </select>
               </label>
-              {pool.length > 0 && (
-                <div className="flex items-center gap-1 rounded border border-[#1E293B] bg-[#0D1320] p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setImportMode('isolated')}
-                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                      importMode === 'isolated'
-                        ? 'bg-[#172133] text-[#7DD3FC]'
-                        : 'text-[#64748B] hover:text-[#CBD5E1]'
-                    }`}
-                  >
-                    {t.importIsolatedLabel}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImportMode('merge')}
-                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                      importMode === 'merge'
-                        ? 'bg-[#172133] text-[#7DD3FC]'
-                        : 'text-[#64748B] hover:text-[#CBD5E1]'
-                    }`}
-                  >
-                    {t.importMergeLabel}
-                  </button>
-                </div>
-              )}
             </div>
 
             <div
@@ -1568,14 +1607,29 @@ export function PoolManagerModal({
               <p className="mt-1 text-xs text-[#94A3B8]">
                 {t.dropSubtitle}
               </p>
-              <div className="mt-4">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => {
+                    fileImportActionRef.current = 'isolated';
+                    fileInputRef.current?.click();
+                  }}
                   className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC]"
                 >
                   {t.chooseFilesBtn}
                 </button>
+                {pool.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      fileImportActionRef.current = 'merge';
+                      fileInputRef.current?.click();
+                    }}
+                    className="rounded-md border border-[#243247] bg-[#111827] px-3.5 py-2 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/50 hover:text-[#F8FAFC]"
+                  >
+                    {addToActiveLabel}
+                  </button>
+                )}
               </div>
               <input
                 ref={fileInputRef}
@@ -1584,7 +1638,9 @@ export function PoolManagerModal({
                 multiple
                 className="hidden"
                 onChange={(e) => {
-                  if (e.target.files) void handleFiles(e.target.files);
+                  const action = fileImportActionRef.current;
+                  fileImportActionRef.current = 'isolated';
+                  if (e.target.files) void handleFiles(e.target.files, action);
                 }}
               />
             </div>
@@ -1638,56 +1694,69 @@ export function PoolManagerModal({
                   ))}
                 </select>
               </label>
-              {pool.length > 0 && (
-                <div className="flex items-center gap-1 rounded border border-[#1E293B] bg-[#0D1320] p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setImportMode('isolated')}
-                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                      importMode === 'isolated'
-                        ? 'bg-[#172133] text-[#7DD3FC]'
-                        : 'text-[#64748B] hover:text-[#CBD5E1]'
-                    }`}
-                  >
-                    {t.importIsolatedLabel}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImportMode('merge')}
-                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                      importMode === 'merge'
-                        ? 'bg-[#172133] text-[#7DD3FC]'
-                        : 'text-[#64748B] hover:text-[#CBD5E1]'
-                    }`}
-                  >
-                    {t.importMergeLabel}
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => void handlePasteFromClipboard()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#38BDF8]/40 bg-[#0D1E2E] px-2.5 py-1 text-xs font-medium text-[#7DD3FC] transition-colors hover:border-[#38BDF8] hover:bg-[#12293F] hover:text-[#E0F2FE]"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                {pool.length === 0 ? t.pasteAndImportBtn : t.pasteFromClipboardBtn}
+              </button>
             </div>
 
+            {clipboardNotice && (
+              <p className="text-[11px] text-[#FBBF24]">{clipboardNotice}</p>
+            )}
+
             <textarea
+              ref={pasteTextareaRef}
               value={pasteText}
-              onChange={(e) => setPasteText(e.target.value)}
+              onChange={(e) => {
+                setPasteText(e.target.value);
+                if (clipboardNotice) setClipboardNotice(null);
+              }}
               rows={8}
               spellCheck={false}
               placeholder={t.pastePlaceholder}
               className="w-full rounded-lg border border-[#243247] bg-[#080C14] p-3 font-mono text-xs leading-relaxed text-[#E2E8F0] placeholder-[#475569] focus:border-[#38BDF8] focus:outline-none"
             />
-            <div className="flex items-center justify-between gap-3">
+            {looksLikeFollowUpBatch && activeDeckLabel && (
+              <p className="text-[11px] font-medium text-[#34D399]">
+                {t.followUpBatchHint(activeDeckLabel)}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[#64748B]">
                 {t.pasteHint}
               </span>
-              <button
-                type="button"
-                disabled={pasteText.trim().length === 0}
-                onClick={handlePasteImport}
-                className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#071019] transition-colors hover:bg-[#7DD3FC] disabled:cursor-not-allowed disabled:bg-[#1E293B] disabled:text-[#64748B]"
-              >
-                {importMode === 'isolated' || pool.length === 0
-                  ? t.importBtnIsolated
-                  : t.mergeBtn}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {pool.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={pasteText.trim().length === 0}
+                    onClick={() => handlePasteImport('merge')}
+                    className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[#1E293B] disabled:bg-[#111827] disabled:text-[#475569] ${
+                      looksLikeFollowUpBatch
+                        ? 'bg-[#38BDF8] text-[#071019] hover:bg-[#7DD3FC]'
+                        : 'border border-[#243247] bg-[#111827] text-[#CBD5E1] hover:border-[#38BDF8]/50 hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    {addToActiveLabel}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={pasteText.trim().length === 0}
+                  onClick={() => handlePasteImport('isolated')}
+                  className={`rounded-md px-4 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:bg-[#1E293B] disabled:text-[#64748B] ${
+                    looksLikeFollowUpBatch
+                      ? 'border border-[#243247] bg-[#111827] text-[#CBD5E1] hover:border-[#38BDF8]/50 hover:text-[#F8FAFC]'
+                      : 'bg-[#38BDF8] text-[#071019] hover:bg-[#7DD3FC]'
+                  }`}
+                >
+                  {t.importBtnIsolated}
+                </button>
+              </div>
             </div>
           </div>
         )}
