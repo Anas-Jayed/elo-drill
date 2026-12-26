@@ -43,6 +43,16 @@ export interface PoolQualityMetrics extends PoolQualitySummary {
    */
   shortKeyCount?: number;
   centralLengthCue?: CentralLengthCueSummary;
+  /**
+   * IWF (Item-Writing Flaw) advisories — non-failing, always populated by
+   * `analyzePoolQuestions`:
+   * - `allOrNoneOptionCount`: items with an "all/none of the above"-style
+   *   option (`hasAllOrNoneOption`).
+   * - `negativeStemCount`: items with a negatively-phrased stem
+   *   (`hasNegativeStem`).
+   */
+  allOrNoneOptionCount?: number;
+  negativeStemCount?: number;
   elo: {
     min: number;
     max: number;
@@ -208,6 +218,74 @@ export function hasCentralLengthCue(
   );
 }
 
+// ---------------------------------------------------------------------------
+// IWF (Item-Writing Flaw) non-failing advisories — deterministic, browser-safe
+// (NO regex lookbehind: this module is bundled for Safari < 16.4).
+// ---------------------------------------------------------------------------
+
+/** Classic EN/FR "all/none of the above" option tells (case/accent tolerant). */
+const ALL_OR_NONE_OPTION_PATTERNS: RegExp[] = [
+  // EN
+  /\ball\s+(?:of\s+)?the\s+above\b/i,
+  /\bnone\s+(?:of\s+)?the\s+above\b/i,
+  /\b(?:all|none)\s+of\s+these(?:\s+(?:options?|answers?|statements?|choices?))?(?:[.!?;:]\s*)?$/i,
+  /\bboth\s+[a-d]\s+and\s+[a-d]\b/i,
+  /\ball\s+of\s+the\s+(?:above|preceding)\s+(?:options|answers|statements|choices)\b/i,
+  /\bnone\s+of\s+the\s+(?:above|preceding)\s+(?:options|answers|statements|choices)\b/i,
+  // FR
+  /\btoutes?\s+(?:les|ces)\s+(?:r[eé]ponses|propositions|affirmations)(?:\s+ci-dessus)?\b/i,
+  /\baucune\s+(?:des|de\s+ces)\s+(?:r[eé]ponses|propositions|affirmations)(?:\s+ci-dessus)?\b/i,
+  /\b(?:toutes?|aucune)\s+ci-dessus\b/i,
+  /\baucune\s+r[eé]ponse\s+ci-dessus\b/i,
+];
+
+/**
+ * True when any option of the item is an "all/none of the above"-style tell.
+ * Options are inspected trimmed and case/accent-insensitive (French e/é).
+ * Deliberately NARROW: technical options like "None", "None of the elements
+ * are modified", "All threads block on the mutex", "None of the nodes are
+ * freed" and "Both pointers point to a[0]" must stay false — only classic
+ * referential "of the above / ci-dessus / both a and d" phrasings count.
+ */
+export function hasAllOrNoneOption(q: PoolQuestion): boolean {
+  for (const raw of q.options) {
+    const opt = (raw ?? '').trim();
+    if (opt.length === 0) continue;
+    if (ALL_OR_NONE_OPTION_PATTERNS.some((re) => re.test(opt))) return true;
+  }
+  return false;
+}
+
+/**
+ * Genuine negative-stem tells, matched OUTSIDE inline backtick code spans
+ * (`` `NOT IN` ``, `` `is not None` `` … never fire). Three tiers:
+ * 1. emphasized UPPERCASE negatives (case-SENSITIVE): NOT / EXCEPT / FALSE /
+ *    INCORRECT / NEVER / SAUF / FAUX / FAUSSE / INCORRECTE / JAMAIS;
+ * 2. EN negative-question phrases (case-insensitive);
+ * 3. FR negative-question phrases (case-insensitive, e/é tolerant).
+ */
+const NEGATIVE_STEM_UPPERCASE_RE =
+  /\b(?:NOT|EXCEPT|FALSE|INCORRECT|NEVER|SAUF|FAUX|FAUSSE|INCORRECTE|JAMAIS)\b/;
+
+const NEGATIVE_STEM_PATTERNS: RegExp[] = [
+  // EN
+  /\bwhich\s+(?:of\s+the\s+following\s+)?(?:statements?|options?|assertions?|answers?|choices?|one)?\s*(?:is|are)\s+(?:not|false|incorrect|invalid)\b/i,
+  /\bwhich\s+(?:of\s+the\s+following\s+)?(?:statements?|options?|answers?|one)?\s*(?:does|do|will|can|would)\s+not\b/i,
+  /\ball\s+of\s+the\s+following\b[^.?!]*\bexcept\b/i,
+  /\bnot\s+(?:a\s+)?(?:valid|true|correct)\b/i,
+  // FR (both ASCII and typographic apostrophes)
+  /\b(?:laquelle|lequel|lesquelles|lesquels|quelle|quel)\s+(?:de\s+ces\s+|des\s+)?(?:affirmations?|propositions?|r[eé]ponses?|options?|expressions?)?\s*(?:n['\u2019]est\s+pas|ne\s+sont\s+pas|est\s+fausse|est\s+faux|est\s+incorrecte?|n['\u2019]a\s+pas)\b/i,
+  /\bn['\u2019]est\s+pas\s+(?:vrai|vraie|valide|correct|correcte)\b/i,
+  /\b(?:ne\s+permet\s+pas|ne\s+v[eé]rifie\s+pas|ne\s+garantit\s+pas|ne\s+respecte\s+pas)\b/i,
+];
+
+/** True when the question STEM (outside code spans) uses negative phrasing. */
+export function hasNegativeStem(q: PoolQuestion): boolean {
+  const stem = (q.question ?? '').replace(/`[^`]*`/g, ' ');
+  if (NEGATIVE_STEM_UPPERCASE_RE.test(stem)) return true;
+  return NEGATIVE_STEM_PATTERNS.some((re) => re.test(stem));
+}
+
 /** Pure, browser-safe analysis of already parsed questions. */
 export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetrics {
   const questionCount = questions.length;
@@ -221,6 +299,8 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
   let singleSelectCount = 0;
   let strictlyLongestKeyCount = 0;
   let shortKeyCount = 0;
+  let allOrNoneOptionCount = 0;
+  let negativeStemCount = 0;
   let eloMin = questionCount > 0 ? Infinity : 0;
   let eloMax = questionCount > 0 ? -Infinity : 0;
   let eloSum = 0;
@@ -258,6 +338,8 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
     else hardCount += 1;
 
     if (isLengthBiased(q)) lengthBiasedCount += 1;
+    if (hasAllOrNoneOption(q)) allOrNoneOptionCount += 1;
+    if (hasNegativeStem(q)) negativeStemCount += 1;
 
     if (q.hint && q.hint.trim().length > 0) withHint += 1;
     if (q.optionExplanations && q.optionExplanations.every((e) => e.trim().length > 0)) {
@@ -298,6 +380,8 @@ export function analyzePoolQuestions(questions: PoolQuestion[]): PoolQualityMetr
         : 0,
     shortKeyCount,
     centralLengthCue: analyzeCentralLengthCue(questions),
+    allOrNoneOptionCount,
+    negativeStemCount,
     lengthBiasedCount,
     missingExplanationCount: questionCount - withCustomExplanation,
     avgExpectedTimeSec:

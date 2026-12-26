@@ -367,7 +367,15 @@ export interface UserProgress {
    * once, when the stored version is below `TIMING_SCALE_VERSION`.
    */
   timingScaleVersion?: number;
+  /** Spaced-repetition scheduler version that produced `conceptStats` (defaults to 'fsrs-6'). */
+  schedulerVersion?: SchedulerVersion;
 }
+
+/** Spaced-repetition scheduler that produced a `UserProgress.conceptStats` record. */
+export type SchedulerVersion = 'fsrs-6';
+
+/** The only scheduler version this build writes/stamps; legacy states migrate to it. */
+export const CURRENT_SCHEDULER_VERSION: SchedulerVersion = 'fsrs-6';
 
 export interface PersistedPool {
   questions: PoolQuestion[];

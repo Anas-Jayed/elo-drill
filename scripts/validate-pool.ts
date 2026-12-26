@@ -32,6 +32,10 @@ export interface PoolQualityReport {
   shortKeyCount: number;
   /** NB-20: closest-to-mean length cue census over single-select 4-option items. */
   centralLengthCue: CentralLengthCueSummary;
+  /** IWF (non-failing): items with an "all/none of the above"-style option. */
+  allOrNoneOptionCount: number;
+  /** IWF (non-failing): items with a negatively-phrased stem. */
+  negativeStemCount: number;
   isWrappedObject: boolean;
   category?: string;
   chapterNotes?: Record<string, string[]>;
@@ -259,6 +263,20 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
       `Central-length cue: correct option is closest to the mean option length in ${(cue.observedRate * 100).toFixed(1)}% (${cue.observedCredit.toFixed(1)}/${cue.eligibleCount}) of single-select items vs 25% baseline (excess ${cue.excessPct.toFixed(1)} pp, z=${cue.z.toFixed(2)}) — vary length rank across items rather than aiming for average length.`
     );
   }
+  // IWF advisories: ALWAYS informational — hasStrictFailure must never read
+  // these counts, under --strict, --pipeline, or --length-policy=strict.
+  const allOrNoneOptionCount = quality.allOrNoneOptionCount ?? 0;
+  const negativeStemCount = quality.negativeStemCount ?? 0;
+  if (allOrNoneOptionCount > 0) {
+    advisories.push(
+      `${allOrNoneOptionCount} question(s) contain an "all/none of the above" option — prefer independent, mutually exclusive distractors.`
+    );
+  }
+  if (negativeStemCount > 0) {
+    advisories.push(
+      `${negativeStemCount} question(s) use negatively-phrased stems (e.g. NOT / EXCEPT / n'est pas) — verify whether a positive stem tests the concept more cleanly.`
+    );
+  }
 
   return {
     file: fileLabel,
@@ -277,6 +295,8 @@ export function analyzePoolText(rawText: string, fileLabel = '<stdin>'): PoolQua
     strictlyLongestKeyPct: quality.strictlyLongestKeyPct,
     shortKeyCount: quality.shortKeyCount ?? 0,
     centralLengthCue: quality.centralLengthCue!,
+    allOrNoneOptionCount,
+    negativeStemCount,
     isWrappedObject,
     ...(parsed.category ? { category: parsed.category } : {}),
     ...(parsed.chapterNotes ? { chapterNotes: parsed.chapterNotes } : {}),

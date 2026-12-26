@@ -1,4 +1,5 @@
 import {
+  CURRENT_SCHEDULER_VERSION,
   INITIAL_TOPIC_ELO,
   TIMING_SCALE_VERSION,
   type ConceptStats,
@@ -258,6 +259,13 @@ export function migrateUserProgress(parsed: Partial<UserProgress>): UserProgress
       ? { personalSpeedTau: effectivePersonalSpeedTau }
       : {}),
     timingScaleVersion,
+    // Legacy persisted state without `schedulerVersion` silently migrates to
+    // the current scheduler (same treatment as `timingScaleVersion`); any
+    // present-but-unrecognized value is also re-stamped.
+    schedulerVersion:
+      parsed.schedulerVersion === CURRENT_SCHEDULER_VERSION
+        ? parsed.schedulerVersion
+        : CURRENT_SCHEDULER_VERSION,
     // v2 Step 5 B2: committed exam form ids (idempotency anchors), sanitised
     // to non-empty strings and capped at the latest 50.
     ...(Array.isArray(parsed.committedExamFormIds)

@@ -519,3 +519,120 @@ test('validate-pool: length advisories are informational unless length policy is
   // --length-policy=strict promotes it to a hard failure.
   assert.equal(hasStrictFailure(report, { enforceLengthPolicy: true }), true);
 });
+
+// ---------------------------------------------------------------------------
+// IWF advisories: hasAllOrNoneOption / hasNegativeStem (deterministic, EN+FR)
+// ---------------------------------------------------------------------------
+
+import { hasAllOrNoneOption, hasNegativeStem } from '../src/utils/poolQuality';
+
+test('hasAllOrNoneOption: EN positive tells (case-insensitive)', () => {
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['All of the above', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['all of the above', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['None of the above', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['Both a and d are correct', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['All of the preceding options', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['None of the preceding statements', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  // Standalone / option-referential "of these" tells still match:
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['none of these', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['All of these.', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['All of these options', 'a', 'b', 'c'], correctIndices: [1] })), true);
+});
+
+test('hasAllOrNoneOption: FR positive tells (accent/case variations)', () => {
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['Toutes les réponses ci-dessus', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['toute les reponses ci-dessus', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['Aucune des propositions', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['Toutes ci-dessus', 'a', 'b', 'c'], correctIndices: [1] })), true);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['Aucune réponse ci-dessus', 'a', 'b', 'c'], correctIndices: [1] })), true);
+});
+
+test('hasAllOrNoneOption: precision — normal technical options stay false', () => {
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['None', 'a', 'b', 'c'], correctIndices: [1] })), false);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['None of the elements are modified', 'a', 'b', 'c'], correctIndices: [1] })), false);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['All threads block on the mutex', 'a', 'b', 'c'], correctIndices: [1] })), false);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['None of the nodes are freed', 'a', 'b', 'c'], correctIndices: [1] })), false);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['Both pointers point to a[0]', 'a', 'b', 'c'], correctIndices: [1] })), false);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['All these threads deadlock', 'a', 'b', 'c'], correctIndices: [1] })), false);
+  assert.equal(hasAllOrNoneOption(makeQ({ options: ['None of these values exceed 255', 'a', 'b', 'c'], correctIndices: [1] })), false);
+});
+
+test('hasNegativeStem: EN positive phrasings', () => {
+  assert.equal(hasNegativeStem(makeQ({ question: 'Which of the following statements is NOT correct?' })), true);
+  assert.equal(hasNegativeStem(makeQ({ question: 'Which option is false?' })), true);
+  assert.equal(hasNegativeStem(makeQ({ question: 'Which of the following does not compile?' })), true);
+  assert.equal(hasNegativeStem(makeQ({ question: 'All of the following are true EXCEPT:' })), true);
+  assert.equal(hasNegativeStem(makeQ({ question: 'This pointer arithmetic is not a valid expression.' })), true);
+});
+
+test('hasNegativeStem: FR positive phrasings', () => {
+  assert.equal(hasNegativeStem(makeQ({ question: 'Quelle affirmation est fausse ?' })), true);
+  assert.equal(hasNegativeStem(makeQ({ question: "Laquelle de ces réponses n'est pas vraie ?" })), true);
+  assert.equal(hasNegativeStem(makeQ({ question: "Cette fonction n'est pas valide ici." })), true);
+  assert.equal(hasNegativeStem(makeQ({ question: 'Ce bloc ne permet pas de verrouiller le mutex.' })), true);
+  assert.equal(hasNegativeStem(makeQ({ question: 'SAUF : que fait ce programme ?' })), true);
+});
+
+test('hasNegativeStem: precision — positive stems & inline code never fire', () => {
+  assert.equal(hasNegativeStem(makeQ({ question: 'What exact line does this C17 program print?' })), false);
+  assert.equal(hasNegativeStem(makeQ({ question: 'What does `NOT IN` return when the subquery contains `NULL`?' })), false);
+  assert.equal(hasNegativeStem(makeQ({ question: 'Does `x != 0` evaluate to true when `x = 1`?' })), false);
+  assert.equal(hasNegativeStem(makeQ({ question: 'Que renvoie `a is not None` en Python ?' })), false);
+  assert.equal(hasNegativeStem(makeQ({ question: 'Which command lists branches?' })), false);
+});
+
+test('analyzePoolQuestions populates allOrNoneOptionCount and negativeStemCount', () => {
+  const pool = [
+    makeQ({ id: 'q-aon', options: ['All of the above', 'a', 'b', 'c'], correctIndices: [1] }),
+    makeQ({ id: 'q-neg', question: 'Which statement is false?' }),
+    makeQ({ id: 'q-clean', question: 'What does this print?', options: ['x', 'y', 'z', 'w'], correctIndices: [0] }),
+  ];
+  const m = analyzePoolQuestions(pool);
+  assert.equal(m.allOrNoneOptionCount, 1);
+  assert.equal(m.negativeStemCount, 1);
+});
+
+test('validate-pool: IWF advisories are [INFO] and never fail hasStrictFailure', () => {
+  const pool = JSON.stringify([
+    {
+      id: 'iwf-1',
+      conceptId: 'ciwf',
+      topic: 'tp',
+      elo: 1000,
+      isMultiSelect: false,
+      question: 'What does this print?',
+      codeSnippet: null,
+      options: ['All of the above', 'alpha', 'beta', 'gamma'],
+      correctIndices: [1],
+      explanation: 'Because.',
+    },
+    {
+      id: 'iwf-2',
+      conceptId: 'ciwf2',
+      topic: 'tp',
+      elo: 1000,
+      isMultiSelect: false,
+      question: 'Which statement is false?',
+      codeSnippet: null,
+      options: ['alpha', 'beta', 'gamma', 'delta'],
+      correctIndices: [0],
+      explanation: 'Because.',
+    },
+  ]);
+  const report = analyzePoolText(pool, 'iwf.json');
+  assert.equal(report.errors.length, 0);
+  assert.equal(report.allOrNoneOptionCount, 1);
+  assert.equal(report.negativeStemCount, 1);
+  assert.equal(report.advisories.length, 2);
+  assert.match(report.advisories[0]!, /all\/none of the above/i);
+  assert.match(report.advisories[1]!, /negatively-phrased stems/i);
+
+  // CRITICAL: IWF counts must NEVER fail the strict gate, under any flags.
+  assert.equal(hasStrictFailure(report), false);
+  assert.equal(hasStrictFailure(report, { enforceDeckLengthGate: true }), false);
+  assert.equal(hasStrictFailure(report, { enforceLengthPolicy: true }), false);
+  assert.equal(
+    hasStrictFailure(report, { enforceDeckLengthGate: true, enforceLengthPolicy: true }),
+    false
+  );
+});

@@ -74,7 +74,11 @@ import {
   saveSubjectCategories,
   setRestoreBlocked,
 } from '../src/engine/storage';
-import { syncProgressWithPool } from '../src/engine/adaptiveEngine';
+import {
+  createInitialProgress,
+  ensureProgressShape,
+  syncProgressWithPool,
+} from '../src/engine/adaptiveEngine';
 import {
   buildSeedStore,
   mergeStores,
@@ -83,6 +87,7 @@ import {
   type MistakeStore,
 } from '../src/engine/mistakeNotebook';
 import type { AnswerHistoryEntry, PoolQuestion, UserProgress } from '../src/types/quiz';
+import { CURRENT_SCHEDULER_VERSION } from '../src/types/quiz';
 
 // --- Fixtures & helpers ---
 
@@ -1626,4 +1631,147 @@ test('gap 2 (reviewer 2026-12-25): a rolled-back retry keeps the PRE-restore fla
   });
   assert.equal(outcome2.kind, 'rolled_back');
   assert.equal(isRestoreBlocked(), false, 'normal case: flag false before → false after');
+});
+
+// --- Task A: explicit schedulerVersion: 'fsrs-6' persistence ---
+
+test('createInitialProgress and ensureProgressShape stamp schedulerVersion fsrs-6', () => {
+  const initial = createInitialProgress(['Topic A']);
+  assert.equal(initial.schedulerVersion, CURRENT_SCHEDULER_VERSION);
+  assert.equal(initial.schedulerVersion, 'fsrs-6');
+
+  // Legacy progress WITHOUT the field defaults to the current scheduler.
+  const legacy = ensureProgressShape({
+    topicStats: {},
+    seenQuestionIds: [],
+    questionStats: {},
+    retryQueue: [],
+    questionNumber: 1,
+    totalAnswered: 0,
+    totalCorrect: 0,
+    lastTopic: null,
+    consecutiveTopicCount: 0,
+    lastConceptId: null,
+    lastQuestionId: null,
+    skippedQuestionIds: [],
+    conceptStats: {},
+    answerHistory: [],
+    difficultyMode: 'adaptive',
+    currentStreak: 0,
+    bestStreak: 0,
+  } as UserProgress);
+  assert.equal(legacy.schedulerVersion, CURRENT_SCHEDULER_VERSION);
+
+  // A progress that already carries the valid stamp is preserved verbatim.
+  const stamped = ensureProgressShape({ ...initial, schedulerVersion: 'fsrs-6' });
+  assert.equal(stamped.schedulerVersion, 'fsrs-6');
+});
+
+test('migrateUserProgress migrates legacy unversioned progress to fsrs-6', () => {
+  const legacy = migrateUserProgress({ topicStats: {}, totalAnswered: 3 });
+  assert.equal(legacy.schedulerVersion, 'fsrs-6');
+
+  // An explicit valid stamp survives; idempotent through a JSON round-trip.
+  const stamped = migrateUserProgress({ topicStats: {}, schedulerVersion: 'fsrs-6' });
+  assert.equal(stamped.schedulerVersion, 'fsrs-6');
+  assert.deepEqual(
+    migrateUserProgress(JSON.parse(JSON.stringify(stamped))),
+    stamped
+  );
+
+  // Any unrecognized value is re-stamped to the current scheduler.
+  const bogus = migrateUserProgress({
+    topicStats: {},
+    schedulerVersion: 'fsrs-99' as unknown as 'fsrs-6',
+  });
+  assert.equal(bogus.schedulerVersion, 'fsrs-6');
+});
+
+test('v2 backup with schedulerVersion fsrs-6 parses and restores cleanly', () => {
+  const prog = { topicStats: {}, schedulerVersion: 'fsrs-6' };
+  const file = fullV2File({
+    progress: prog,
+    deckProgress: { A: { topicStats: {}, schedulerVersion: 'fsrs-6' } },
+  });
+  const parsed = parseBackup(file);
+  assert.equal(parsed.kind, 'v2');
+
+  const fake = createFakeStorage({ initial: sentinelStorage() });
+  const outcome = importBackup({
+    rawJson: file,
+    storage: fake.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcome.kind, 'restored');
+  setRestoreBlocked(false);
+  const restored = JSON.parse(fake.mem.get(DATA_STORAGE_KEYS.progress)!) as UserProgress;
+  assert.equal(restored.schedulerVersion, 'fsrs-6');
+});
+
+test('legacy backup without schedulerVersion restores with migrated fsrs-6 stamp', () => {
+  // Bare legacy progress (no version, no schedulerVersion).
+  const bare = JSON.stringify({ topicStats: {}, totalAnswered: 7 });
+  const parsedBare = parseBackup(bare);
+  assert.equal(parsedBare.kind, 'bare');
+  const fakeBare = createFakeStorage({ initial: sentinelStorage() });
+  const outcomeBare = importBackup({
+    rawJson: bare,
+    storage: fakeBare.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcomeBare.kind, 'restored');
+  setRestoreBlocked(false);
+  const bareRestored = JSON.parse(
+    fakeBare.mem.get(DATA_STORAGE_KEYS.progress)!
+  ) as UserProgress;
+  assert.equal(bareRestored.schedulerVersion, 'fsrs-6');
+
+  // v1 legacy payload without schedulerVersion.
+  const v1File = JSON.stringify({
+    version: 1,
+    progress: { topicStats: {}, totalAnswered: 2 },
+  });
+  assert.equal(parseBackup(v1File).kind, 'v1');
+  const fakeV1 = createFakeStorage({
+    initial: { [DATA_STORAGE_KEYS.activeDeckId]: '' },
+  });
+  const outcomeV1 = importBackup({
+    rawJson: v1File,
+    storage: fakeV1.storage,
+    currentPool: [],
+    currentMistakes: null,
+    reload: () => {},
+  });
+  assert.equal(outcomeV1.kind, 'restored');
+  setRestoreBlocked(false);
+  const v1Restored = JSON.parse(
+    fakeV1.mem.get(DATA_STORAGE_KEYS.progress)!
+  ) as UserProgress;
+  assert.equal(v1Restored.schedulerVersion, 'fsrs-6');
+});
+
+test('v2 backup with invalid schedulerVersion is rejected (progress AND deckProgress)', () => {
+  for (const bad of ['fsrs-99', 123, null, '']) {
+    // Invalid stamp inside the top-level progress → whole file refused.
+    const inProgress = fullV2File({
+      progress: { topicStats: {}, schedulerVersion: bad },
+    });
+    assert.deepEqual(parseBackup(inProgress), {
+      kind: 'reject',
+      reason: 'invalid_payload',
+    });
+
+    // Invalid stamp inside a deckProgress entry → whole file refused.
+    const inDeck = fullV2File({
+      deckProgress: { A: { topicStats: {}, schedulerVersion: bad } },
+    });
+    assert.deepEqual(parseBackup(inDeck), {
+      kind: 'reject',
+      reason: 'invalid_payload',
+    });
+  }
 });

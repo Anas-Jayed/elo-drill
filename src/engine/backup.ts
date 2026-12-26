@@ -70,6 +70,7 @@ import {
   validateMistakeStore,
   type MistakeStore,
 } from './mistakeNotebook';
+import { CURRENT_SCHEDULER_VERSION } from '../types/quiz';
 import type {
   PersistedPool,
   PoolQuestion,
@@ -190,10 +191,13 @@ function isValidBackupDeck(d: unknown): boolean {
  * MORE than the loaders discard is the safe direction for a rescue file.
  */
 function isValidBackupProgressLike(p: unknown): p is Record<string, unknown> {
-  return (
-    isPlainObject(p) &&
-    isPlainObject((p as Record<string, unknown>).topicStats)
-  );
+  if (!isPlainObject(p)) return false;
+  if (!isPlainObject((p as Record<string, unknown>).topicStats)) return false;
+  // Optional schedulerVersion stamp: absent is fine (all legacy bare/v1/v2
+  // backups and frozen fixtures), the current version is fine, ANY other
+  // present value (null, 123, '', 'fsrs-99', ...) is refused.
+  const sv = (p as Record<string, unknown>).schedulerVersion;
+  return sv === undefined || sv === CURRENT_SCHEDULER_VERSION;
 }
 
 /**

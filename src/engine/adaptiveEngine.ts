@@ -1,5 +1,6 @@
 import {
   ANSWER_HISTORY_CAP,
+  CURRENT_SCHEDULER_VERSION,
   ELO_K_FACTOR,
   INITIAL_TOPIC_ELO,
   TIMING_SCALE_VERSION,
@@ -135,6 +136,9 @@ export function ensureProgressShape(progress: UserProgress): UserProgress {
       typeof progress.bestStreak === 'number' && Number.isFinite(progress.bestStreak)
         ? progress.bestStreak
         : 0,
+    // Only 'fsrs-6' exists today; any absent or unrecognized value defaults to
+    // the current scheduler version (preserved verbatim when already valid).
+    schedulerVersion: CURRENT_SCHEDULER_VERSION,
   };
 }
 
@@ -445,6 +449,7 @@ export function createInitialProgress(topics: string[]): UserProgress {
     answerHistory: [],
     engineStateVersion: 2,
     timingScaleVersion: TIMING_SCALE_VERSION,
+    schedulerVersion: CURRENT_SCHEDULER_VERSION,
     difficultyMode: 'adaptive',
     currentStreak: 0,
     bestStreak: 0,
