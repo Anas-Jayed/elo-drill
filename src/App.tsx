@@ -2105,6 +2105,18 @@ export default function App() {
           ELO Drill · Open Source (MIT)
         </a>
         <span className="mx-2 text-[#1E293B]">·</span>
+        <button
+          type="button"
+          onClick={() => setCalibrationOpen(true)}
+          className={
+            calibrationConsent.enabled
+              ? 'font-semibold text-[#34D399] transition-colors hover:text-[#6EE7B7]'
+              : 'text-[#64748B] transition-colors hover:text-[#38BDF8]'
+          }
+        >
+          {t.footerPrivacyData(calibrationConsent.enabled)}
+        </button>
+        <span className="mx-2 text-[#1E293B]">·</span>
         <a
           href={`${import.meta.env.BASE_URL}README/`}
           className="text-[#64748B] transition-colors hover:text-[#38BDF8]"

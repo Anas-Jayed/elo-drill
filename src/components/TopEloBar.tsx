@@ -347,7 +347,7 @@ export function TopEloBar({
                 ) : (
                   <Activity className="h-3.5 w-3.5" />
                 )}
-                <span className={calibrationEnabled ? '' : 'hidden lg:inline'}>
+                <span className={calibrationEnabled ? '' : 'hidden sm:inline'}>
                   {calibrationEnabled ? t.calibrationPillOn : t.calibrationBtnOff}
                 </span>
               </button>

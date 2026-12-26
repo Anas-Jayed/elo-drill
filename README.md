@@ -4,6 +4,7 @@
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-jayed.is--a.dev%2Felo--drill-38BDF8.svg)](https://jayed.is-a.dev/elo-drill/)
 [![Demo FR: C & Systèmes](https://img.shields.io/badge/D%C3%A9mo%20L2%20FR-Syst%C3%A8mes%20%26%20C-10B981.svg)](https://jayed.is-a.dev/elo-drill/?pool=unistra-l2-c-systemes-fr)
+[![Status: v1.0.0-rc.1 Review](https://img.shields.io/badge/v1.0.0--rc.1-Open%20for%20Human%20Review-F59E0B.svg)](#to-be-reviewed--v10-human-review-checklist)
 [![CI](https://github.com/Anas-Jayed/elo-drill/actions/workflows/ci.yml/badge.svg)](https://github.com/Anas-Jayed/elo-drill/actions/workflows/ci.yml)
 [![Code License: MIT](https://img.shields.io/badge/Code-MIT-blue.svg)](./LICENSE)
 [![Decks License: CC BY 4.0](https://img.shields.io/badge/Starter%20Decks-CC%20BY%204.0-lightgrey.svg)](./public/community/LICENSE-DECKS.md)
@@ -126,6 +127,35 @@ ELO Drill grew iteratively through five concrete engineering phases, verified by
 - **Phase 3 — Crash-Safe Storage & Study Ergonomics:** Added atomic v2 backup/restore with rollback & interrupted-restore crash markers, permanent Mistake Notebook, Course Map (`J-X` countdown & memory shields), CBM Hypercorrection, Anki/cheat-sheet exports, and 4 validated CC BY 4.0 starter packs.
 - **Phase 4 — Open-Core, Privacy & BYO-API:** Introduced **DeckPack v1** (`shareable: false` leak guards for private past papers), **OpenRouter PKCE** BYO-API (RAM-only key, spend ledger, Web Lock, `<meta>` CSP, XSS audit), zero-network `NullCloudPort`, and a 500-rep verified aggregate calibration estimator (`CalibrationBlockV1`).
 - **Phase 5 — Pre-v1 Hardening & Audit:** Upgraded `/20` shift quadrature to **21 normalized Gaussian nodes**, persisted explicit `schedulerVersion: 'fsrs-6'`, added deterministic EN/FR Item-Writing Flaw (`IWF`) `[INFO]` advisories, eliminated the sole Safari `< 16.4` regex lookbehind (CI-enforced in `check-dist`), isolated the 1-second telemetry clock into leaf components, and hardened quota-safe hydration (`pickProgress`) + atomic deck switching (`persistDeckSwitch`).
+
+---
+
+## To Be Reviewed — v1.0 Human Review Checklist
+
+> **Current status (`v1.0.0-rc.1`):** Automated checks pass (`443/443` unit/XSS/offline tests, `8/8` Playwright E2E smoke tests, `check-dist`, and strict community pool validation). We are now conducting a **manual human review** before locking final `v1.0.0`. Tick items off as each file and invariant is verified by hand.
+
+### Track 1 — Data Safety, Storage & Crash Recovery *(Highest Priority)*
+- [ ] [`src/engine/storage.ts`](./src/engine/storage.ts) — Verify `pickProgress` newest-wins hydration (no cross-deck bleed) and `persistDeckSwitch` abort-on-quota ordering.
+- [ ] [`src/engine/backup.ts`](./src/engine/backup.ts) — Verify v2 atomic backup/restore, exact raw rollback on quota failure, and interrupted-restore crash marker.
+- [ ] [`src/engine/mistakeNotebook.ts`](./src/engine/mistakeNotebook.ts) — Verify permanent mistake retention beyond the 500-entry `answerHistory` cap and per-pool vs. global reset semantics.
+- [ ] [`tests/backup.test.ts`](./tests/backup.test.ts) & [`tests/storageHydration.test.ts`](./tests/storageHydration.test.ts) — Confirm edge cases match real browser failure modes.
+
+### Track 2 — Privacy, Security & Open-Core Boundaries
+- [ ] [`src/engine/deckPack.ts`](./src/engine/deckPack.ts) — Verify `shareable: false` leak guards across merges, exports, links, and calibration for private past papers.
+- [ ] [`src/utils/openRouterByo.ts`](./src/utils/openRouterByo.ts) — Verify PKCE RAM-only API key lifetime, uncapped-key alert, spend ledger, Web Lock, and zero background requests.
+- [ ] [`src/engine/cloudPort.ts`](./src/engine/cloudPort.ts) & [`src/engine/calibrationBlock.ts`](./src/engine/calibrationBlock.ts) — Verify `NullCloudPort` zero-network default and aggregate-only `CalibrationBlockV1` payload (no person IDs).
+- [ ] [`scripts/check-dist.mjs`](./scripts/check-dist.mjs), [`tests/xssAudit.test.ts`](./tests/xssAudit.test.ts), [`tests/offlineGate.test.ts`](./tests/offlineGate.test.ts) — Verify `<meta>` CSP, zero HTML injection sinks, zero neural leaks, and zero JS regex lookbehinds.
+
+### Track 3 — Psychometrics, FSRS-6 & Adaptive Selection
+- [ ] [`src/engine/psychometrics.ts`](./src/engine/psychometrics.ts) — Spot-check 41-node 3PL-IRT Bayes update, `c = 0.25 / 0.10`, `sigmaB`, and 21-node Gaussian shift `/20` PMF convolution on paper.
+- [ ] [`src/engine/fsrs.ts`](./src/engine/fsrs.ts) — Verify FSRS-6 power-law retrievability (`w20`), `schedulerVersion: 'fsrs-6'`, and multi-day exam projections.
+- [ ] [`src/engine/adaptiveEngine.ts`](./src/engine/adaptiveEngine.ts) & [`src/engine/behaviorTelemetry.ts`](./src/engine/behaviorTelemetry.ts) — Verify twin spacing, 12-hour post-feedback evidence freeze, and outcome-independent telemetry weights.
+- [ ] [`src/engine/calibrationEstimator.ts`](./src/engine/calibrationEstimator.ts) — Review offline MAP Rest-Score EM recovery logic (`scripts/sim-calibration-recovery.ts`).
+
+### Track 4 — Authoring Prompts, Validation & Live UI Break-Testing
+- [ ] [`src/prompts/authoring-en.txt`](./src/prompts/authoring-en.txt), [`src/prompts/authoring-fr.txt`](./src/prompts/authoring-fr.txt), [`src/prompts/promptBuilder.ts`](./src/prompts/promptBuilder.ts) — Verify EN/FR wording, length-bias neutrality, and modular toggles.
+- [ ] [`scripts/validate-pool.ts`](./scripts/validate-pool.ts) & [`src/utils/poolQuality.ts`](./src/utils/poolQuality.ts) — Verify strict schema rules, length bands, and EN/FR IWF `[INFO]` advisories.
+- [ ] [`src/components/PoolManagerModal.tsx`](./src/components/PoolManagerModal.tsx), [`src/components/QuestionCard.tsx`](./src/components/QuestionCard.tsx), [`src/components/CourseMapPanel.tsx`](./src/components/CourseMapPanel.tsx), [`src/components/CalibrationModal.tsx`](./src/components/CalibrationModal.tsx) — Live manual QA: hostile JSON paste, 1-click clipboard import, EN/FR switching, mobile viewport, and Usage Data & Privacy opt-in/off flow.
 
 ---
 

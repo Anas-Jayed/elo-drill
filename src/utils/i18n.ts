@@ -119,6 +119,8 @@ export const UI_TEXT = {
     difficultyModeLabel: 'Question selection',
     questionsShort: (n: number) => `${n} Qs`,
     footerGuide: 'JSON Guide',
+    footerPrivacyData: (enabled: boolean) =>
+      enabled ? 'Usage Data & Privacy (ON)' : 'Usage Data & Privacy (OFF)',
 
     // --- Phase 3: Difficulty modes ---
     modeAdaptive: 'Adaptive',
@@ -631,6 +633,8 @@ export const UI_TEXT = {
     difficultyModeLabel: 'Sélection des questions',
     questionsShort: (n: number) => `${n} Q`,
     footerGuide: 'Guide JSON',
+    footerPrivacyData: (enabled: boolean) =>
+      enabled ? 'Données d’usage & Confidentialité (ON)' : 'Données d’usage & Confidentialité (OFF)',
 
     // --- Phase 3: Difficulty modes ---
     modeAdaptive: 'Adaptatif',
